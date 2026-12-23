@@ -1,0 +1,31 @@
+{
+  "name": "gerasim",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "wasm": "./build-wasm.sh",
+    "dev": "vite",
+    "build": "npm run wasm && tsc && vite build && npm run licenses",
+    "licenses": "mkdir -p dist/licenses && cp node_modules/occt-wasm/LICENSE* node_modules/occt-wasm/OCCT_LGPL_EXCEPTION.txt node_modules/occt-wasm/SOURCE.txt dist/licenses/ && cp node_modules/three/LICENSE dist/licenses/LICENSE-three.txt",
+    "preview": "vite preview",
+    "check": "tsc",
+    "e2e": "esbuild test/e2e.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/e2e.js",
+    "split": "esbuild test/split.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/split.js",
+    "shapes": "esbuild test/shapes.ts --bundle --platform=node --format=esm --external:occt-wasm --outdir=test/out --log-level=warning && node test/out/shapes.js",
+    "models": "esbuild test/models.ts test/kernel-worker.ts --bundle --platform=node --format=esm --external:occt-wasm --outdir=test/out --log-level=warning && node test/out/models.js"
+  },
+  "dependencies": {
+    "occt-wasm": "^5.28.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "binaryen": "^134.0.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}

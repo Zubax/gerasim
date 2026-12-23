@@ -1,0 +1,203 @@
+// Movement of the camera with the mouse. The camera orbits a center that is set by the user and does not have to
+// be in the middle of the view. The speed of everything else depends on the distance to what is under the
+// cursor, so it works equally well for small parts that are far from each other.
+
+import { Matrix4, type PerspectiveCamera, Plane, Quaternion, Raycaster, Vector2, Vector3 } from "three/webgpu";
+import type { Vec3 } from "./model.ts";
+
+/** Pointer displacement, pixels, that distinguishes dragging from clicking. */
+const CLICK_TOLERANCE = 4;
+/** Zoom per unit of wheel rotation. One notch is usually 100 to 120, which makes about 6%. */
+const ZOOM_SPEED = 0.0005;
+/** Some systems accelerate the wheel, which would make it hard to control. */
+const MAX_WHEEL = 120;
+const MIN_DISTANCE = 0.3;
+const MAX_DISTANCE = 10_000;
+/** The view direction must not become exactly vertical, rad. */
+const POLE = 1e-3;
+const UP = new Vector3(0, 0, 1);
+
+interface Drag {
+  button: number;
+  start: Vector2;
+  last: Vector2;
+  moved: boolean;
+  /** The point being dragged when panning; it takes some time to find it. */
+  point: Vector3 | null;
+}
+
+export class Navigation {
+  readonly center = new Vector3();
+  /** Finds what is visible at the given point of the window; the ground is not included. */
+  probe: (x: number, y: number) => Promise<Vector3 | null> = async () => null;
+  private readonly raycaster = new Raycaster();
+  private drag: Drag | null = null;
+  /** Wheel rotation that has not been processed yet. */
+  private wheel = 0;
+  private zooming = false;
+  private focus: { x: number; y: number; time: number; point: Vector3 } | null = null;
+
+  constructor(
+    private readonly camera: PerspectiveCamera,
+    private readonly canvas: HTMLElement,
+    private readonly onChange: () => void,
+  ) {
+    canvas.addEventListener("pointerdown", (e) => this.onDown(e));
+    canvas.addEventListener("pointermove", (e) => this.onMove(e));
+    canvas.addEventListener("pointerup", (e) => this.onUp(e));
+    canvas.addEventListener("pointercancel", () => (this.drag = null));
+    canvas.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
+    // Otherwise the middle button would start scrolling.
+    canvas.addEventListener("mousedown", (e) => e.button === 1 && e.preventDefault());
+  }
+
+  /** Places the camera and the center of rotation, which gets to the middle of the view. */
+  look(position: Vector3, center: Vector3): void {
+    this.camera.position.copy(position);
+    this.camera.lookAt(center);
+    this.setCenter(center);
+  }
+
+  /** Everything that defines the view. */
+  get state(): { position: Vec3; rotation: number[]; center: Vec3 } {
+    const { position, quaternion } = this.camera;
+    return { position: position.toArray(), rotation: quaternion.toArray(), center: this.center.toArray() };
+  }
+
+  set state({ position, rotation, center }: { position: Vec3; rotation: number[]; center: Vec3 }) {
+    this.camera.position.fromArray(position);
+    this.camera.quaternion.fromArray(rotation);
+    this.setCenter(new Vector3(...center));
+  }
+
+  setCenter(point: Vector3): void {
+    this.center.copy(point);
+    this.onChange();
+  }
+
+  /** Ray through the given point of the window. */
+  ray(x: number, y: number): { origin: Vector3; direction: Vector3 } {
+    const box = this.canvas.getBoundingClientRect();
+    const ndc = new Vector2(((x - box.x) / box.width) * 2 - 1, 1 - ((y - box.y) / box.height) * 2);
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const { origin, direction } = this.raycaster.ray;
+    return { origin: origin.clone(), direction: direction.clone() };
+  }
+
+  /** Point of the ground at the given point of the window, if it is not too far away. */
+  ground(x: number, y: number): Vector3 | null {
+    const { origin, direction } = this.ray(x, y);
+    const t = -origin.z / direction.z;
+    return t > 0 && t < MAX_DISTANCE ? origin.addScaledVector(direction, t) : null;
+  }
+
+  /** Intersection of the ray with the plane that passes through the point and faces the camera. */
+  acrossView(x: number, y: number, through: Vector3): Vector3 | null {
+    const { origin, direction } = this.ray(x, y);
+    const normal = this.camera.getWorldDirection(new Vector3());
+    const t = -new Plane().setFromNormalAndCoplanarPoint(normal, through).distanceToPoint(origin) / direction.dot(normal);
+    return t > 0 ? origin.addScaledVector(direction, t) : null;
+  }
+
+  /** Moves the camera horizontally; the units are fractions of the distance to the center. */
+  move(right: number, forward: number): void {
+    const x = new Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const step = UP.clone().cross(x).normalize().multiplyScalar(forward).addScaledVector(x, right);
+    step.multiplyScalar(this.camera.position.distanceTo(this.center));
+    this.camera.position.add(step);
+    this.setCenter(this.center.clone().add(step));
+  }
+
+  /** What is under the cursor: a part, the ground, or just a point at the distance of the center. */
+  private async locate(x: number, y: number): Promise<Vector3> {
+    const { origin, direction } = this.ray(x, y);
+    const candidates = [await this.probe(x, y), this.ground(x, y)].filter((p) => p !== null);
+    candidates.sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin));
+    return candidates[0] ?? origin.clone().addScaledVector(direction, origin.distanceTo(this.center));
+  }
+
+  private onDown(e: PointerEvent): void {
+    if (this.drag) return;
+    const at = new Vector2(e.clientX, e.clientY);
+    const drag: Drag = { button: e.button, start: at, last: at.clone(), moved: false, point: null };
+    this.drag = drag;
+    this.canvas.setPointerCapture(e.pointerId);
+    if (e.button === 0) return;
+    void this.locate(e.clientX, e.clientY).then((point) => {
+      drag.point = point;
+      // The drag may have ended already.
+      if (drag.moved) this.pan(point, drag.last);
+    });
+  }
+
+  private onMove(e: PointerEvent): void {
+    const { drag } = this;
+    if (!drag) return;
+    const now = new Vector2(e.clientX, e.clientY);
+    if (!drag.moved && now.distanceTo(drag.start) <= CLICK_TOLERANCE) return;
+    drag.moved = true;
+    if (drag.button === 0) this.orbit(now.clone().sub(drag.last));
+    else if (drag.point) this.pan(drag.point, now);
+    drag.last = now;
+  }
+
+  private onUp(e: PointerEvent): void {
+    const { drag } = this;
+    // This is reported when all of the buttons are released, no matter which one was the first.
+    this.drag = null;
+    // Click with the middle button sets the center.
+    if (drag && !drag.moved && drag.button === 1) void this.locate(e.clientX, e.clientY).then((p) => this.setCenter(p));
+  }
+
+  private orbit(shift: Vector2): void {
+    const scale = (2 * Math.PI) / this.canvas.clientHeight;
+    const direction = this.camera.getWorldDirection(new Vector3());
+    const right = new Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const polar = direction.angleTo(UP);
+    const tilt = Math.min(Math.max(polar + shift.y * scale, POLE), Math.PI - POLE) - polar;
+    const turn = new Quaternion().setFromAxisAngle(UP, -shift.x * scale);
+    turn.multiply(new Quaternion().setFromAxisAngle(right, -tilt));
+    this.camera.position.sub(this.center).applyQuaternion(turn).add(this.center);
+    this.camera.quaternion.premultiply(turn);
+    // Do not let the rounding errors tilt the horizon.
+    const target = this.camera.getWorldDirection(new Vector3()).add(this.camera.position);
+    this.camera.quaternion.setFromRotationMatrix(new Matrix4().lookAt(this.camera.position, target, UP));
+    this.onChange();
+  }
+
+  /** Keeps the point under the cursor; it becomes the center of rotation. */
+  private pan(point: Vector3, cursor: Vector2): void {
+    const now = this.acrossView(cursor.x, cursor.y, point);
+    if (!now) return;
+    this.camera.position.add(point).sub(now);
+    this.setCenter(point);
+  }
+
+  private onWheel(e: WheelEvent): void {
+    e.preventDefault();
+    const unit = [1, 33, 400][e.deltaMode] ?? 1; // Pixels, lines, or pages.
+    this.wheel += Math.min(Math.max(e.deltaY * unit, -MAX_WHEEL), MAX_WHEEL);
+    if (!this.zooming) {
+      this.zooming = true;
+      void this.zoom(e.clientX, e.clientY).finally(() => (this.zooming = false));
+    }
+  }
+
+  /** Moves the camera towards what is under the cursor, or away from it. */
+  private async zoom(x: number, y: number): Promise<void> {
+    // The point stays under the cursor, so there is no need to look for it at every step.
+    let { focus } = this;
+    if (!focus || focus.x !== x || focus.y !== y || performance.now() - focus.time > 400) {
+      focus = { x, y, time: 0, point: await this.locate(x, y) };
+    }
+    this.focus = { ...focus, time: performance.now() };
+    const offset = focus.point.clone().sub(this.camera.position);
+    const distance = offset.length();
+    const wanted = distance * Math.exp(this.wheel * ZOOM_SPEED);
+    this.wheel = 0;
+    const next = Math.min(Math.max(wanted, Math.min(distance, MIN_DISTANCE)), Math.max(distance, MAX_DISTANCE));
+    this.camera.position.addScaledVector(offset, (distance - next) / distance);
+    this.onChange();
+  }
+}

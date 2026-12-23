@@ -1,0 +1,55 @@
+#!/bin/bash
+# Installs a build of the application, which is an archive of web/dist read from the standard input, and checks that
+# it is served. If it is not, returns to the previous version. Prints "deployed" at the end.
+set -euo pipefail
+umask 022
+
+root=/srv/gerasim
+releases_to_keep=5
+days_to_keep_assets=30
+
+exec 9> "$root/lock"
+flock -w 120 9
+
+id=$(date -u +%Y%m%dT%H%M%S.%N)
+new=$root/releases/$id
+mkdir "$new"
+previous=$(readlink "$root/current" || true)
+
+switch() {
+    ln -sfn "$1" "$root/current.new"
+    mv -T "$root/current.new" "$root/current"
+}
+
+failed() {
+    echo "failed, the previous version stays" >&2
+    if [ -n "$previous" ]; then switch "$previous"; fi
+    rm -rf "$new"
+    exit 1
+}
+trap failed ERR
+
+tar -x --no-same-owner --no-same-permissions -f - -C "$new"
+test -s "$new/index.html"
+test -s "$new/version.txt"
+# These are named after their contents, so nothing is ever replaced.
+cp --update=none "$new"/assets/* "$root/assets/"
+(cd "$root/assets" && touch -c $(ls "$new/assets"))
+switch "releases/$id"
+
+# Everything has to be served intact, along with the headers that the application needs.
+fetch() { curl -fsS --max-time 20 "http://127.0.0.1/$1" "${@:2}"; }
+headers=$(fetch "" -o /dev/null -D -)
+grep -qi '^cross-origin-opener-policy: same-origin' <<< "$headers"
+grep -qi '^cross-origin-embedder-policy: require-corp' <<< "$headers"
+for file in index.html version.txt $(cd "$new" && ls -d assets/* | grep -v '\.br$'); do
+    fetch "$file" | cmp - "$new/$file"
+done
+trap - ERR
+
+ls -1d "$root"/releases/* | head -n -$releases_to_keep | xargs -r rm -rf
+find "$root/assets" -type f -mtime +$days_to_keep_assets | while read -r file; do
+    ls "$root"/releases/*/assets/"$(basename "$file")" > /dev/null 2>&1 || rm "$file"
+done
+echo "version $(cat "$new/version.txt")"
+echo "deployed"

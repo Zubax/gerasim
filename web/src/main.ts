@@ -1,0 +1,864 @@
+// The application: connects the viewer, the physics, the importer, and the user.
+
+import kernelUrl from "occt-wasm/dist/occt-wasm.wasm?url";
+import { Matrix4, Vector3 } from "three/webgpu";
+import { type ItemMesh, type Surface, type Vec3, faceOfTriangle, fitSurface } from "./model.ts";
+import { PhysicsClient } from "./physics.ts";
+import type { FeatureSpec, ImportEvent, ImportRequest, MateKind, PartRef, PickHit, RenderMesh } from "./protocol.ts";
+import { EXTENSION, type Scene } from "./scene.ts";
+import { type IconName, icon } from "./icons.ts";
+import { byId, confirmDialog, el, formatMass, helpDialog, iconButton, importDialog, progressToast, prompt, toast } from "./ui.ts";
+import { Viewer } from "./viewer.ts";
+import type { SceneReply, SceneRequest } from "./workers/scene.ts";
+
+interface Body {
+  id: number;
+  name: string;
+  parts: PartRef[];
+  /** Meshes of the file that the body came from. */
+  items: Map<number, ItemMesh>;
+  /** What is displayed. */
+  render: { mesh: RenderMesh; detail: boolean }[];
+  /** Largest deviation of the meshes from the curved surfaces. */
+  tolerance: number;
+  /** Thickness of the layers that are displayed but do not collide. */
+  detailThickness: number;
+  origin: Vec3;
+  mass: number;
+  fixed: boolean;
+  visible: boolean;
+  row: HTMLLIElement;
+}
+
+type Pick = { body: Body; clear: () => void } & ({ usable: true; feature: FeatureSpec } | { usable: false });
+
+/** What can be mated in which way. The names are also the identifiers of the buttons. */
+const MATES: Record<MateKind, { name: string; accepts: Surface["kind"][]; hint: string }> = {
+  coaxial: {
+    name: "Coaxial",
+    accepts: ["axis", "plane"],
+    hint: "a round face, or a flat one to use the line through its center, such as the end of a pin",
+  },
+  coplanar: { name: "Coplanar", accepts: ["plane"], hint: "a flat face" },
+  parallel: { name: "Parallel", accepts: ["axis", "plane"], hint: "a flat or a round face" },
+  lock: { name: "Lock", accepts: ["axis", "plane", "other"], hint: "anywhere" },
+};
+
+/** Rotation speed of the held part, rad/s. */
+const TURN_SPEED = 1.6;
+/** Camera speed in the distances to the target per second. */
+const MOVE_SPEED = 0.8;
+const TURN_KEYS: Record<string, ["up" | "right" | "view", number]> = {
+  KeyQ: ["up", 1],
+  KeyE: ["up", -1],
+  KeyR: ["right", -1],
+  KeyF: ["right", 1],
+  KeyZ: ["view", -1],
+  KeyX: ["view", 1],
+};
+const MOVE_KEYS: Record<string, [number, number]> = {
+  KeyW: [0, 1],
+  KeyS: [0, -1],
+  KeyA: [-1, 0],
+  KeyD: [1, 0],
+  ArrowUp: [0, 1],
+  ArrowDown: [0, -1],
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+};
+
+/** The CAD kernel is large, so it is prepared in advance. */
+const kernel = loadKernel();
+kernel.catch(() => {}); // Reported when it is needed.
+
+// Without this, there is no shared memory and nothing would work.
+if (!crossOriginIsolated) {
+  const message = "Cannot start: the page has to be served over HTTPS or from localhost with the headers from the README.";
+  toast(message, "fatal");
+  throw new Error(message);
+}
+
+async function loadKernel(): Promise<WebAssembly.Module> {
+  const response = await fetch(kernelUrl);
+  if (!response.ok) throw new Error(response.statusText);
+  const type = response.headers.get("Content-Type") ?? "";
+  // Some servers do not know this type of files.
+  if (!type.startsWith("application/wasm")) return WebAssembly.compile(await response.arrayBuffer());
+  return WebAssembly.compileStreaming(response);
+}
+
+const viewer = new Viewer(byId("view"));
+const physics = new PhysicsClient();
+const bodies = new Map<number, Body>();
+const mates = new Map<number, { bodies: [number, number]; row: HTMLLIElement; conflicts: number }>();
+const pressed = new Set<string>();
+let selected: Body | null = null;
+/** The held part and the target position of the point it is held by. */
+let held: { body: Body; target: Vector3; firm: boolean } | null = null;
+/** A part is being picked up; the replies of the simulation may take a while. */
+let picking: { cancelled: boolean } | null = null;
+let mating: {
+  kind: MateKind;
+  first: Pick | null;
+  hover: (() => void) | null;
+  busy: boolean;
+  /** Where the pointer has moved while the previous position was being processed. */
+  next: [number, number] | null;
+} | null = null;
+let paused = false;
+let showContacts = false;
+let numSlots = 0;
+
+// ---------------------------------------------------------------------------------------- importing
+
+/** Imports the files one after another; the dialogs are not supposed to pile up. */
+async function importFiles(files: File[], at: [number, number]): Promise<void> {
+  if (sceneBusy) return toast("Wait until the scene is ready.", "info");
+  for (const file of files) {
+    if (/\.(step|stp)$/i.test(file.name)) await importFile(file, at);
+    else toast(`${file.name} is not a STEP file.`);
+  }
+}
+
+/** Imports that have been confirmed by the user and are not complete yet. */
+const importing = new Set<Worker>();
+/** Imports that are loading the thin layers, which can wait. */
+const background = new Set<Worker>();
+/** Resolved when the previous import does not need all of the processor cores anymore. */
+let turn = Promise.resolve();
+
+/** Resolves when the user has answered; the rest continues in the background. */
+async function importFile(file: File, at: [number, number]): Promise<void> {
+  const worker = new Worker(new URL("./workers/import.ts", import.meta.url), { type: "module" });
+  const request = (message: ImportRequest) => worker.postMessage(message);
+  const dialog = importDialog(file.name, (value) => request({ type: "classify", detailThickness: value }));
+  const progress = el("div", { className: "toast info" }, `${file.name}: reading…`);
+  const previous = turn;
+  const { promise, resolve: pass } = Promise.withResolvers<void>();
+  turn = promise;
+  const finish = () => {
+    background.delete(worker);
+    importing.delete(worker);
+    worker.terminate();
+    progress.remove();
+    void previous.then(pass); // It may have been cancelled before its turn.
+  };
+  let failed = false;
+  const fail = (message: string) => {
+    failed = true;
+    finish();
+    dialog.close();
+    toast(`${file.name}: ${message}`);
+  };
+
+  const choice = dialog.choice;
+  let ids: (number | undefined)[] = [];
+  let ready = Promise.resolve();
+  worker.onerror = (e) => fail(e.message || "the importer has failed");
+  worker.onmessage = ({ data }: MessageEvent<ImportEvent>) => {
+    switch (data.type) {
+      case "summary":
+        dialog.setSummary(data.summary);
+        break;
+      case "progress": {
+        const percent = Math.floor((100 * data.done) / data.total);
+        progress.textContent = `${file.name}: ${data.details ? "thin layers" : "solids"}, ${percent}%`;
+        break;
+      }
+      case "bodies":
+        background.add(worker);
+        pass();
+        ready = (async () => {
+          const { mass } = (await choice)!;
+          const { items, extent, tolerance, detailThickness } = data;
+          const plans = data.bodies.map(({ parts }) => ({ parts, mass }));
+          const created = await physics.call.addBodies(items, plans, extent, tolerance, at);
+          ids = created.map((c) => c?.id);
+          created.forEach((c, i) => {
+            const plan = data.bodies[i]!;
+            const name = created.length > 1 ? plan.name : file.name.replace(/\.[^.]*$/, "");
+            if (!c) return;
+            const { parts } = plan;
+            const render = plan.render.map((mesh) => ({ mesh, detail: false }));
+            addBody({ ...c, name, parts, items, render, tolerance, detailThickness, fixed: false, visible: true });
+          });
+          if (data.failed) toast(`${file.name}: ${data.failed} solids could not be processed.`);
+          updatePoses();
+          if (bodies.size === created.length) viewer.fit(undefined, !paused);
+        })();
+        ready.catch((e: Error) => fail(e.message));
+        break;
+      case "details":
+        void ready.then(() => {
+          const id = ids[data.body];
+          const body = id === undefined ? undefined : bodies.get(id);
+          for (const mesh of body ? data.render : []) {
+            body!.render.push({ mesh, detail: true });
+            viewer.addMesh(body!.id, mesh, true);
+          }
+        });
+        break;
+      case "done":
+        void ready.then(finish);
+        break;
+      case "error":
+        fail(data.message);
+    }
+  };
+  request({ type: "open", file });
+  kernel.then(
+    (module) => request({ type: "kernel", module }),
+    () => fail("the CAD kernel could not be loaded"),
+  );
+  void previous.then(() => {
+    background.forEach((w) => w.postMessage({ type: "yield" } satisfies ImportRequest));
+    request({ type: "start" });
+  });
+
+  const answer = await choice;
+  if (!answer) {
+    if (!failed) finish();
+    return;
+  }
+  byId("toasts").append(progress);
+  importing.add(worker);
+  const { split, tolerance, detailThickness } = answer;
+  request({ type: "build", split, tolerance, detailThickness });
+}
+
+// ------------------------------------------------------------------------------------- saved scenes
+
+/** Name of the scene that has been opened or saved. */
+let sceneName = "scene";
+/** A scene is being opened or saved. */
+let sceneBusy = false;
+
+/** Whether the scene is complete, so it can be saved or replaced. */
+function sceneReady(): boolean {
+  if (importing.size > 0) toast("Wait until the import is complete.", "info");
+  else if (sceneBusy) toast("Wait until the scene is ready.", "info");
+  return importing.size === 0 && !sceneBusy;
+}
+
+declare global {
+  interface Window {
+    /** Not available in all browsers. */
+    showSaveFilePicker?(options: object): Promise<FileSystemFileHandle>;
+  }
+}
+
+function processScene(request: SceneRequest): Promise<SceneReply> {
+  const worker = new Worker(new URL("./workers/scene.ts", import.meta.url), { type: "module" });
+  return new Promise<SceneReply>((resolve, reject) => {
+    worker.onmessage = ({ data }: MessageEvent<SceneReply>) => {
+      if ("error" in data) reject(new Error(data.error));
+      else resolve(data);
+    };
+    worker.onerror = (e) => reject(new Error(e.message || "not enough memory"));
+    worker.postMessage(request);
+  }).finally(() => worker.terminate());
+}
+
+async function saveScene(): Promise<void> {
+  if (bodies.size === 0) return toast("There is nothing to save.", "info");
+  if (!sceneReady()) return;
+  // The location has to be requested right away, otherwise the browser does not permit it.
+  let handle: FileSystemFileHandle | undefined;
+  try {
+    handle = await window.showSaveFilePicker?.({
+      suggestedName: sceneName + EXTENSION,
+      types: [{ description: "Scene", accept: { "application/x-gerasim": [EXTENSION] } }],
+    });
+  } catch {
+    return; // Cancelled.
+  }
+  if (!sceneReady()) return;
+  sceneBusy = true;
+  const status = progressToast("Saving the scene…");
+  try {
+    const reply = await processScene({ encode: await captureScene() });
+    if (!("blob" in reply)) return;
+    if (handle) {
+      const stream = await handle.createWritable();
+      await stream.write(reply.blob);
+      await stream.close();
+      sceneName = handle.name.replace(/\.[^.]*$/, "");
+    } else {
+      const link = el("a", { href: URL.createObjectURL(reply.blob), download: sceneName + EXTENSION });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    }
+    toast(`Saved, ${(reply.blob.size / 1e6).toFixed(1)} MB.`, "info");
+  } catch (error) {
+    toast(`Cannot save the scene: ${(error as Error).message}.`);
+  } finally {
+    sceneBusy = false;
+    status.remove();
+  }
+}
+
+async function captureScene(): Promise<Scene> {
+  // The user may remove something in the meantime, which will not affect the snapshot.
+  const saved = [...bodies.values()].sort((a, b) => a.id - b.id);
+  const { states, mates: savedMates, contacts } = await physics.call.snapshot();
+  const index = new Map(saved.map((b, i) => [b.id, i]));
+  const files = [...new Set(saved.map((b) => b.items))];
+  for (let i = 0; i < contacts.length; i += 3 + 7 * contacts[i + 2]!) {
+    for (const k of [i, i + 1]) contacts[k] = index.get(contacts[k]!)!;
+  }
+  return {
+    files: files.map((items) => ({ items: [...items] })),
+    bodies: saved.map(({ id, items, name, parts, render, tolerance, detailThickness, mass, fixed, visible }) => {
+      const common = { name, parts, render, tolerance, detailThickness, mass, fixed, visible };
+      return { ...common, file: files.indexOf(items), state: states.get(id)! };
+    }),
+    mates: [...savedMates.values()].map((m) => ({ ...m, bodies: m.bodies.map((id) => index.get(id)!) as [number, number] })),
+    contacts,
+    view: viewer.navigation.state,
+    paused,
+  };
+}
+
+async function openScene(file: File): Promise<void> {
+  if (!sceneReady()) return;
+  sceneBusy = true;
+  const status = progressToast("Opening the scene…");
+  const wasPaused = paused;
+  try {
+    const reply = await processScene({ decode: file });
+    if (!("scene" in reply)) return;
+    if (bodies.size > 0 && !(await confirmDialog("Replace everything with the saved scene?", "Replace"))) return;
+    release();
+    stopMating();
+    // It must not move until it is displayed.
+    setPaused(true);
+    await restoreScene(reply.scene);
+    setPaused(reply.scene.paused);
+    sceneName = file.name.replace(/\.[^.]*$/, "");
+  } catch (error) {
+    setPaused(wasPaused);
+    toast(`Cannot open ${file.name}: ${(error as Error).message}.`);
+  } finally {
+    sceneBusy = false;
+    status.remove();
+  }
+}
+
+async function restoreScene({ files, bodies: saved, mates: savedMates, contacts, view }: Scene): Promise<void> {
+  // The simulation does not need what is only displayed.
+  const slim = saved.map((b) => ({ ...b, render: [] }));
+  const replaced = [...bodies.values()];
+  const scene = { files, bodies: slim, mates: savedMates, contacts };
+  const ids = await physics.call.restore(scene, replaced.map((b) => b.id));
+  replaced.forEach(forgetBody);
+  const items = files.map((f) => new Map(f.items));
+  const added = saved.map(({ file, state: _, ...rest }, i) => {
+    const body = addBody({ ...rest, ...ids.bodies[i]!, items: items[file]! });
+    viewer.setVisible(body.id, body.visible);
+    return body;
+  });
+  savedMates.forEach((m, i) => addMate(ids.mates[i]!, m.kind, added[m.bodies[0]]!, added[m.bodies[1]]!, m.distance));
+  updatePoses();
+  viewer.navigation.state = view;
+}
+
+// -------------------------------------------------------------------------------------------- parts
+
+function addBody(data: Omit<Body, "row">): Body {
+  const row = el("li");
+  const body: Body = { ...data, row };
+  bodies.set(body.id, body);
+  numSlots = Math.max(numSlots, body.id + 1);
+  viewer.addBody(body.id, body.origin);
+  body.render.forEach(({ mesh, detail }) => viewer.addMesh(body.id, mesh, detail));
+  byId("parts").append(row);
+  row.onclick = () => select(body);
+  row.ondblclick = () => viewer.fit([body.id]);
+  updateRow(body);
+  updatePanels();
+  return body;
+}
+
+function updateRow(body: Body): void {
+  const button = (name: IconName, label: string, title: string, active: boolean, action: () => void) =>
+    Object.assign(iconButton(name, label, title, action), { ariaPressed: String(active) });
+  const fix = button("pin", "Fix", "Fix in place", body.fixed, () => {
+    if (held?.body === body) release();
+    body.fixed = !body.fixed;
+    void physics.call.setFixed(body.id, body.fixed);
+    updateRow(body);
+  });
+  const hide = button("hide", "Hide", "Hide; the part still collides", !body.visible, () => {
+    body.visible = !body.visible;
+    viewer.setVisible(body.id, body.visible);
+    void physics.call.setPickable(body.id, body.visible);
+    updateRow(body);
+  });
+  const remove = button("remove", "Remove", "Remove from the world", false, () => removeBody(body));
+  const name = el("span", { className: "name", title: body.name }, body.name);
+  const mass = el("span", { className: "mass" }, formatMass(body.mass));
+  body.row.replaceChildren(name, mass, el("span", { className: "actions" }, fix, hide, remove));
+  body.row.classList.toggle("selected", body === selected);
+  if (body === selected) {
+    const input = el("input", { type: "number", min: "0", step: "any", valueAsNumber: Number(body.mass.toPrecision(4)) });
+    input.onchange = async () => {
+      if (!(input.valueAsNumber > 0)) return updateRow(body);
+      body.mass = await physics.call.setMass(body.id, { value: input.valueAsNumber, total: true });
+      updateRow(body);
+    };
+    const label = el("label", { className: "edit" }, "Mass ", input, " g");
+    label.onclick = (e) => e.stopPropagation(); // Selecting the row again would discard the input.
+    body.row.append(label);
+  }
+}
+
+function updatePanels(): void {
+  byId("side").hidden = bodies.size === 0;
+  byId("empty").hidden = bodies.size > 0;
+  byId("part-count").textContent = String(bodies.size);
+  byId("mate-section").hidden = mates.size === 0;
+}
+
+function removeBody(body: Body): void {
+  if (held?.body === body) release();
+  if (mating?.first?.body === body) stopMating();
+  void physics.call.removeBody(body.id);
+  forgetBody(body);
+}
+
+/** Removes the body from the page after it has been removed from the simulation. */
+function forgetBody(body: Body): void {
+  if (selected === body) select(null);
+  viewer.removeBody(body.id);
+  body.row.remove();
+  bodies.delete(body.id);
+  for (const [id, mate] of mates) if (mate.bodies.includes(body.id)) forgetMate(id);
+  updatePanels();
+}
+
+function select(body: Body | null): void {
+  const previous = selected;
+  selected = body;
+  for (const b of new Set([previous, body])) {
+    if (!b || !bodies.has(b.id)) continue;
+    updateRow(b);
+    updateHighlight(b);
+  }
+  body?.row.scrollIntoView({ block: "nearest" });
+}
+
+function updateHighlight(body: Body): void {
+  viewer.setHighlight(body.id, body === held?.body ? 0.09 : body === selected ? 0.04 : 0);
+}
+
+// ----------------------------------------------------------------------------------- picking things up
+
+function cast(x: number, y: number): Promise<PickHit | null> {
+  const { origin, direction } = viewer.navigation.ray(x, y);
+  return physics.call.raycast(origin.toArray(), direction.toArray());
+}
+
+async function pickUp(x: number, y: number): Promise<void> {
+  if (picking) return;
+  const attempt = { cancelled: false };
+  picking = attempt;
+  try {
+    const { origin, direction } = viewer.navigation.ray(x, y);
+    const [start, along] = [origin.clone(), direction.clone()];
+    const hit = await cast(x, y);
+    const body = hit && bodies.get(hit.body);
+    if (!body || attempt.cancelled) return;
+    if (body.fixed) return toast(`${body.name} is fixed in place.`, "info");
+    if (!(await physics.call.grab(body.id, hit.point))) return;
+    // The part may have been removed or fixed in the meantime, in which case the grab is void.
+    if (attempt.cancelled) return void physics.call.release();
+    if (!bodies.has(body.id) || body.fixed) return;
+    held = { body, target: start.addScaledVector(along, hit.distance), firm: false };
+    select(body);
+    updateHighlight(body);
+    prompt("Shift + click to release. Wheel: away or closer. Q E, R F, Z X: turn. G: grip firmly or let it hang.");
+  } finally {
+    picking = null;
+  }
+}
+
+function release(): void {
+  if (picking) picking.cancelled = true;
+  if (!held) return;
+  const { body } = held;
+  held = null;
+  void physics.call.release();
+  updateHighlight(body);
+  prompt(null);
+}
+
+function moveHeld(target: Vector3): void {
+  if (!held) return;
+  target.z = Math.max(target.z, 0);
+  held.target = target;
+  void physics.call.moveGrab(target.toArray());
+}
+
+function toggleGrip(): void {
+  if (!held) return;
+  held.firm = !held.firm;
+  void physics.call.grip(held.firm);
+}
+
+function turnHeld(code: string, angle: number): void {
+  if (held) held.firm = true;
+  const [axis, sign] = TURN_KEYS[code]!;
+  const view = viewer.camera.getWorldDirection(new Vector3());
+  const right = view.clone().cross(new Vector3(0, 0, 1)).normalize();
+  const vector = { up: new Vector3(0, 0, 1), right, view }[axis];
+  // Exact turns are made about the nearest axis of the world, otherwise nothing would ever be aligned.
+  if (Math.abs(angle) > 1) vector.copy(nearestAxis(vector));
+  void physics.call.turnGrab(vector.multiplyScalar(angle * sign).toArray());
+}
+
+function nearestAxis(v: Vector3): Vector3 {
+  const a = v.toArray().map(Math.abs);
+  const k = a.indexOf(Math.max(...a));
+  return new Vector3().setComponent(k, Math.sign(v.getComponent(k)));
+}
+
+// -------------------------------------------------------------------------------------------- mating
+
+function startMating(kind: MateKind): void {
+  const active = mating?.kind;
+  stopMating();
+  if (active === kind) return;
+  release();
+  mating = { kind, first: null, hover: null, busy: false, next: null };
+  byId(kind).ariaPressed = "true";
+  prompt(`${MATES[kind].name}: click ${MATES[kind].hint} on the part that stays.`);
+}
+
+function stopMating(): void {
+  if (!mating) return;
+  mating.hover?.();
+  mating.first?.clear();
+  byId(mating.kind).ariaPressed = "false";
+  mating = null;
+  prompt(null);
+}
+
+/** Finds the face under the cursor and highlights it if it is suitable for the mate. */
+async function pickFace(x: number, y: number, kind: MateKind, color: number): Promise<Pick | null> {
+  const hit = await cast(x, y);
+  const body = hit && bodies.get(hit.body);
+  if (!body) return null;
+  const part = body.parts[hit.part]!;
+  const mesh = body.items.get(part.item)!;
+  const face = faceOfTriangle(mesh, hit.triangle);
+  const surface = fitSurface(mesh, face);
+  if (!MATES[kind].accepts.includes(surface.kind)) return { body, usable: false, clear: () => {} };
+  const matrix = new Matrix4().makeTranslation(...body.origin).multiply(new Matrix4().fromArray(part.matrix));
+  const point = new Vector3(...surface.point).applyMatrix4(matrix).toArray();
+  const direction = new Vector3(...surface.direction).transformDirection(matrix).toArray();
+  const feature = { body: body.id, point, direction, facing: surface.kind === "plane" };
+  const clear = [viewer.makeFaceOverlay(body.id, mesh, face, matrix, body.detailThickness, color)];
+  if (kind === "coaxial" || kind === "parallel") {
+    // Show what is going to be aligned.
+    const length = 6 * new Vector3(...hit.point).distanceTo(new Vector3(...point)) + viewer.pixelSize(viewer.toWorld(body.id, point)) * 80;
+    clear.push(viewer.makeAxis(body.id, point, direction, length, color));
+  }
+  return { body, usable: true, feature, clear: () => clear.forEach((f) => f()) };
+}
+
+async function hoverFace(x: number, y: number): Promise<void> {
+  if (!mating) return;
+  if (mating.busy) return void (mating.next = [x, y]);
+  const current = mating;
+  current.busy = true;
+  const pick = await pickFace(x, y, current.kind, 0xe08600);
+  current.hover?.();
+  current.hover = pick?.clear ?? null;
+  current.busy = false;
+  if (mating !== current) return current.hover?.();
+  const { next } = current;
+  current.next = null;
+  if (next) await hoverFace(...next);
+}
+
+async function clickFace(x: number, y: number): Promise<void> {
+  const current = mating;
+  if (!current) return;
+  const { kind } = current;
+  const pick = await pickFace(x, y, kind, current.first ? 0x18a558 : 0x2f6fed);
+  if (!pick || mating !== current) return pick?.clear();
+  if (!pick.usable) return toast(`This face is not suitable. Click ${MATES[kind].hint}.`, "info");
+  const { first } = current;
+  if (!first?.usable) {
+    current.first = pick;
+    prompt(`${MATES[kind].name}: now click ${MATES[kind].hint} on the part that moves.`);
+    return;
+  }
+  if (first.body === pick.body) {
+    pick.clear();
+    return toast("Pick another part.", "info");
+  }
+  stopMating();
+  pick.clear();
+  try {
+    const id = await physics.call.addMate({ kind, a: first.feature, b: pick.feature });
+    // The mate disappears together with any of the parts.
+    if (bodies.has(first.body.id) && bodies.has(pick.body.id)) addMate(id, kind, first.body, pick.body);
+  } catch (error) {
+    toast(`Cannot mate: ${(error as Error).message}.`);
+  }
+}
+
+function addMate(id: number, kind: MateKind, a: Body, b: Body, offset = 0): void {
+  const label = `${MATES[kind].name}: ${a.name}, ${b.name}`;
+  const row = el("li", null, el("span", { className: "name", title: label }, label));
+  if (kind === "coplanar") {
+    const distance = el("input", { type: "number", step: "any", valueAsNumber: offset });
+    distance.oninput = () => {
+      if (Number.isFinite(distance.valueAsNumber)) void physics.call.setMateDistance(id, distance.valueAsNumber);
+    };
+    row.append(el("label", { className: "edit", title: "Distance between the faces" }, "Distance ", distance, " mm"));
+  }
+  if (kind !== "lock") {
+    row.append(iconButton("flip", "Flip", "Turn the part over", () => void physics.call.flipMate(id)));
+  }
+  row.append(
+    iconButton("remove", "Remove", "Remove the mate", () => {
+      void physics.call.removeMate(id);
+      forgetMate(id);
+    }),
+  );
+  byId("mates").append(row);
+  mates.set(id, { bodies: [a.id, b.id], row, conflicts: 0 });
+  updatePanels();
+}
+
+/** Marks the mates that have not been satisfied for a while, or when everything has come to rest. */
+function showConflicts(ids: number[], idle: boolean): void {
+  for (const [id, mate] of mates) {
+    mate.conflicts = ids.includes(id) ? mate.conflicts + 1 : 0;
+    mate.row.classList.toggle("conflict", mate.conflicts > (idle ? 0 : 5));
+  }
+}
+
+function forgetMate(id: number): void {
+  mates.get(id)?.row.remove();
+  mates.delete(id);
+  updatePanels();
+}
+
+// --------------------------------------------------------------------------------------------- input
+
+function setPaused(value: boolean): void {
+  paused = value;
+  void physics.call.setPaused(paused);
+  byId("pause").ariaPressed = String(paused);
+  byId("pause").replaceChildren(icon(paused ? "play" : "pause"), paused ? "Resume" : "Pause");
+}
+
+function toggleContacts(): void {
+  showContacts = !showContacts;
+  byId("contacts").ariaPressed = String(showContacts);
+  void physics.call.setShowContacts(showContacts);
+  if (!showContacts) viewer.setContacts(new Float32Array());
+}
+
+const fit = () => viewer.fit(selected ? [selected.id] : undefined);
+
+function setUpPointer(): void {
+  const { canvas, navigation } = viewer;
+  navigation.probe = async (x, y) => {
+    const { origin, direction } = navigation.ray(x, y);
+    const hit = await cast(x, y);
+    return hit && origin.addScaledVector(direction, hit.distance);
+  };
+  let down: { x: number; y: number; moved: boolean } | null = null;
+  // The camera must not move when a part is being picked up.
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    down = { x: e.clientX, y: e.clientY, moved: false };
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      e.stopImmediatePropagation();
+      // Nothing can be picked up while mating.
+      if (held || picking) release();
+      else if (!mating) pickUp(e.clientX, e.clientY).catch((e: Error) => toast(e.message));
+      down = null;
+    }
+  }, { capture: true });
+  canvas.addEventListener("pointermove", (e) => {
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) down.moved = true;
+    if (held && !e.buttons) {
+      const target = viewer.navigation.acrossView(e.clientX, e.clientY, held.target);
+      if (target) moveHeld(target);
+    }
+    if (mating && !e.buttons) void hoverFace(e.clientX, e.clientY);
+  });
+  canvas.addEventListener("pointerup", async (e) => {
+    const click = down && !down.moved && e.button === 0;
+    down = null;
+    if (!click || held) return;
+    if (mating) return clickFace(e.clientX, e.clientY);
+    const hit = await cast(e.clientX, e.clientY);
+    select((hit && bodies.get(hit.body)) ?? null);
+  });
+  canvas.addEventListener("wheel", (e) => {
+    if (!held) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const { position } = viewer.camera;
+    const offset = held.target.clone().sub(position);
+    moveHeld(offset.multiplyScalar(Math.exp(-e.deltaY * 5e-4)).add(position));
+  }, { capture: true, passive: false });
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
+/** Letters are identified by what they type, unless it is not Latin, and everything else by the position. */
+function keyOf(e: KeyboardEvent): string {
+  return /^[a-z]$/i.test(e.key) ? `Key${e.key.toUpperCase()}` : e.code;
+}
+
+function setUpKeyboard(): void {
+  const busy = (e: Event) =>
+    (e.target instanceof Element && e.target.closest("input, select, textarea")) || document.querySelector(":modal");
+  window.addEventListener("keydown", (e) => {
+    const code = keyOf(e);
+    if ((e.ctrlKey || e.metaKey) && (code === "KeyS" || code === "KeyO") && !document.querySelector(":modal")) {
+      e.preventDefault();
+      if (!e.repeat) byId(code === "KeyS" ? "save" : "open").click();
+      return;
+    }
+    if (busy(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (held && code in TURN_KEYS) {
+      if (e.shiftKey && !e.repeat) turnHeld(code, Math.PI / 2);
+      else if (!e.shiftKey) pressed.add(code);
+      return;
+    }
+    if (code in MOVE_KEYS) {
+      pressed.add(code);
+      e.preventDefault();
+      return;
+    }
+    if (e.repeat) return;
+    const actions: Record<string, () => void> = {
+      Escape: () => (held || picking ? release() : mating ? stopMating() : select(null)),
+      Space: () => setPaused(!paused),
+      KeyG: toggleGrip,
+      Digit1: () => startMating("coaxial"),
+      Digit2: () => startMating("coplanar"),
+      Digit3: () => startMating("parallel"),
+      Digit4: () => startMating("lock"),
+      KeyC: toggleContacts,
+      KeyF: fit,
+      Delete: () => selected && removeBody(selected),
+      F1: helpDialog,
+    };
+    const action = e.key === "?" ? helpDialog : actions[code];
+    if (action) {
+      e.preventDefault();
+      action();
+    }
+  });
+  window.addEventListener("keyup", (e) => pressed.delete(keyOf(e)));
+  window.addEventListener("blur", () => pressed.clear());
+}
+
+function setUpFiles(): void {
+  const input = byId<HTMLInputElement>("files");
+  byId("import").onclick = () => input.click();
+  const sceneInput = byId<HTMLInputElement>("scene-file");
+  byId("open").onclick = () => sceneInput.click();
+  sceneInput.onchange = () => {
+    void openScene(sceneInput.files![0]!);
+    sceneInput.value = "";
+  };
+  const { navigation } = viewer;
+  input.onchange = () => {
+    const { x, y } = navigation.center;
+    void importFiles([...input.files!], [x, y]);
+    input.value = "";
+  };
+  const hint = byId("drop-hint");
+  window.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    hint.hidden = false;
+  });
+  window.addEventListener("dragleave", (e) => {
+    if (!e.relatedTarget) hint.hidden = true;
+  });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    hint.hidden = true;
+    const files = [...(e.dataTransfer?.files ?? [])];
+    const scene = files.find((f) => f.name.toLowerCase().endsWith(EXTENSION));
+    if (scene) return void openScene(scene);
+    // Do not lose it at the horizon.
+    let point = navigation.ground(e.clientX, e.clientY);
+    if (!point || point.distanceTo(navigation.center) > 2000) point = navigation.center;
+    if (files.length) void importFiles(files, [point.x, point.y]);
+  });
+}
+
+function setUpButtons(): void {
+  for (const button of document.querySelectorAll<HTMLElement>("[data-icon]")) {
+    button.prepend(icon(button.dataset["icon"] as IconName));
+  }
+  const actions = {
+    save: () => void saveScene(),
+    coaxial: () => startMating("coaxial"),
+    coplanar: () => startMating("coplanar"),
+    parallel: () => startMating("parallel"),
+    lock: () => startMating("lock"),
+    pause: () => setPaused(!paused),
+    contacts: toggleContacts,
+    fit,
+    help: helpDialog,
+  };
+  for (const [id, action] of Object.entries(actions)) {
+    const button = byId(id);
+    button.onclick = () => {
+      action();
+      button.blur(); // Otherwise the space bar would press it again.
+    };
+  }
+}
+
+// --------------------------------------------------------------------------------------------- startup
+
+function updatePoses(): void {
+  const poses = physics.read(numSlots);
+  if (poses) viewer.updatePoses(poses);
+}
+
+viewer.onFrame = (dt) => {
+  for (const code of pressed) {
+    if (held && code in TURN_KEYS) turnHeld(code, TURN_SPEED * dt);
+    const move = MOVE_KEYS[code];
+    if (move) viewer.navigation.move(move[0] * MOVE_SPEED * dt, move[1] * MOVE_SPEED * dt);
+  }
+  updatePoses();
+};
+
+physics.onContacts = (contacts) => viewer.setContacts(showContacts ? contacts : new Float32Array());
+physics.onStats = (stats) => {
+  const state = paused ? "Paused" : stats.idle ? "At rest" : `Speed ${Math.round(stats.speed * 100)}%`;
+  if (!paused) showConflicts(stats.conflicts, stats.idle);
+  const share = stats.stepTime / stats.stepBudget;
+  const load = share > 1 ? ", too complex for real time" : share > 0 ? `, ${Math.round(100 * share)}% of one core` : "";
+  const touching = stats.idle ? "" : `, ${stats.contacts} contacts`;
+  byId("status").textContent = `${state}${load}${touching} · ${viewer.backend}`;
+};
+physics.onFailure = (message) => toast(`The simulation has crashed: ${message}. Reload the page.`, "fatal");
+
+async function start(): Promise<void> {
+  await Promise.all([viewer.start(), physics.ready]);
+  setUpPointer();
+  setUpKeyboard();
+  setUpFiles();
+  setUpButtons();
+  document.body.dataset["ready"] = "true";
+}
+
+start().catch((e: Error) => toast(`Cannot start: ${e.message}`, "fatal"));
+
+// For experiments in the console of the browser, and for the tests.
+Object.assign(window, { gerasim: { viewer, physics } });

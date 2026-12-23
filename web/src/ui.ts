@@ -1,0 +1,250 @@
+// Small helpers for building the user interface, and the dialogs.
+
+import { type IconName, icon } from "./icons.ts";
+import type { MassSpec, Split, Summary } from "./protocol.ts";
+
+export function byId<T extends HTMLElement = HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
+}
+
+type Child = Node | string | false | undefined;
+
+/** Creates an element; the properties are assigned as is. */
+export function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: Partial<HTMLElementTagNameMap[K]> | null = null,
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c !== false && c !== undefined));
+  return node;
+}
+
+/** Fatal messages stay forever. */
+export function toast(message: string, kind: "fatal" | "error" | "info" = "error"): void {
+  const list = byId("toasts");
+  if ([...list.children].some((c) => c.textContent === message)) return;
+  const node = el("div", { className: `toast ${kind}` }, message);
+  list.append(node);
+  if (kind === "fatal") return;
+  node.onclick = () => node.remove();
+  setTimeout(() => node.remove(), kind === "error" ? 12000 : 5000);
+}
+
+/** A message that stays until it is removed by the caller. */
+export function progressToast(message: string): HTMLElement {
+  const node = el("div", { className: "toast info" }, message);
+  byId("toasts").append(node);
+  return node;
+}
+
+/** A button with an icon, which does not affect whatever contains it. */
+export function iconButton(name: IconName, label: string, title: string, action: () => void): HTMLButtonElement {
+  const node = el("button", { type: "button", title }, icon(name), label);
+  node.onclick = (e) => {
+    e.stopPropagation();
+    action();
+  };
+  return node;
+}
+
+/** Text at the bottom of the view that tells the user what to do next. */
+export function prompt(message: string | null): void {
+  const node = byId("prompt");
+  node.hidden = message === null;
+  node.textContent = message;
+}
+
+export function formatMass(grams: number): string {
+  if (grams >= 1000) return `${(grams / 1000).toPrecision(3)} kg`;
+  if (grams >= 0.1) return `${Number(grams.toPrecision(3))} g`;
+  return `${Number((grams * 1000).toPrecision(3))} mg`;
+}
+
+/** The simulation is not going to keep up with the real time if there are more bodies than that. */
+const MANY_BODIES = 300;
+
+export interface ImportChoice {
+  mass: MassSpec;
+  split: Split;
+  tolerance: number;
+  detailThickness: number;
+}
+
+/**
+ * Asks how to import a file. The summary may arrive later than the dialog is shown, and it is updated when
+ * the thickness of the details is changed.
+ */
+export function importDialog(name: string, onThickness: (value: number) => void) {
+  const radio = (group: string, value: string, label: string, checked = false) => {
+    const input = el("input", { type: "radio", name: group, value, checked });
+    return { input, label: el("label", { className: "option" }, input, el("span", null, label)) };
+  };
+  const number = (value: number, unit: string) => {
+    const input = el("input", { type: "number", min: "0", step: "any", required: true, valueAsNumber: value });
+    return { input, field: el("span", { className: "field" }, input, el("span", { className: "unit" }, unit)) };
+  };
+
+  const byDensity = radio("mass", "density", "Density", true);
+  const byMass = radio("mass", "total", "Total mass");
+  const density = number(1000, "kg/m³");
+  const mass = number(100, "g");
+  const whole = radio("split", "whole", "One rigid body", true);
+  const components = radio("split", "components", "One body per component");
+  const solids = radio("split", "solids", "One body per solid");
+  const tolerance = number(0.01, "mm");
+  const thickness = number(0.1, "mm");
+  const facts = el("p", { className: "facts" }, "Reading the file…");
+  const accept = el("button", { type: "submit", className: "primary", disabled: true }, "Import");
+  const cancel = el("button", { type: "button" }, "Cancel");
+  const form = el(
+    "form",
+    { method: "dialog" },
+    el("h2", null, name),
+    facts,
+    el(
+      "fieldset",
+      null,
+      el("legend", null, "Mass"),
+      el("div", { className: "row" }, byDensity.label, density.field),
+      el("div", { className: "row" }, byMass.label, mass.field),
+    ),
+    el("fieldset", null, el("legend", null, "Bodies"), whole.label, components.label, solids.label),
+    el(
+      "fieldset",
+      null,
+      el("legend", null, "Accuracy"),
+      el(
+        "label",
+        { className: "row", title: "Largest deviation of the mesh from curved surfaces" },
+        el("span", null, "Curve deviation"),
+        tolerance.field,
+      ),
+      el(
+        "label",
+        {
+          className: "row",
+          title:
+            "Solids thinner than this that lie on or inside of a larger one are displayed but do not " +
+            "collide and do not contribute to the mass. Zero disables this, which may be slow.",
+        },
+        el("span", null, "Ignore layers thinner than"),
+        thickness.field,
+      ),
+    ),
+    el("menu", null, cancel, accept),
+  );
+  const dialog = el("dialog", { className: "import" }, form);
+  const sync = () => {
+    density.input.disabled = !byDensity.input.checked;
+    mass.input.disabled = !byMass.input.checked;
+    const separate = !whole.input.checked;
+    byMass.label.querySelector("span")!.textContent = separate ? "Mass of each body" : "Total mass";
+  };
+  form.onchange = sync;
+  thickness.input.addEventListener("change", () => {
+    if (thickness.input.valueAsNumber >= 0) onThickness(thickness.input.valueAsNumber);
+  });
+  // The suggested values are not known yet.
+  tolerance.input.disabled = thickness.input.disabled = true;
+  let toleranceEdited = false;
+  tolerance.input.addEventListener("change", () => (toleranceEdited = true));
+  sync();
+  document.body.append(dialog);
+  dialog.showModal();
+
+  const choice = new Promise<ImportChoice | null>((resolve) => {
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(null); // Has no effect if accepted.
+    });
+    cancel.onclick = () => dialog.close();
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const total = byMass.input.checked;
+      const value = (total ? mass : density).input.valueAsNumber;
+      const deviation = tolerance.input.valueAsNumber;
+      if (!(value > 0 && deviation > 0 && thickness.input.valueAsNumber >= 0)) {
+        toast("The mass and the deviation must be positive.");
+        return;
+      }
+      const split = solids.input.checked ? "solids" : components.input.checked ? "components" : "whole";
+      resolve({
+        mass: { value, total },
+        split,
+        tolerance: deviation,
+        detailThickness: thickness.input.valueAsNumber,
+      });
+      dialog.close();
+    };
+  });
+
+  return {
+    choice,
+    setSummary(s: Summary) {
+      const size = s.size.map((x) => (x >= 100 ? x.toFixed(0) : x.toFixed(1))).join(" × ");
+      facts.textContent = `${size} mm, ${s.solids} solid${s.solids === 1 ? "" : "s"}`;
+      const slow = (n: number) => (n > MANY_BODIES ? `${n}, slow` : String(n));
+      components.label.querySelector("span")!.textContent = `One body per component (${slow(s.components)})`;
+      solids.label.querySelector("span")!.textContent = `One body per solid (${slow(s.solids)})`;
+      // The numbers may change when the shapes are examined closer, so do not rely on them.
+      components.input.disabled = solids.input.disabled = s.single;
+      if (!toleranceEdited) tolerance.input.valueAsNumber = s.tolerance;
+      if (!accept.disabled) return; // This is an update.
+      thickness.input.valueAsNumber = s.detailThickness;
+      tolerance.input.disabled = thickness.input.disabled = false;
+      accept.disabled = false;
+      // The user may be typing already.
+      if (!(document.activeElement instanceof HTMLInputElement)) accept.focus();
+    },
+    close: () => dialog.close(),
+  };
+}
+
+/** Asks a question; the default answer is the safe one. */
+export function confirmDialog(question: string, action: string): Promise<boolean> {
+  const cancel = el("button", { type: "submit", value: "", autofocus: true }, "Cancel");
+  const accept = el("button", { type: "submit", value: "yes", className: "primary" }, action);
+  const form = el("form", { method: "dialog" }, el("p", null, question), el("menu", null, cancel, accept));
+  const dialog = el("dialog", { className: "confirm" }, form);
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "yes");
+    };
+  });
+}
+
+export function helpDialog(): void {
+  const rows: [string, string][] = [
+    ["Drag", "Orbit about the center, which is marked with colored axes"],
+    ["Right or middle drag", "Pan; what is being dragged becomes the center"],
+    ["Middle click", "Set the center"],
+    ["Wheel", "Zoom on what is under the cursor"],
+    ["W A S D, arrows", "Move the view"],
+    ["Click", "Select a part"],
+    ["Shift + click", "Pick up a part; again to release it"],
+    ["Wheel while holding", "Move it away or closer"],
+    ["Q E, R F, Z X while holding", "Turn it; with Shift, by exactly 90°"],
+    ["G while holding", "Grip it firmly or let it hang"],
+    ["Escape", "Release the part or cancel"],
+    ["1 2 3 4", "Mates: coaxial, coplanar, parallel, lock"],
+    ["Space", "Pause"],
+    ["F", "Fit in the view"],
+    ["C", "Show the contacts"],
+    ["Delete", "Remove the selected part"],
+    ["Ctrl + S, Ctrl + O", "Save or open a scene"],
+  ];
+  const close = el("button", { type: "submit", className: "primary" }, "Close");
+  const table = el("table", null, ...rows.map(([k, v]) => el("tr", null, el("th", null, k), el("td", null, v))));
+  const dialog = el(
+    "dialog",
+    { className: "help" },
+    el("form", { method: "dialog" }, el("h2", null, "Mouse and keyboard"), table, el("menu", null, close)),
+  );
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}

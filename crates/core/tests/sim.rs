@@ -1,0 +1,980 @@
+//! End-to-end checks of the simulated behavior. Lengths are in millimeters.
+
+use gerasim_core::geom::{CollisionMesh, D3, Moments, Part, V3};
+use gerasim_core::shapes::*;
+use gerasim_core::sim::*;
+use glam::DQuat;
+
+const PLASTIC: Mass = Mass::Density(1000.0);
+
+fn block(x: f32, y: f32, z: f32) -> Vec<Part> {
+    let h = V3::new(x, y, z) / 2.0;
+    vec![cuboid(-h, h)]
+}
+
+fn run(sim: &mut Sim, seconds: f32) {
+    for _ in 0..(seconds as f64 * RATE).round() as usize {
+        sim.step();
+    }
+}
+
+fn position(sim: &Sim, id: BodyId) -> D3 {
+    sim.body(id).unwrap().position
+}
+
+#[test]
+fn moments() {
+    let m = Moments::of(&block(10.0, 20.0, 30.0));
+    assert!((m.volume - 6000.0).abs() < 1e-3);
+    assert!((m.inertia.x_axis.x - 6000.0 * (400.0 + 900.0) / 12.0).abs() < 1.0);
+    let m = Moments::of(&[translated(cylinder(5.0, 0.0, 10.0, 720), V3::new(7.0, 0.0, 0.0))]);
+    let volume = std::f64::consts::PI * 250.0;
+    assert!((m.volume / volume - 1.0).abs() < 1e-4);
+    assert!((m.com[0] - 7.0).abs() < 1e-4 && (m.com[2] - 5.0).abs() < 1e-4);
+    assert!((m.inertia.z_axis.z / (volume * 12.5) - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn mesh_features() {
+    let mesh = CollisionMesh::new(&block(1.0, 1.0, 1.0));
+    assert_eq!((mesh.tris.len(), mesh.edges.len(), mesh.verts.len()), (12, 12, 8));
+    let mesh = CollisionMesh::new(&[plate_with_hole(5.0, 2.0, 0.0, 1.0, 16)]);
+    // The edges along the hole are concave; both of its rims and the outer box are convex.
+    assert_eq!(mesh.edges.len(), 16 * 2 + 16 * 2 + 4);
+}
+
+#[test]
+fn falls_and_sleeps() {
+    let mut sim = Sim::default();
+    let id = sim.drop_body(block(30.0, 20.0, 10.0), PLASTIC, [5.0, 6.0], 40.0).unwrap();
+    assert!((sim.body(id).unwrap().mass - 6.0).abs() < 1e-3);
+    run(&mut sim, 4.0);
+    assert!(position(&sim, id).distance(D3::new(5.0, 6.0, 5.0)) < 0.005, "{}", position(&sim, id));
+    assert!(sim.is_idle());
+}
+
+#[test]
+fn stacks_and_wakes_up() {
+    let mut sim = Sim::default();
+    let ids: Vec<_> =
+        (0..5).map(|_| sim.drop_body(block(20.0, 20.0, 5.0), PLASTIC, [0.0; 2], 2.0).unwrap()).collect();
+    run(&mut sim, 4.0);
+    for (i, &id) in ids.iter().enumerate() {
+        let p = position(&sim, id);
+        assert!((p.z - 2.5 - 5.0 * i as f64).abs() < 0.01, "{i}: {p}");
+        assert!(p.truncate().length() < 0.01, "{i}: {p}");
+    }
+    assert!(sim.is_idle());
+    sim.remove_body(ids[0]);
+    run(&mut sim, 2.0);
+    assert!((position(&sim, ids[4]).z - 17.5).abs() < 0.01);
+}
+
+/// Turns the held body gradually, as the user does.
+fn turn(sim: &mut Sim, rotation: D3) {
+    let steps = (rotation.length() * 100.0).ceil();
+    for _ in 0..steps as usize {
+        sim.turn_grab(rotation / steps);
+        sim.step();
+    }
+}
+
+#[test]
+fn hand_carries_and_complies() {
+    let mut sim = Sim::default();
+    let table = sim.drop_body(block(200.0, 200.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    run(&mut sim, 0.1);
+    sim.set_fixed(table, true);
+    let id = sim.drop_body(block(30.0, 20.0, 1.0), PLASTIC, [0.0; 2], 5.0).unwrap();
+    assert!(!sim.grab(table, V3::ZERO));
+    // Hold it by the corner: it hangs with the center of mass under the held point.
+    let corner = V3::new(15.0, 10.0, 0.5);
+    let target = D3::new(15.0, 10.0, 100.0);
+    assert!(sim.grab(id, corner));
+    sim.move_grab(target);
+    run(&mut sim, 3.0);
+    let point = sim.body(id).unwrap().point(corner);
+    assert!(point.distance(target) < 0.05, "{point}");
+    let below = target - D3::Z * corner.length() as f64;
+    assert!(position(&sim, id).distance(below) < 0.5, "{}", position(&sim, id));
+    // Lay it flat with a firm grip.
+    let level = sim.body(id).unwrap().rotation.conjugate();
+    turn(&mut sim, level.to_scaled_axis());
+    run(&mut sim, 1.0);
+    let p = position(&sim, id);
+    assert!(p.distance(target - corner.as_dvec3()) < 0.05, "{p}");
+    // Turn it.
+    turn(&mut sim, D3::new(0.0, 0.0, std::f64::consts::FRAC_PI_2));
+    run(&mut sim, 1.0);
+    let x = sim.body(id).unwrap().rotation * D3::X;
+    assert!(x.dot(D3::Y) > 0.999, "{x}");
+    // Push hard against the table: it must stay on the surface.
+    sim.move_grab(D3::new(0.0, 0.0, -100.0));
+    let mut lowest = f64::INFINITY;
+    for _ in 0..240 {
+        sim.step();
+        lowest = lowest.min(position(&sim, id).z);
+    }
+    assert!(lowest > 10.5 - 0.1, "{lowest}");
+    sim.release();
+    run(&mut sim, 3.0);
+    assert!((position(&sim, id).z - 10.5).abs() < 0.02, "{}", position(&sim, id));
+}
+
+#[test]
+fn board_fits_enclosure_by_hand() {
+    let mut sim = Sim::default();
+    let c = 0.1;
+    let case =
+        sim.drop_body(enclosure(V3::new(100.0, 80.0, 25.0), 2.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    run(&mut sim, 0.5);
+    let board = block(100.0 - 2.0 * c, 80.0 - 2.0 * c, 1.6);
+    let board = sim.drop_body(board, PLASTIC, [0.0; 2], 10.0).unwrap();
+    assert!(sim.grab(board, V3::ZERO));
+    sim.grip(true);
+    // Slightly misaligned, moving down at the speed of the hand.
+    sim.move_grab(D3::new(0.05, -0.05, 45.0));
+    run(&mut sim, 0.5);
+    sim.move_grab(D3::new(0.05, -0.05, 0.0));
+    run(&mut sim, 0.5);
+    sim.release();
+    run(&mut sim, 2.0);
+    let p = position(&sim, board) - position(&sim, case);
+    let floor = position(&sim, case).z - 13.5 + 2.0;
+    assert!((position(&sim, board).z - floor - 5.8).abs() < 0.05, "{p}, floor at {floor}");
+    assert!(p.x.abs().max(p.y.abs()) < c as f64 + 0.005, "{p}");
+}
+
+#[test]
+fn heavy_on_light() {
+    let mut sim = Sim::default();
+    let light = sim.drop_body(block(10.0, 10.0, 2.0), Mass::Total(0.1), [0.0; 2], 0.0).unwrap();
+    let heavy = sim.drop_body(block(50.0, 50.0, 20.0), Mass::Total(10_000.0), [0.0; 2], 1.0).unwrap();
+    run(&mut sim, 2.0);
+    println!("light {} heavy {}", position(&sim, light).z, position(&sim, heavy).z);
+    assert!((position(&sim, light).z - 1.0).abs() < 0.01);
+    assert!((position(&sim, heavy).z - 12.0).abs() < 0.01);
+}
+
+#[test]
+fn overlapping_bodies_do_not_explode() {
+    let mut sim = Sim::default();
+    let a = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    let b = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [50.0, 0.0], 0.0).unwrap();
+    run(&mut sim, 0.5);
+    sim.set_pose(b, D3::new(5.0, 3.0, 12.0), DQuat::IDENTITY);
+    let mut fastest: f64 = 0.0;
+    for _ in 0..480 {
+        sim.step();
+        for id in [a, b] {
+            fastest = fastest.max(sim.body(id).unwrap().velocity.length());
+        }
+    }
+    assert!(fastest < 250.0, "{fastest}");
+}
+
+#[test]
+fn thin_foil() {
+    let mut sim = Sim::default();
+    let table = sim.drop_body(block(100.0, 100.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    let foil = sim.drop_body(block(30.0, 50.0, 0.025), PLASTIC, [0.0; 2], 20.0).unwrap();
+    let load = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [3.0, 4.0], 20.0).unwrap();
+    run(&mut sim, 2.0);
+    let z = [table, foil, load].map(|id| position(&sim, id).z);
+    assert!((z[1] - 10.0125).abs() < 0.005 && (z[2] - 20.025).abs() < 0.005, "{z:?}");
+    assert!(sim.is_idle());
+}
+
+fn feature(body: BodyId, point: V3, direction: V3) -> Feature {
+    Feature { body, point, direction, facing: true }
+}
+
+/// An axis as opposed to a face.
+fn axis(body: BodyId, point: V3, direction: V3) -> Feature {
+    Feature { facing: false, ..feature(body, point, direction) }
+}
+
+#[test]
+fn hinge_made_of_mates() {
+    let mut sim = Sim::default();
+    let base = sim.drop_body(block(20.0, 20.0, 60.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    run(&mut sim, 0.2);
+    sim.set_fixed(base, true);
+    let arm = sim.drop_body(block(40.0, 5.0, 5.0), PLASTIC, [100.0, 0.0], 5.0).unwrap();
+    // The axis is along Y at the top of the base; the arm hangs next to it.
+    let (top, side) = (V3::new(0.0, 10.0, 25.0), V3::Y);
+    let pivots = (axis(base, top, side), axis(arm, V3::new(-15.0, 0.0, 0.0), side));
+    sim.add_mate(MateKind::Coaxial, pivots.0, pivots.1).unwrap();
+    let faces = (feature(base, top, side), feature(arm, V3::new(0.0, -2.5, 0.0), -side));
+    let mate = sim.add_mate(MateKind::Coplanar, faces.0, faces.1).unwrap();
+    sim.set_mate_distance(mate, 1.0);
+    let pivot = |sim: &Sim| sim.body(arm).unwrap().point(V3::new(-15.0, 0.0, 0.0));
+    let expected = position(&sim, base) + D3::new(0.0, 10.0 + 1.0 + 2.5, 25.0);
+    let (mut error, mut lowest, mut left): (f64, f64, f64) = (0.0, f64::INFINITY, 0.0);
+    for i in 0..1200 {
+        sim.step();
+        let p = position(&sim, arm);
+        lowest = lowest.min(p.z);
+        left = left.min(p.x);
+        if i > 2 {
+            error = error.max(pivot(&sim).distance(expected));
+        }
+    }
+    assert!(error < 0.05, "{error}");
+    // Released horizontally, it swings through the bottom to the other side.
+    assert!((lowest - (expected.z - 15.0)).abs() < 0.2, "{lowest}");
+    assert!(left < -14.0, "{left}");
+    // The mates disappear together with the body.
+    sim.remove_body(arm);
+    assert!(sim.mate(0).is_none() && sim.mate(1).is_none());
+}
+
+#[test]
+fn locked_bodies_move_together() {
+    let mut sim = Sim::default();
+    let a = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    let b = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [30.0, 0.0], 0.0).unwrap();
+    run(&mut sim, 0.2);
+    let center = |id| axis(id, V3::ZERO, V3::Z);
+    let mate = sim.add_mate(MateKind::Lock, center(a), center(b)).unwrap();
+    sim.grab(a, V3::ZERO);
+    sim.grip(true);
+    sim.move_grab(D3::new(0.0, 0.0, 80.0));
+    run(&mut sim, 1.5);
+    let d = position(&sim, b) - position(&sim, a);
+    assert!(d.distance(D3::new(30.0, 0.0, -5.0)) < 0.1, "{d}");
+    assert!((position(&sim, a).z - 80.0).abs() < 1.0);
+    sim.remove_mate(mate);
+    run(&mut sim, 1.0);
+    assert!((position(&sim, b).z - 5.0).abs() < 0.05);
+}
+
+/// Something thinner than the distance traveled per step must not jump over something equally thin.
+#[test]
+fn thin_pins_do_not_tunnel() {
+    let mut sim = Sim::default();
+    let post = sim.drop_body(block(1.0, 1.0, 30.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(post, true);
+    let pin = sim.drop_body(block(1.0, 1.0, 20.0), PLASTIC, [-15.0, -15.0], 5.0).unwrap();
+    sim.grab(pin, V3::ZERO);
+    sim.move_grab(D3::new(15.0, 15.0, 15.0));
+    let mut met = false;
+    for _ in 0..240 {
+        sim.step();
+        let p = position(&sim, pin);
+        let gap = p.x.abs().max(p.y.abs()) - 1.0;
+        // Meeting exactly at the corners is noticed only when they overlap.
+        assert!(gap > -0.3, "{p}");
+        met |= gap < 0.1;
+    }
+    assert!(met);
+}
+
+/// It does not matter for the collision whether the target has been asleep.
+#[test]
+fn impact_wakes_up() {
+    let speeds = [false, true].map(|asleep| {
+        let mut sim = Sim::default();
+        let target = sim.drop_body(block(20.0, 20.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        if asleep {
+            run(&mut sim, 1.0);
+            assert!(sim.is_idle());
+        }
+        let hammer = sim.drop_body(block(20.0, 20.0, 5.0), PLASTIC, [-24.0, 0.0], 0.0).unwrap();
+        sim.push(hammer, D3::new(500.0, 0.0, 0.0));
+        run(&mut sim, 0.05);
+        sim.body(target).unwrap().velocity.x
+    });
+    assert!(speeds[0] > 100.0 && (speeds[0] / speeds[1] - 1.0).abs() < 0.05, "{speeds:?}");
+}
+
+#[test]
+fn hand_does_not_levitate_loose_parts() {
+    let mut sim = Sim::default();
+    let a = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    let b = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [50.0, 0.0], 30.0).unwrap();
+    sim.add_mate(MateKind::Parallel, axis(a, V3::ZERO, V3::Z), axis(b, V3::ZERO, V3::Z)).unwrap();
+    sim.grab(a, V3::ZERO);
+    sim.move_grab(D3::new(0.0, 0.0, 60.0));
+    run(&mut sim, 1.0);
+    assert!((position(&sim, b).z - 5.0).abs() < 0.05, "{}", position(&sim, b));
+    assert!((position(&sim, a).z - 60.0).abs() < 0.1, "{}", position(&sim, a));
+}
+
+/// Surfaces that are not closed become sheets 0.1 mm thick.
+#[test]
+fn open_surfaces() {
+    // An open box together with a small solid far from it.
+    let mut open = block(10.0, 10.0, 10.0).remove(0);
+    open.tris.retain(|t| t.iter().any(|&i| open.verts[i as usize].z < 0.0));
+    open.surface = true;
+    open.solidify();
+    let parts = vec![open, translated(cuboid(V3::splat(-2.5), V3::splat(2.5)), V3::new(0.0, 0.0, -60.0))];
+    let m = Moments::of(&parts);
+    assert!((m.volume - 50.0 - 125.0).abs() < 2.0, "{}", m.volume);
+    let [x, y, z] = [m.inertia.x_axis.x, m.inertia.y_axis.y, m.inertia.z_axis.z];
+    assert!(x > 0.0 && y > 0.0 && z > 0.0 && x + y >= z && y + z >= x && z + x >= y);
+    let mut sim = Sim::default();
+    let id = sim.drop_body(parts, PLASTIC, [0.0; 2], 50.0).unwrap();
+    let start = position(&sim, id).z;
+    run(&mut sim, 3.0);
+    assert!(position(&sim, id).z < start - 40.0);
+    assert!(sim.is_idle());
+
+    // They can be touched from either side.
+    for reversed in [false, true] {
+        let (a, b) = (V3::new(-15.0, -15.0, 0.0), V3::new(15.0, 15.0, 0.0));
+        let verts = vec![a, V3::new(b.x, a.y, 0.0), b, V3::new(a.x, b.y, 0.0)];
+        let tris = if reversed { vec![[0, 2, 1], [0, 3, 2]] } else { vec![[0, 1, 2], [0, 2, 3]] };
+        let sheet = Part { verts, tris, surface: true, ..Part::default() };
+        let mut sim = Sim::default();
+        let sheet = sim.drop_body(vec![sheet], PLASTIC, [0.0; 2], 20.0).unwrap();
+        sim.set_fixed(sheet, true);
+        let cube = sim.drop_body(block(4.0, 4.0, 4.0), PLASTIC, [3.0, 0.0], 5.0).unwrap();
+        run(&mut sim, 1.0);
+        let gap = position(&sim, cube).z - position(&sim, sheet).z;
+        assert!((gap - 2.05).abs() < 0.01, "{reversed}: {gap}");
+    }
+
+    // A closed surface may be inside out.
+    let mut ball = cylinder(5.0, 0.0, 10.0, 32);
+    ball.tris.iter_mut().for_each(|t| t.swap(0, 1));
+    ball.surface = true;
+    let mut sim = Sim::default();
+    let id = sim.drop_body(vec![ball], PLASTIC, [0.0; 2], 5.0).unwrap();
+    run(&mut sim, 1.0);
+    assert!((position(&sim, id).z - 5.0).abs() < 0.01);
+}
+
+#[test]
+fn thin_plate_settles() {
+    let mut sim = Sim::default();
+    let id = sim.drop_body(block(100.0, 60.0, 1.6), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_pose(id, D3::new(0.0, 0.0, 60.0), DQuat::from_rotation_y(0.52));
+    run(&mut sim, 6.0);
+    assert!(sim.is_idle());
+    assert!((position(&sim, id).z - 0.8).abs() < 0.005, "{}", position(&sim, id));
+}
+
+/// Nominally identical diameters are the most common way to model a pin in a hole.
+#[test]
+fn pin_turns_in_hole_of_same_diameter() {
+    for (interference, mated) in [(0.0, false), (0.0, true), (0.02, true)] {
+        let mut sim = Sim::default();
+        let n = segments(3.0, 0.005);
+        // The hole and the pin are along Y.
+        let turn = |p: Part| Part { verts: p.verts.iter().map(|v| V3::new(v.x, -v.z, v.y)).collect(), ..p };
+        let base =
+            sim.drop_body(vec![turn(plate_with_hole(10.0, 3.0, -5.0, 5.0, n))], PLASTIC, [0.0; 2], 40.0);
+        let base = base.unwrap();
+        sim.set_fixed(base, true);
+        let pin = turn(cylinder(3.0 + interference, -5.5, 5.5, n + 8));
+        let arm = vec![pin, cuboid(V3::new(-1.0, 5.5, -1.0), V3::new(30.0, 8.0, 1.0))];
+        let arm = sim.drop_body(arm, PLASTIC, [100.0, 0.0], 40.0).unwrap();
+        // The arm is not in its frame's center, hence the origin.
+        let center = |sim: &Sim, id| sim.body(id).unwrap().point(sim.body(id).unwrap().origin);
+        let shift = center(&sim, base) - center(&sim, arm);
+        sim.set_pose(arm, position(&sim, arm) + shift, DQuat::IDENTITY);
+        if mated {
+            let origin = |id| sim.body(id).unwrap().origin;
+            let (a, b) = (axis(base, origin(base), V3::Y), axis(arm, origin(arm), V3::Y));
+            sim.add_mate(MateKind::Coaxial, a, b).unwrap();
+        }
+        let mut lowest = 0.0_f64;
+        for _ in 0..240 {
+            sim.step();
+            let along = sim.body(arm).unwrap().rotation * D3::X;
+            lowest = lowest.min(along.z);
+        }
+        assert!(lowest < -0.95, "{interference} {mated}: {lowest}");
+        assert!(center(&sim, arm).with_y(0.0).distance(center(&sim, base).with_y(0.0)) < 0.02);
+    }
+}
+
+/// The second part moves to the first one together with everything attached to it.
+#[test]
+fn mated_assembly_moves_as_a_whole() {
+    let mut sim = Sim::default();
+    let [a, b, c] =
+        [0.0, 50.0, 100.0].map(|x| sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [x, 0.0], 0.0).unwrap());
+    let side = V3::new(10.0, 0.0, 0.0);
+    sim.add_mate(MateKind::Coplanar, feature(b, side, V3::X), feature(c, -side, -V3::X)).unwrap();
+    assert!((position(&sim, c).x - 70.0).abs() < 1e-6);
+    let mate = sim.add_mate(MateKind::Coplanar, feature(a, side, V3::X), feature(b, -side, -V3::X)).unwrap();
+    sim.set_mate_distance(mate, 5.0);
+    let x = [a, b, c].map(|id| position(&sim, id).x);
+    assert!((x[0]).abs() < 1e-6 && (x[1] - 25.0).abs() < 1e-6 && (x[2] - 45.0).abs() < 1e-6, "{x:?}");
+}
+
+/// Nothing may be left hanging in the air when its support goes away.
+#[test]
+fn support_goes_away() {
+    let mut sim = Sim::default();
+    let ids: Vec<_> =
+        (0..3).map(|_| sim.drop_body(block(20.0, 20.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap()).collect();
+    run(&mut sim, 1.0);
+    sim.grab(ids[0], V3::ZERO);
+    sim.grip(true);
+    sim.move_grab(D3::new(0.0, 0.0, 50.0));
+    run(&mut sim, 3.0);
+    assert!((position(&sim, ids[2]).z - 60.0).abs() < 0.1, "{}", position(&sim, ids[2]));
+    sim.release();
+    run(&mut sim, 3.0);
+    for (i, &id) in ids.iter().enumerate() {
+        assert!((position(&sim, id).z - 2.5 - 5.0 * i as f64).abs() < 0.05, "{i}: {}", position(&sim, id));
+    }
+    assert!(sim.is_idle());
+}
+
+/// Two strips on edge that cross at a tiny angle.
+#[test]
+fn almost_parallel_edges() {
+    for angle in [0.05_f64, 0.5, 5.0] {
+        let mut sim = Sim::default();
+        let lower = sim.drop_body(block(200.0, 0.5, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(lower, true);
+        let upper = sim.drop_body(block(200.0, 0.5, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_pose(upper, D3::new(0.0, 0.0, 9.0), DQuat::from_rotation_z(angle.to_radians()));
+        run(&mut sim, 0.05);
+        assert!((position(&sim, upper).z - 7.5).abs() < 0.05, "{angle}: {}", position(&sim, upper));
+    }
+}
+
+/// A coaxial mate must not disable the contacts that stop the axial motion.
+#[test]
+fn tapered_shaft_stops() {
+    // The ratio of the diameters of the ends; the narrowest is a taper of only half a degree.
+    for ratio in [1.5, 1.04] {
+        let mut sim = Sim::default();
+        let n = 64;
+        let plate =
+            sim.drop_body(vec![plate_with_hole(15.0, 5.0, 0.0, 5.0, n)], PLASTIC, [0.0; 2], 40.0).unwrap();
+        sim.set_fixed(plate, true);
+        let mut shaft = cylinder((10.0 / (1.0 + ratio)) as f32, -10.0, 10.0, n);
+        shaft
+            .verts
+            .iter_mut()
+            .filter(|v| v.z > 0.0)
+            .for_each(|v| *v *= V3::new(ratio as f32, ratio as f32, 1.0));
+        let shaft = sim.drop_body(vec![shaft], PLASTIC, [0.0; 2], 5.0).unwrap();
+        sim.add_mate(MateKind::Coaxial, axis(plate, V3::ZERO, V3::Z), axis(shaft, V3::ZERO, V3::Z)).unwrap();
+        run(&mut sim, 1.0);
+        // It is as wide as the hole in the middle, which has to be at the upper rim.
+        let depth = position(&sim, shaft).z - (position(&sim, plate).z + 2.5);
+        // The error is that of the mesh, including the clearance added to the hole, over the slope.
+        assert!(depth.abs() < 0.1 + 0.009 / ((ratio - 1.0) * 0.25), "{ratio}: {depth}");
+    }
+}
+
+/// A rectangular pin selected by its end, and a round hole. Regardless of which way the pin has been
+/// pointing, it has to get above the hole and fall into it.
+#[test]
+fn rectangular_pin_enters_round_hole() {
+    for pointing_up in [false, true] {
+        let mut sim = Sim::default();
+        let socket =
+            sim.drop_body(vec![plate_with_hole(5.0, 0.5, 0.0, 6.0, 32)], PLASTIC, [0.0; 2], 0.0).unwrap();
+        // The pin has a head, so it is clear how deep it is.
+        let pin = vec![
+            cuboid(V3::new(-0.32, -0.32, 0.0), V3::new(0.32, 0.32, 5.0)),
+            cuboid(V3::new(-2.0, -2.0, 5.0), V3::new(2.0, 2.0, 8.0)),
+        ];
+        let pin = sim.drop_body(pin, PLASTIC, [30.0, 0.0], 0.0).unwrap();
+        if pointing_up {
+            sim.set_pose(pin, position(&sim, pin), DQuat::from_rotation_x(std::f64::consts::PI));
+        }
+        run(&mut sim, 0.5);
+        sim.set_fixed(socket, true);
+        let end = feature(pin, V3::new(0.0, 0.0, -4.0), -V3::Z);
+        sim.add_mate(MateKind::Coaxial, axis(socket, V3::ZERO, V3::Z), end).unwrap();
+        assert!(position(&sim, pin).z > 6.0 + 4.0, "{}", position(&sim, pin));
+        run(&mut sim, 1.0);
+        let p = position(&sim, pin);
+        // The head rests on the socket: the pin is 5 mm long and its center is 4 mm above the end.
+        assert!(p.distance(D3::new(0.0, 0.0, 6.0 - 5.0 + 4.0)) < 0.01, "{pointing_up}: {p}");
+        // Turned over, it does not fit from above but it is still coaxial.
+        sim.flip_mate(0);
+        let p = position(&sim, pin);
+        assert!(p.truncate().length() < 1e-3 && p.z > 6.0, "{p}");
+        assert!((sim.body(pin).unwrap().rotation * D3::Z).z < -0.99);
+    }
+}
+
+/// Small parts tumble a lot after an impact, which must not help them get through.
+#[test]
+fn small_parts_do_not_fall_through() {
+    let mut seed = 5_u64;
+    let mut random = |lo: f64, hi: f64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        lo + (hi - lo) * ((seed >> 33) as f64 / (1_u64 << 31) as f64)
+    };
+    let nut = plate_with_hole(2.75, 1.5, -1.2, 1.2, 24);
+    for (k, part) in [block(3.0, 3.0, 1.0), vec![nut]].into_iter().cycle().take(300).enumerate() {
+        let mut sim = Sim::default();
+        let plate = sim.drop_body(block(120.0, 120.0, 2.0), PLASTIC, [0.0; 2], 40.0).unwrap();
+        sim.set_fixed(plate, true);
+        let part = sim.drop_body(part, PLASTIC, [0.0; 2], 150.0).unwrap();
+        let turn = DQuat::from_scaled_axis(D3::from_array([(); 3].map(|_| random(-2.0, 2.0))));
+        sim.set_pose(part, position(&sim, part), turn);
+        for _ in 0..120 {
+            sim.step();
+            let p = position(&sim, part);
+            assert!(p.z > 42.0 || p.truncate().abs().max_element() > 55.0, "{k}: {p}");
+        }
+    }
+}
+
+/// A pocket whose edges are rounded, with a coarse mesh. The floor itself is flat, so it must be exact.
+#[test]
+fn coarse_fillets() {
+    for deviation in [0.01_f32, 0.1, 0.5] {
+        // The profile is a quarter of a circle between the floor and the wall, extruded along Y.
+        let (r, n) = (20.0_f32, segments(20.0, deviation).div_ceil(4));
+        let mut profile = vec![[-60.0, 0.0]];
+        for i in 0..=n {
+            let (s, c) = (i as f32 / n as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+            profile.push([40.0 + r * s, r - r * c]);
+        }
+        profile.extend([[60.0, 40.0], [70.0, 40.0], [70.0, -5.0], [-60.0, -5.0]]);
+        let mut part = Part { deviation, ..Part::default() };
+        let m = profile.len() as u32;
+        part.verts
+            .extend([-50.0, 50.0].iter().flat_map(|&y| profile.iter().map(move |p| V3::new(p[0], y, p[1]))));
+        for i in 0..m {
+            let j = (i + 1) % m;
+            part.tris.extend([[i, j, j + m], [i, j + m, i + m]]);
+            // The segments of the arc are one face, and everything else is flat.
+            let face = if (1..=n).contains(&i) { 0 } else { i + 1 };
+            part.faces.extend([face, face]);
+        }
+        // The caps are not needed here: nothing gets to the ends.
+        let mut sim = Sim::default();
+        let tray = sim.drop_body(vec![part], PLASTIC, [0.0; 2], 50.0).unwrap();
+        sim.set_fixed(tray, true);
+        let floor = position(&sim, tray).z - 22.5 + 5.0;
+        let b = sim.drop_body(block(20.0, 20.0, 10.0), PLASTIC, [-20.0, 0.0], 0.0).unwrap();
+        sim.set_pose(b, D3::new(-20.0, 0.0, floor + 15.0), DQuat::IDENTITY);
+        run(&mut sim, 1.0);
+        assert!(
+            (position(&sim, b).z - floor - 5.0).abs() < 0.005,
+            "{deviation}: {}",
+            position(&sim, b).z - floor
+        );
+    }
+}
+
+/// A two-pin connector that is turned the wrong way. The second mate has to turn it into place.
+#[test]
+fn connector_with_two_pins() {
+    let mut sim = Sim::default();
+    let holes =
+        [-1.27, 1.27].map(|x| translated(plate_with_hole(1.27, 0.5, 0.0, 6.0, 32), V3::new(x, 0.0, 0.0)));
+    let socket = sim.drop_body(holes.to_vec(), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(socket, true);
+    let pin = |x: f32| cuboid(V3::new(x - 0.32, -0.32, -3.0), V3::new(x + 0.32, 0.32, 2.0));
+    let head = cuboid(V3::new(-2.5, -1.2, 2.0), V3::new(2.5, 1.2, 4.0));
+    let plug = sim.drop_body(vec![pin(-1.27), pin(1.27), head], PLASTIC, [20.0, 0.0], 0.0).unwrap();
+    sim.set_pose(plug, D3::new(20.0, 0.0, 10.0), DQuat::from_rotation_z(1.0));
+    for x in [-1.27, 1.27] {
+        // In the frame of the plug, whose center is half a millimeter above its origin.
+        let end = feature(plug, V3::new(x, 0.0, -3.5), -V3::Z);
+        sim.add_mate(MateKind::Coaxial, axis(socket, V3::new(x, 0.0, 0.0), V3::Z), end).unwrap();
+        run(&mut sim, 0.5);
+    }
+    run(&mut sim, 1.5);
+    let p = position(&sim, plug);
+    // Five millimeters of the pins are below the head, which rests on the socket.
+    assert!(p.distance(D3::new(0.0, 0.0, 6.0 - 1.5)) < 0.02, "{p}");
+    assert!((sim.body(plug).unwrap().rotation * D3::X).x > 0.9999);
+    assert!(sim.unsatisfied_mates().is_empty());
+}
+
+/// Alignment must not leave a part inside of another one or under the ground.
+#[test]
+fn coaxial_finds_free_space() {
+    // The blocks have the same height, so their faces are in the same planes.
+    let mut sim = Sim::default();
+    let large = sim.drop_body(block(30.0, 30.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    let small = sim.drop_body(block(4.0, 4.0, 10.0), PLASTIC, [30.0, 0.0], 0.0).unwrap();
+    let (top, bottom) = (V3::new(0.0, 0.0, 5.0), V3::new(0.0, 0.0, -5.0));
+    sim.add_mate(MateKind::Coaxial, feature(large, top, V3::Z), feature(small, bottom, -V3::Z)).unwrap();
+    run(&mut sim, 1.0);
+    assert!((position(&sim, small).z - 15.0).abs() < 0.01, "{}", position(&sim, small));
+
+    // There is no room under the plate.
+    let mut sim = Sim::default();
+    let plate = sim.drop_body(block(30.0, 30.0, 5.0), PLASTIC, [0.0; 2], 2.0).unwrap();
+    sim.set_fixed(plate, true);
+    let rod = sim.drop_body(vec![cylinder(3.0, -5.0, 5.0, 32)], PLASTIC, [40.0, 0.0], 0.0).unwrap();
+    let under = feature(plate, V3::new(0.0, 0.0, -2.5), -V3::Z);
+    sim.add_mate(MateKind::Coaxial, under, axis(rod, V3::ZERO, V3::Z)).unwrap();
+    assert!(position(&sim, rod).z > 7.0 + 5.0, "{}", position(&sim, rod));
+}
+
+/// Copies the state in the same way as the saved scenes do. `build` makes the same bodies.
+fn copy(sim: &Sim, bodies: usize, build: impl Fn() -> Sim) -> Sim {
+    let mut copy = build();
+    for id in 0..bodies as BodyId {
+        copy.set_state(id, sim.state(id).unwrap());
+    }
+    for mate in (0..).map_while(|id| sim.mate(id)) {
+        copy.restore_mate(mate.clone()).unwrap();
+    }
+    for (key, history) in sim.contact_history() {
+        copy.restore_contacts(key, history.into_iter());
+    }
+    copy
+}
+
+/// The load is pressed so hard that its contacts would be taken for an overlap if their history was lost.
+#[test]
+fn restores() {
+    let build = || {
+        let mut sim = Sim::default();
+        let table = sim.drop_body(block(100.0, 100.0, 5.0), PLASTIC, [0.0; 2], 30.0).unwrap();
+        sim.drop_body(block(20.0, 20.0, 20.0), Mass::Total(100.0), [0.0; 2], 0.0).unwrap();
+        sim.drop_body(block(40.0, 5.0, 5.0), PLASTIC, [200.0, 0.0], 0.0).unwrap();
+        sim.set_fixed(table, true);
+        sim
+    };
+    let mut sim = build();
+    let [table, load, arm] = [0, 1, 2];
+    let hinge = (axis(table, V3::new(50.0, 0.0, 0.0), V3::Y), axis(arm, V3::new(-18.0, 0.0, 0.0), V3::Y));
+    sim.add_mate(MateKind::Coaxial, hinge.0, hinge.1).unwrap();
+    run(&mut sim, 1.0);
+    sim.grab(load, V3::ZERO);
+    sim.move_grab(position(&sim, load) - D3::Z * 100.0);
+    run(&mut sim, 0.5);
+    let mut copy = copy(&sim, 3, build);
+    run(&mut copy, 2.0);
+    assert!((position(&copy, load).z - position(&copy, table).z - 12.5).abs() < 0.005);
+    assert!(copy.unsatisfied_mates().is_empty());
+}
+
+/// A scene can be saved at any moment, including that of an impact on something thin.
+#[test]
+fn restores_motion() {
+    let build = || {
+        let mut sim = Sim::default();
+        let plate = sim.drop_body(block(60.0, 60.0, 1.0), PLASTIC, [0.0; 2], 10.0).unwrap();
+        sim.set_fixed(plate, true);
+        sim.drop_body(block(30.0, 30.0, 30.0), PLASTIC, [0.0; 2], 2.0).unwrap();
+        sim
+    };
+    let mut sim = build();
+    for step in 0..60 {
+        let mut copy = copy(&sim, 2, build);
+        sim.step();
+        copy.step();
+        let error = position(&sim, 1).distance(position(&copy, 1));
+        assert!(error < 1.0e-3, "{step}: {error}");
+        run(&mut copy, 0.5);
+        assert!((position(&copy, 1).z - 26.0).abs() < 0.01, "{step}: {}", position(&copy, 1));
+    }
+}
+
+/// The contacts that carry load must survive the changes of the mates.
+#[test]
+fn mates_do_not_affect_contacts() {
+    let mut sim = Sim::default();
+    let plate = sim.drop_body(block(60.0, 60.0, 1.0), PLASTIC, [0.0; 2], 40.0).unwrap();
+    sim.set_fixed(plate, true);
+    // A pyramid standing on its tip.
+    let mut punch = block(10.0, 10.0, 10.0);
+    punch[0].verts.iter_mut().filter(|v| v.z < 0.0).for_each(|v| *v *= V3::new(0.01, 0.01, 1.0));
+    let punch = sim.drop_body(punch, Mass::Total(5000.0), [0.0; 2], 0.0).unwrap();
+    let up = |id| feature(id, V3::ZERO, V3::Z);
+    let mate = sim.add_mate(MateKind::Parallel, up(plate), up(punch)).unwrap();
+    run(&mut sim, 0.5);
+    sim.grab(punch, V3::ZERO);
+    sim.move_grab(position(&sim, punch) - D3::Z * 100.0);
+    run(&mut sim, 0.5);
+    sim.release();
+    sim.remove_mate(mate);
+    sim.add_mate(MateKind::Parallel, up(plate), up(punch)).unwrap();
+    run(&mut sim, 1.0);
+    let height = position(&sim, punch).z - position(&sim, plate).z;
+    assert!(height > 5.4, "{height}");
+}
+
+/// An extruded polygon, or a hole of this shape in a round plate if the outer radius is given.
+fn prism(profile: &[(V3, u32)], outer: Option<f32>, z: [f32; 2]) -> Part {
+    let n = profile.len() as u32;
+    let ring = |scale: Option<f32>, z: f32| {
+        profile.iter().map(move |(p, _)| scale.map_or(*p, |r| p.normalize() * r) + V3::Z * z)
+    };
+    let mut part = Part { deviation: 0.02, ..Part::default() };
+    let mut add = |tris: [[u32; 3]; 2], face: u32| {
+        part.tris.extend(tris);
+        part.faces.extend([face; 2]);
+    };
+    for i in 0..n {
+        let (j, face) = ((i + 1) % n, profile[i as usize].1);
+        let quad = |a: u32, b: u32, c: u32, d: u32| [[a, b, c], [a, c, d]];
+        if outer.is_some() {
+            // Inner bottom, inner top, outer bottom, outer top.
+            add(quad(j, i, i + n, j + n), face);
+            add(quad(i + 2 * n, j + 2 * n, j + 3 * n, i + 3 * n), 100);
+            add(quad(i + n, i + 3 * n, j + 3 * n, j + n), 101);
+            add(quad(i, j, j + 2 * n, i + 2 * n), 102);
+        } else {
+            add(quad(i, j, j + n, i + n), face);
+            if i > 0 && j > 0 {
+                add([[0, j, i], [n, i + n, j + n]], 101);
+            }
+        }
+    }
+    part.verts = ring(None, z[0]).chain(ring(None, z[1])).collect();
+    if outer.is_some() {
+        part.verts.extend(ring(outer, z[0]).chain(ring(outer, z[1])));
+    }
+    part
+}
+
+/// A mate must not let a keyed shaft turn in its socket.
+#[test]
+fn keyed_shaft_does_not_turn() {
+    // The arc is the face 0, and the flat is the face 1.
+    let profile = |r: f32, flat: f32| -> Vec<(V3, u32)> {
+        let half = (flat / r).acos();
+        let n = 60;
+        let angle = |i: u32| half + (std::f32::consts::TAU - 2.0 * half) * i as f32 / n as f32;
+        (0..=n).map(|i| (V3::new(r * angle(i).cos(), r * angle(i).sin(), 0.0), (i == n) as u32)).collect()
+    };
+    for mated in [false, true] {
+        let mut sim = Sim::default();
+        let socket = prism(&profile(10.05, 8.05), Some(20.0), [0.0, 10.0]);
+        let socket = sim.drop_body(vec![socket], PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(socket, true);
+        let shaft =
+            sim.drop_body(vec![prism(&profile(10.0, 8.0), None, [0.0, 20.0])], PLASTIC, [0.0; 2], 0.0);
+        let shaft = shaft.unwrap();
+        let origins = [socket, shaft].map(|id| sim.body(id).unwrap().origin);
+        sim.set_pose(
+            shaft,
+            sim.body(socket).unwrap().point(origins[0]) - origins[1].as_dvec3(),
+            DQuat::IDENTITY,
+        );
+        if mated {
+            let [a, b] = [axis(socket, origins[0], V3::Z), axis(shaft, origins[1], V3::Z)];
+            sim.add_mate(MateKind::Coaxial, a, b).unwrap();
+        }
+        run(&mut sim, 0.2);
+        sim.grab(shaft, V3::ZERO);
+        turn(&mut sim, D3::Z);
+        run(&mut sim, 0.5);
+        let x = sim.body(shaft).unwrap().rotation * D3::X;
+        assert!(x.y > 0.002 && x.y < 0.05, "mated {mated}: {x}");
+    }
+}
+
+/// A large turn is given by a single command.
+#[test]
+fn quarter_turn() {
+    let mut sim = Sim::default();
+    let id = sim.drop_body(block(30.0, 20.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.grab(id, V3::ZERO);
+    sim.move_grab(D3::Z * 50.0);
+    run(&mut sim, 0.5);
+    sim.turn_grab(D3::Z * std::f64::consts::FRAC_PI_2);
+    run(&mut sim, 1.0);
+    let x = sim.body(id).unwrap().rotation * D3::X;
+    assert!(x.y > 0.999, "{x}");
+}
+
+/// Closed shells are solid even if there are open ones next to them in the same surface model.
+#[test]
+fn mixed_shells() {
+    let mut part = cuboid(V3::ZERO, V3::splat(10.0));
+    let sheet = [[20.0, 0.0], [30.0, 0.0], [30.0, 10.0], [20.0, 10.0]];
+    part.verts.extend(sheet.map(|[x, y]| V3::new(x, y, 0.0)));
+    part.tris.extend([[8, 9, 10], [8, 10, 11]]);
+    part.surface = true;
+    part.solidify();
+    let volume = Moments::of(&[part]).volume;
+    assert!((volume - 1010.0).abs() < 0.1, "{volume}");
+}
+
+/// The faces are almost parallel, so they do meet, but very far away.
+#[test]
+fn mates_do_not_teleport() {
+    let mut sim = Sim::default();
+    let plate =
+        sim.drop_body(vec![plate_with_hole(10.0, 1.5, 0.0, 6.0, 32)], PLASTIC, [0.0; 2], 10.0).unwrap();
+    let head = cuboid(V3::new(-4.0, -4.0, 5.0), V3::new(4.0, 4.0, 8.0));
+    let pin = sim.drop_body(vec![head, cylinder(1.3, 0.0, 5.0, 24)], PLASTIC, [70.0, 0.0], 0.0).unwrap();
+    let bracket = vec![
+        cuboid(V3::ZERO, V3::new(20.0, 20.0, 5.0)),
+        cuboid(V3::new(0.0, 0.0, 5.0), V3::new(5.0, 20.0, 20.0)),
+    ];
+    let bracket = sim.drop_body(bracket, PLASTIC, [0.0, 40.0], 10.0).unwrap();
+    run(&mut sim, 2.0);
+    sim.set_fixed(plate, true);
+    let origin = |sim: &Sim, id: BodyId| sim.body(id).unwrap().origin;
+    let (hole, shaft) = (axis(plate, origin(&sim, plate), V3::Z), axis(pin, origin(&sim, pin), V3::Z));
+    sim.add_mate(MateKind::Coaxial, hole, shaft).unwrap();
+    run(&mut sim, 2.0);
+    // Whatever errors remain after settling, exaggerate them.
+    let b = sim.body(bracket).unwrap();
+    let (p, q) = (b.position, DQuat::from_rotation_x(1.0e-6) * b.rotation);
+    sim.set_pose(bracket, p, q);
+    let side = feature(bracket, origin(&sim, bracket) + V3::new(10.0, 0.0, 2.0), -V3::Y);
+    let other = feature(pin, origin(&sim, pin) + V3::new(0.0, 4.0, 6.0), V3::Y);
+    sim.add_mate(MateKind::Coplanar, side, other).unwrap();
+    for id in [pin, bracket] {
+        assert!(position(&sim, id).length() < 200.0, "{}", position(&sim, id));
+    }
+    run(&mut sim, 1.0);
+    assert!(sim.unsatisfied_mates().is_empty());
+}
+
+/// The pin cannot be turned over because of the other mate, so it has to approach by its other end.
+#[test]
+fn blocked_turn_is_harmless() {
+    let mut sim = Sim::default();
+    let socket =
+        sim.drop_body(vec![plate_with_hole(5.0, 0.5, 0.0, 6.0, 32)], PLASTIC, [0.0; 2], 0.0).unwrap();
+    let head = cuboid(V3::new(-2.0, -2.0, 0.0), V3::new(2.0, 2.0, 3.0));
+    let pin = vec![head, cuboid(V3::new(-0.32, -0.32, 3.0), V3::new(0.32, 0.32, 8.0))];
+    let pin = sim.drop_body(pin, PLASTIC, [30.0, 0.0], 0.0).unwrap();
+    run(&mut sim, 0.6);
+    sim.set_fixed(socket, true);
+    let end = feature(pin, V3::new(0.0, 0.0, 4.0), V3::Z);
+    sim.add_mate(MateKind::Parallel, feature(socket, V3::new(0.0, 0.0, 3.0), V3::Z), end).unwrap();
+    run(&mut sim, 0.6);
+    sim.add_mate(MateKind::Coaxial, axis(socket, V3::ZERO, V3::Z), end).unwrap();
+    let p = position(&sim, pin);
+    assert!(p.z > 6.0 + 4.0 && p.truncate().length() < 0.01, "{p}");
+    let mut fastest = 0.0_f64;
+    for _ in 0..480 {
+        sim.step();
+        fastest = fastest.max(sim.body(pin).unwrap().velocity.length());
+    }
+    assert!(fastest < 250.0, "{fastest}");
+    assert!(sim.unsatisfied_mates().is_empty());
+    let up = sim.body(pin).unwrap().rotation * D3::Z;
+    assert!(up.z > 0.999, "{up}");
+}
+
+/// Sliding along a horizontal axle cannot lift the wheel, so there is no reason to move it to the other side.
+#[test]
+fn wheel_on_low_axle() {
+    let mut sim = Sim::default();
+    // The axle is along the Y axis at the height of 10 mm, in front of the block.
+    let mut axle = cylinder(3.0, 0.0, 12.0, 48);
+    axle.verts.iter_mut().for_each(|v| *v = V3::new(v.x, -v.z, v.y));
+    let block = vec![cuboid(V3::new(-20.0, 0.0, -10.0), V3::new(20.0, 30.0, 10.0)), axle];
+    let block = sim.drop_body(block, PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(block, true);
+    let wheel =
+        sim.drop_body(vec![plate_with_hole(20.0, 3.1, 0.0, 6.0, 48)], PLASTIC, [80.0, -15.0], 0.0).unwrap();
+    let origin = sim.body(block).unwrap().origin;
+    let axle = axis(block, origin + V3::new(0.0, -6.0, 0.0), V3::Y);
+    sim.add_mate(MateKind::Coaxial, axle, axis(wheel, V3::ZERO, V3::Z)).unwrap();
+    assert!(position(&sim, wheel).y < 0.0, "{}", position(&sim, wheel));
+}
+
+/// Parts of the same nominal size fit into each other in spite of the holes being polygons.
+#[test]
+fn close_fit_can_be_inserted() {
+    for radius in [0.5_f32, 1.5, 5.0, 30.0] {
+        for (clearance, extra) in [(0.0, 0), (0.0, 8), (0.01, 0), (0.01, 8), (0.02, 0)] {
+            for mated in [false, true] {
+                let mut sim = Sim::default();
+                let (n, h) = (segments(radius, 0.005), 2.0 * radius);
+                let plate = vec![plate_with_hole(2.0 * radius, radius, 0.0, h, n)];
+                let plate = sim.drop_body(plate, PLASTIC, [0.0; 2], 0.0).unwrap();
+                sim.set_fixed(plate, true);
+                let head = cylinder(1.5 * radius, h, 1.2 * h, n);
+                let pin = vec![cylinder(radius - clearance, 0.0, h, n + extra), head];
+                let pin = sim.drop_body(pin, PLASTIC, [10.0 * radius as f64, 0.0], 0.0).unwrap();
+                if mated {
+                    let shaft = axis(pin, V3::ZERO, V3::Z);
+                    sim.add_mate(MateKind::Coaxial, axis(plate, V3::ZERO, V3::Z), shaft).unwrap();
+                } else {
+                    sim.set_pose(pin, D3::Z * (h + 0.6 * h + 0.5) as f64, DQuat::IDENTITY);
+                }
+                run(&mut sim, 1.0);
+                let error = position(&sim, pin).z - 0.6 * h as f64;
+                assert!(error.abs() < 0.01, "{radius} - {clearance}, +{extra}, mated {mated}: {error}");
+            }
+        }
+    }
+}
+
+/// The hand is strong enough for the contents of what it holds.
+#[test]
+fn loaded_tray_can_be_lifted() {
+    for firm in [false, true] {
+        let mut sim = Sim::default();
+        let tray =
+            sim.drop_body(enclosure(V3::new(60.0, 60.0, 10.0), 2.0, 0.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let load = sim.drop_body(block(30.0, 30.0, 20.0), Mass::Total(500.0), [0.0; 2], 0.0).unwrap();
+        run(&mut sim, 1.0);
+        let start = position(&sim, tray);
+        assert!(sim.grab(tray, V3::new(0.0, 0.0, 6.0)));
+        sim.grip(firm);
+        sim.move_grab(start + D3::Z * 50.0);
+        run(&mut sim, 1.0);
+        let [tray, load] = [tray, load].map(|id| position(&sim, id).z);
+        assert!(tray > start.z + 40.0 && load > tray, "{firm}: {tray}, {load}");
+    }
+}
+
+/// If the held part is stuck, turning it must not accumulate.
+#[test]
+fn blocked_turn_does_not_accumulate() {
+    let mut sim = Sim::default();
+    let case =
+        sim.drop_body(enclosure(V3::new(100.0, 60.0, 20.0), 2.0, 0.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(case, true);
+    let board = sim.drop_body(block(98.0, 58.0, 1.6), PLASTIC, [0.0; 2], 1.0).unwrap();
+    sim.set_pose(board, D3::Z * 6.0, DQuat::IDENTITY);
+    run(&mut sim, 0.5);
+    sim.grab(board, V3::ZERO);
+    turn(&mut sim, D3::Z * 2.4);
+    sim.move_grab(D3::Z * 80.0);
+    run(&mut sim, 1.0);
+    let x = sim.body(board).unwrap().rotation * D3::X;
+    assert!(x.y.atan2(x.x).abs() < 0.4, "{x}");
+}
+
+/// Everything must come to rest, otherwise the computer would be busy forever.
+#[test]
+fn piles_fall_asleep() {
+    let mut seed = 1_u64;
+    let mut random = |range: f64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        range * ((seed >> 33) as f64 / (1_u64 << 30) as f64 - 1.0)
+    };
+    let mut awake = vec![];
+    for k in 0..100 {
+        let mut sim = Sim::default();
+        for i in 0..3 + k % 10 {
+            let parts = match i % 5 {
+                0 => block(20.0, 12.0, 6.0),
+                1 => vec![cylinder(5.0, -8.0, 8.0, 48)],
+                2 => vec![plate_with_hole(9.0, 5.0, -1.5, 1.5, 48)],
+                3 => vec![cylinder(3.0, -1.0, 1.0, 32), cylinder(1.5, 1.0, 12.0, 32)],
+                _ => vec![
+                    cuboid(V3::new(-15.0, -1.0, -5.0), V3::new(15.0, 0.0, 5.0)),
+                    cuboid(V3::new(-15.0, 0.0, -5.0), V3::new(-14.0, 10.0, 5.0)),
+                ],
+            };
+            let id = sim.drop_body(parts, PLASTIC, [random(20.0), random(20.0)], 6.0).unwrap();
+            let turn = DQuat::from_scaled_axis(D3::new(random(2.0), random(2.0), random(2.0)));
+            let position = position(&sim, id) + D3::Z * 8.0;
+            sim.set_pose(id, position, turn);
+        }
+        let steps = (0..(20.0 * RATE) as usize).take_while(|_| {
+            sim.step();
+            !sim.is_idle()
+        });
+        steps.count();
+        if !sim.is_idle() {
+            awake.push(k);
+        }
+    }
+    // Something may still be sliding very slowly.
+    assert!(awake.len() < 2, "{awake:?}");
+}

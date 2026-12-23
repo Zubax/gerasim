@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gerasim</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 3l11 6v14l-11 6-11-6V9z' fill='%232f6fed'/><path d='M5 9l11 6 11-6M16 15v14' stroke='white' stroke-width='2' fill='none'/></svg>" />
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <main id="view"></main>
+
+    <header id="toolbar" role="toolbar" aria-label="Tools">
+      <div class="group">
+        <button id="import" data-icon="import" title="Import STEP files, or just drop them anywhere">Import</button>
+        <button id="open" data-icon="open" title="Open a saved scene, or just drop it anywhere (Ctrl+O)">Open</button>
+        <button id="save" data-icon="save" title="Save the scene into a file (Ctrl+S)">Save</button>
+      </div>
+      <div class="group" role="group" aria-label="Mates">
+        <button id="coaxial" data-icon="coaxial" title="Align the axes of two parts: holes, shafts, pins (1)">Coaxial</button>
+        <button id="coplanar" data-icon="coplanar" title="Put two flat faces against each other or at a distance (2)">Coplanar</button>
+        <button id="parallel" data-icon="parallel" title="Align the directions of two parts (3)">Parallel</button>
+        <button id="lock" data-icon="lock" title="Join two parts as they are (4)">Lock</button>
+      </div>
+      <div class="group">
+        <button id="pause" data-icon="pause" title="Pause or resume the simulation (Space)">Pause</button>
+        <button id="contacts" data-icon="contacts" title="Show the points of contact (C)">Contacts</button>
+      </div>
+      <div class="group">
+        <button id="fit" data-icon="fit" title="Fit everything or the selected part in the view (F)">Fit view</button>
+        <button id="help" data-icon="help" title="Mouse and keyboard (?)">Help</button>
+      </div>
+      <input id="files" type="file" accept=".step,.stp,.STEP,.STP" multiple hidden />
+      <input id="scene-file" type="file" accept=".gerasim" hidden />
+    </header>
+
+    <aside id="side" hidden>
+      <section>
+        <h2>Parts <span id="part-count"></span></h2>
+        <ul id="parts"></ul>
+      </section>
+      <section id="mate-section" hidden>
+        <h2>Mates</h2>
+        <ul id="mates"></ul>
+      </section>
+    </aside>
+
+    <div id="empty">
+      <h1>Drop STEP files here</h1>
+      <p>They become solid bodies that fall, collide, and fit together, or not.</p>
+    </div>
+
+    <div id="prompt" role="status" hidden></div>
+    <div id="toasts" role="alert"></div>
+    <footer id="status"></footer>
+    <div id="drop-hint" hidden>Release to import</div>
+  </body>
+</html>

@@ -1,0 +1,77 @@
+// Main-thread side of the physics worker.
+
+import type { PhysicsApi, PhysicsStats } from "./protocol.ts";
+import { POSE_SIZE, SHARED_SIZE, sharedPoses } from "./protocol.ts";
+
+type Reply = { id: number; result?: unknown; error?: string };
+type Event = { ready: true } | { failure: string } | { stats: PhysicsStats } | { contacts: Float32Array } | Reply;
+
+export type Physics = {
+  [K in keyof PhysicsApi]: (...args: Parameters<PhysicsApi[K]>) => Promise<ReturnType<PhysicsApi[K]>>;
+};
+
+export class PhysicsClient {
+  /** The functions of the worker. */
+  readonly call: Physics;
+  readonly ready: Promise<void>;
+  onStats: (stats: PhysicsStats) => void = () => {};
+  onContacts: (contacts: Float32Array) => void = () => {};
+  onFailure: (message: string) => void = () => {};
+  private readonly shared: ReturnType<typeof sharedPoses>;
+  private readonly pending = new Map<number, { resolve(x: unknown): void; reject(e: Error): void }>();
+  private poses = new Float32Array(0);
+  private lastSequence = -1;
+  private lastCount = 0;
+  private nextCall = 0;
+
+  constructor() {
+    const buffer = new SharedArrayBuffer(SHARED_SIZE);
+    this.shared = sharedPoses(buffer);
+    const worker = new Worker(new URL("./workers/physics.ts", import.meta.url), { type: "module" });
+    const { promise, resolve: markReady, reject: markFailed } = Promise.withResolvers<void>();
+    this.ready = promise;
+    worker.onmessage = ({ data }: MessageEvent<Event>) => {
+      if ("ready" in data) markReady();
+      else if ("failure" in data) markFailed(new Error(data.failure));
+      else if ("stats" in data) this.onStats(data.stats);
+      else if ("contacts" in data) this.onContacts(data.contacts);
+      else {
+        const { resolve, reject } = this.pending.get(data.id)!;
+        this.pending.delete(data.id);
+        if (data.error === undefined) resolve(data.result);
+        else reject(new Error(data.error));
+      }
+    };
+    worker.onerror = (e) => this.onFailure(e.message);
+    worker.postMessage({ shared: buffer });
+    this.call = new Proxy({} as Physics, {
+      get: (_, method: string) => (...args: unknown[]) =>
+        new Promise((resolve, reject) => {
+          const id = this.nextCall++;
+          this.pending.set(id, { resolve, reject });
+          worker.postMessage({ id, method, args });
+        }),
+    });
+  }
+
+  /** A consistent copy of the poses, or `undefined` if nothing has changed since the last call. */
+  read(count: number): Float32Array | undefined {
+    const { sequence, poses } = this.shared;
+    if (this.poses.length < count * POSE_SIZE) {
+      this.poses = new Float32Array(Math.max(64, count * 2) * POSE_SIZE);
+    }
+    if (count !== this.lastCount) this.lastSequence = -1;
+    this.lastCount = count;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const before = Atomics.load(sequence, 0);
+      if (before === this.lastSequence) return undefined;
+      if (before & 1) continue;
+      this.poses.set(poses.subarray(0, count * POSE_SIZE));
+      if (Atomics.load(sequence, 0) === before) {
+        this.lastSequence = before;
+        return this.poses;
+      }
+    }
+    return undefined;
+  }
+}

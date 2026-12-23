@@ -1,0 +1,190 @@
+// Messages exchanged between the main thread and the workers.
+
+import type { ItemMesh, Vec3 } from "./model.ts";
+import type { SavedMate, Scene } from "./scene.ts";
+
+/** How to divide an imported file into bodies. */
+export type Split = "whole" | "components" | "solids";
+
+/** Triangles ready for rendering, in the coordinates of the model. */
+export interface RenderMesh {
+  positions: Float32Array;
+  /** Four normalized components per vertex, the last one is unused. */
+  normals: Int8Array;
+  /** Linear color; four normalized components per vertex. */
+  colors: Uint16Array;
+  indices: Uint32Array;
+  transparent: boolean;
+}
+
+export interface PartRef {
+  item: number;
+  /** It is a surface model, so it is not necessarily closed. */
+  surface: boolean;
+  /** Column-major matrix from the item to the model. */
+  matrix: number[];
+}
+
+export interface BodyPlan {
+  name: string;
+  parts: PartRef[];
+  render: RenderMesh[];
+}
+
+/** Bounding box in the coordinates of the model. */
+export interface Extent {
+  lo: Vec3;
+  hi: Vec3;
+}
+
+export interface Summary {
+  components: number;
+  solids: number;
+  /** There is nothing to divide. */
+  single: boolean;
+  tolerance: number;
+  detailThickness: number;
+  size: Vec3;
+}
+
+export type ImportRequest =
+  | { type: "open"; file: File }
+  /** It may take a while to download. */
+  | { type: "kernel"; module: WebAssembly.Module }
+  /** The tessellation may start. */
+  | { type: "start" }
+  /** Somebody else needs the processor more. */
+  | { type: "yield" }
+  /** Changes which items collide; a new summary follows. */
+  | { type: "classify"; detailThickness: number }
+  | { type: "build"; split: Split; tolerance: number; detailThickness: number };
+
+export type ImportEvent =
+  | { type: "summary"; summary: Summary }
+  | { type: "progress"; done: number; total: number; details: boolean }
+  | {
+      type: "bodies";
+      bodies: BodyPlan[];
+      items: Map<number, ItemMesh>;
+      extent: Extent;
+      /** The chord deviation that has been used. */
+      tolerance: number;
+      /** Thickness of the layers that are displayed but do not collide. */
+      detailThickness: number;
+      /** Number of items that could not be processed. */
+      failed: number;
+    }
+  | { type: "details"; body: number; render: RenderMesh[] }
+  | { type: "done" }
+  | { type: "error"; message: string };
+
+export interface MassSpec {
+  /** Grams if `total`, otherwise kg/m^3. */
+  value: number;
+  total: boolean;
+}
+
+export interface NewBody {
+  parts: PartRef[];
+  mass: MassSpec;
+}
+
+/** State of the world that changes with time. */
+export interface Snapshot {
+  /** See `World.state`. */
+  states: Map<number, number[]>;
+  /** States of the mates; the bodies are given by their identifiers. */
+  mates: Map<number, SavedMate>;
+  contacts: Float32Array;
+}
+
+export interface PickHit {
+  body: number;
+  part: number;
+  triangle: number;
+  /** In the frame of the body. */
+  point: Vec3;
+  distance: number;
+}
+
+export type MateKind = "coaxial" | "coplanar" | "parallel" | "lock";
+
+/** A point and a direction in the frame of the body. */
+export interface FeatureSpec {
+  body: number;
+  point: Vec3;
+  direction: Vec3;
+  /** This is a face, and the direction is its outward normal. Otherwise, the sign does not matter. */
+  facing: boolean;
+}
+
+export interface MateSpec {
+  kind: MateKind;
+  a: FeatureSpec;
+  b: FeatureSpec;
+}
+
+/** Functions provided by the physics worker. */
+export interface PhysicsApi {
+  /** Creates the bodies of one file, keeping their relative positions, above the given point. */
+  addBodies(
+    items: Map<number, ItemMesh>,
+    bodies: NewBody[],
+    extent: Extent,
+    tolerance: number,
+    at: [number, number],
+  ): ({ id: number; origin: Vec3; mass: number } | null)[];
+  removeBody(id: number): void;
+  snapshot(): Snapshot;
+  /**
+   * Puts everything that was saved in place of the given bodies; returns the identifiers. If it fails, nothing
+   * changes.
+   */
+  restore(scene: Pick<Scene, "files" | "bodies" | "mates" | "contacts">, replaced: number[]): {
+    bodies: { id: number; origin: Vec3 }[];
+    mates: number[];
+  };
+  setFixed(id: number, fixed: boolean): void;
+  setMass(id: number, mass: MassSpec): number;
+  /** Bodies that are not pickable are transparent to `raycast`. */
+  setPickable(id: number, pickable: boolean): void;
+  raycast(origin: Vec3, direction: Vec3): PickHit | null;
+  grab(id: number, anchor: Vec3): boolean;
+  moveGrab(target: Vec3): void;
+  /** Turning takes a firm grip. */
+  turnGrab(rotation: Vec3): void;
+  /** Whether the held body is gripped firmly or hangs freely on the held point. */
+  grip(firm: boolean): void;
+  release(): void;
+  addMate(mate: MateSpec): number;
+  flipMate(id: number): void;
+  /** Sets the distance between the faces of a coplanar mate. */
+  setMateDistance(id: number, distance: number): void;
+  removeMate(id: number): void;
+  setPaused(paused: boolean): void;
+  setShowContacts(show: boolean): void;
+}
+
+export interface PhysicsStats {
+  /** Simulated time over the real time; 1 means real-time. */
+  speed: number;
+  /** Mean duration of a step, ms, and the time that it represents. */
+  stepTime: number;
+  stepBudget: number;
+  contacts: number;
+  idle: boolean;
+  /** Mates that contradict something. */
+  conflicts: number[];
+}
+
+/** Limit on the number of bodies ever created, because the identifiers are not reused. */
+export const MAX_BODIES = 65536;
+/** Position and rotation. */
+export const POSE_SIZE = 7;
+
+/** Layout of the shared memory: a sequence counter followed by the poses. */
+export function sharedPoses(buffer: SharedArrayBuffer) {
+  return { sequence: new Int32Array(buffer, 0, 1), poses: new Float32Array(buffer, 16) };
+}
+
+export const SHARED_SIZE = 16 + MAX_BODIES * POSE_SIZE * 4;

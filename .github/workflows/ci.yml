@@ -1,0 +1,110 @@
+# Tests every change; whatever gets to the master branch goes live if the tests pass.
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+# The commits are deployed in order. If there are many of them, only the latest one waits.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    # The small runners do not have enough memory.
+    runs-on: [self-hosted, ci-runner]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install the tools
+        run: |
+          set -euo pipefail
+          command -v rustup > /dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
+          name=wasm-bindgen-$version-x86_64-unknown-linux-musl
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" |
+            tar -xz -C "$HOME/.cargo/bin" --strip-components=1 "$name/wasm-bindgen"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cd web
+          npm ci
+          npx playwright-core install --with-deps chrome
+      - name: Simulation core
+        run: |
+          cargo fmt --check
+          cargo clippy --release --all-targets -- -D warnings
+          cargo test --release
+      - name: Build
+        run: npm run build
+        working-directory: web
+      - name: CAD shapes
+        run: npm run shapes
+        working-directory: web
+      - name: Application in the browser
+        run: npm run e2e
+        working-directory: web
+        env:
+          SOFTWARE: 1
+          SHOTS: ${{ runner.temp }}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/*.png
+          if-no-files-found: ignore
+      - name: Prepare the site
+        run: |
+          echo "$GITHUB_SHA" > dist/version.txt
+          node compress.mjs
+          tar -cf "$RUNNER_TEMP/site.tar" -C dist .
+        working-directory: web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: ${{ runner.temp }}/site.tar
+          retention-days: 14
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push'
+    # The server accepts SSH only from the local network.
+    runs-on: [self-hosted, ci-runner-small]
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://gerasim.zubax.com
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: ${{ runner.temp }}
+      # The key permits nothing but installing the application, see deploy/gerasim-deploy.
+      - name: Deploy
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USERNAME }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/deploy.key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          ssh -T -i "$RUNNER_TEMP/deploy.key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -o StrictHostKeyChecking=yes -o ConnectTimeout=30 \
+            "$SSH_USER@$SSH_HOST" < "$RUNNER_TEMP/site.tar" | tee "$RUNNER_TEMP/deploy.log"
+          grep -qx deployed "$RUNNER_TEMP/deploy.log"
+      - name: Check the public address
+        run: test "$(curl -fsS --retry 5 --retry-all-errors https://gerasim.zubax.com/version.txt)" = "$GITHUB_SHA"

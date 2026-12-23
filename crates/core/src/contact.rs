@@ -1,0 +1,845 @@
+//! Contact generation between arbitrary (non-convex) polyhedral solids.
+//!
+//! Two polyhedra always touch through vertex-face or edge-edge feature pairs. The mesh-mesh query
+//! walks both bounding-volume hierarchies, enumerates such pairs within the prediction distance, and
+//! keeps only those where each feature locally supports the contact direction (the Gauss-map test
+//! known from the separating axis method). No convex decomposition or voxelization is involved, so the
+//! accuracy is that of the tessellation.
+//!
+//! A penetrating pair is ambiguous when seen locally, so deep penetration is accepted only if the
+//! features were not penetrating at the previous step, or if a similar contact already existed. This
+//! doubles as continuous collision detection, and it lets the parts that are modeled overlapping pass
+//! through each other instead of exploding.
+
+use crate::geom::{CollisionMesh, EdgeKind, NONE, Node, Tri, V3};
+use glam::{Mat3, Quat};
+
+/// Sine of the angle by which a feature may fail to support a contact direction. It keeps nearly
+/// parallel faces in contact over their entire area rather than along a flickering edge. The rotation
+/// expected during the step is added to it.
+const CONE_TOLERANCE: f32 = 0.05;
+/// Contacts whose normals differ by less than this angle share a manifold (cosine).
+const SAME_NORMAL: f32 = 0.9998;
+
+/// Contacts farther than this by the end of the step are not generated, mm.
+pub const MARGIN: f32 = 0.05;
+/// Deepest penetration at which a new contact may appear without having been crossed, mm.
+/// This has to be much less than the thickness of the thinnest foil.
+const BIRTH_DEPTH: f32 = 0.002;
+/// Penetration of a neglected contact that is worth solving the step again, mm.
+const VIOLATION: f32 = 0.002;
+/// The contacts are reused while the relative displacement stays below this, mm.
+const REUSE_DRIFT: f32 = 0.002;
+/// Same for the displacement expected during the next step, mm.
+const REUSE_MOTION: f32 = 0.01;
+/// Features are extended by this distance to avoid gaps between them, mm.
+const REACH: f32 = 1.0e-3;
+/// How far behind a concave edge a vertex may be to be considered as being below the face, mm.
+const CORNER: f32 = 0.05;
+/// How far a contact may move between steps, in addition to the motion of the bodies, mm.
+const HISTORY_RADIUS: f32 = 1.0;
+/// Tolerance on the depth of a contact between steps, mm.
+const HISTORY_DEPTH: f32 = 0.02;
+/// Deepest penetration that the bodies are pushed out of, mm. Normally it is a few micrometers.
+const MAX_DEPTH: f32 = 2.0;
+
+/// Transform from the frame of the second shape to that of the first one.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Pose {
+    pub rotation: Quat,
+    pub translation: V3,
+}
+
+impl Pose {
+    pub fn point(&self, p: V3) -> V3 {
+        self.rotation * p + self.translation
+    }
+
+    pub fn inverse(&self) -> Self {
+        let rotation = self.rotation.conjugate();
+        Self { rotation, translation: -(rotation * self.translation) }
+    }
+
+    pub fn then(&self, next: &Self) -> Self {
+        let rotation = (next.rotation * self.rotation).normalize();
+        Self { rotation, translation: next.point(self.translation) }
+    }
+}
+
+/// Expected motion of a body during the next step.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Motion {
+    /// Displacement of the center of mass and the rotation vector.
+    pub shift: V3,
+    pub turn: V3,
+    pub com: V3,
+}
+
+/// An axis that both shapes share because of a mate, in the frame of the first shape.
+#[derive(Copy, Clone, Debug)]
+pub struct Joint {
+    pub point: V3,
+    pub axis: V3,
+}
+
+impl Joint {
+    /// The forces that pass through the axis across it are borne by the mate, so the respective contacts
+    /// are redundant. They could only interfere if the pin does not fit its hole perfectly. A force that
+    /// passes at a distance from the axis resists the rotation, unless this is an artifact of round surfaces
+    /// being made of flat facets of the given half-width.
+    fn bears(&self, p: V3, n: V3, half_width: f32) -> bool {
+        let arm = (p - self.point).reject_from_normalized(self.axis);
+        n.dot(self.axis).abs() < 0.001 && arm.cross(n).length() < 1.1 * half_width + CORNER
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct Contact {
+    /// Point on the surface of the first shape, in its frame.
+    pub p1: V3,
+    /// Direction from the first shape to the second, in the frame of the first shape.
+    pub n: V3,
+    /// Negative if penetrating.
+    pub dist: f32,
+    /// Identifiers of the features in contact, stable between the steps.
+    pub fid: [u32; 2],
+    /// Normal impulse; the solver leaves it here to be used as the initial guess at the next step.
+    pub impulse: f64,
+}
+
+/// Everything is in the frame of the first shape; the normal points from the first to the second.
+#[derive(Copy, Clone, Debug)]
+struct Candidate {
+    p1: V3,
+    n: V3,
+    dist: f32,
+    /// Distance between the same features along the same normal at the previous step.
+    past_dist: f32,
+    /// Feature identifiers: vertices, edges, and planar patches.
+    fid: [u32; 2],
+    /// The contact is implied by the vertex being next to a concave corner.
+    corner: bool,
+    /// See `Tri::half_width`.
+    half_width: f32,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct Past {
+    p1: V3,
+    n: V3,
+    dist: f32,
+}
+
+/// Contact state of a pair of shapes that persists between the steps.
+#[derive(Clone, Debug, Default)]
+pub struct Pair {
+    pub contacts: Vec<Contact>,
+    /// Force acting on the second body, in the world frame.
+    pub force: glam::DVec3,
+    /// The same at the time when one of the bodies fell asleep.
+    pub rest_force: glam::DVec3,
+    candidates: Vec<Candidate>,
+    past: Vec<Past>,
+    /// Penetration at the previous step.
+    past_depth: f32,
+    /// Relative pose for which the candidates were found, and their original distances.
+    anchor: Option<Pose>,
+    anchor_dist: Vec<f32>,
+    stack: Vec<(u32, u32)>,
+    clusters: Vec<(V3, Vec<u32>)>,
+}
+
+const FID_VERTEX: u32 = 1 << 30;
+const FID_EDGE: u32 = 2 << 30;
+const FID_FACE: u32 = 3 << 30;
+const FID_PLANE: u32 = 0;
+
+/// A field of small displacements of the second shape relative to the first one, in its frame.
+#[derive(Copy, Clone, Debug, Default)]
+struct Field {
+    linear: Mat3,
+    constant: V3,
+}
+
+impl Field {
+    fn at(&self, p: V3) -> V3 {
+        self.linear * p + self.constant
+    }
+
+    /// Bound on the change of the displacement between the center and any point of a box.
+    fn spread(&self, half: V3) -> V3 {
+        let m = self.linear;
+        m.abs() * half
+    }
+
+    /// The displacement during the next step.
+    fn next(m1: &Motion, m2: &Motion) -> Self {
+        let turn = m2.turn - m1.turn;
+        let linear = Mat3::from_cols(turn.cross(V3::X), turn.cross(V3::Y), turn.cross(V3::Z));
+        let constant = m2.shift - m2.turn.cross(m2.com) - m1.shift + m1.turn.cross(m1.com);
+        Self { linear, constant }
+    }
+
+    /// The displacement from the current to the previous position.
+    fn past(past: &Pose, current: &Pose) -> Self {
+        let back = current.inverse().then(past);
+        let linear = Mat3::from_quat(back.rotation) - Mat3::IDENTITY;
+        Self { linear, constant: back.translation }
+    }
+}
+
+struct Query<'a> {
+    /// Expected displacement of the second shape relative to the first one during the step.
+    next: Field,
+    past: Field,
+    /// See `CONE_TOLERANCE`.
+    tolerance: f32,
+    joints: &'a [Joint],
+    ws: &'a mut Pair,
+}
+
+impl Query<'_> {
+    fn push(&mut self, c: Candidate) {
+        let approach = -self.next.at(c.p1).dot(c.n);
+        if c.dist - approach.max(0.0) > MARGIN || self.joints.iter().any(|j| j.bears(c.p1, c.n, c.half_width))
+        {
+            return;
+        }
+        if c.dist < -BIRTH_DEPTH && c.past_dist < -BIRTH_DEPTH {
+            if c.dist < -MAX_DEPTH {
+                return;
+            }
+            let r = HISTORY_RADIUS + self.past.at(c.p1).length();
+            let r2 = r * r;
+            // The depth at the previous step must agree too, otherwise something that has been overlapping
+            // from the outset would be mistaken for a contact because of a legitimate one nearby.
+            let same_depth =
+                |p: &Past| (p.dist - c.past_dist).abs().min((p.dist - c.dist).abs()) < HISTORY_DEPTH;
+            let known = |p: &Past| p.n.dot(c.n) > 0.98 && p.p1.distance_squared(c.p1) < r2 && same_depth(p);
+            if !self.ws.past.iter().any(known) {
+                return;
+            }
+        }
+        self.ws.candidates.push(c);
+    }
+
+    fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh) {
+        let rot = Mat3::from_quat(pos12.rotation);
+        let abs = rot.abs();
+        let inv = rot.transpose();
+        let abs_inv = abs.transpose();
+        let pad = MARGIN.max(BIRTH_DEPTH) + self.ws.past_depth.min(MAX_DEPTH);
+        let mut stack = std::mem::take(&mut self.ws.stack);
+        descend(m1, m2, &mut stack, |a, b| {
+            // Sweep the second box from the previous position to the next one.
+            let center = rot * b.center + pos12.translation;
+            let past = self.past.at(center);
+            let next = self.next.at(center);
+            let half = abs * b.half;
+            let slack = self.next.spread(half) + self.past.spread(half) + V3::splat(pad);
+            let (from, to) = (past.min(next).min(V3::ZERO), past.max(next).max(V3::ZERO));
+            let reach = (to - from) * 0.5 + slack;
+            let d = center + (from + to) * 0.5 - a.center;
+            if (d.abs() - (a.half + half + reach)).max_element() > 0.0 {
+                return false;
+            }
+            if ((inv * d).abs() - (b.half + abs_inv * (a.half + reach))).max_element() > 0.0 {
+                return false;
+            }
+            if a.count > 0 && b.count > 0 {
+                let (lo, hi) = (a.center - a.half - reach, a.center + a.half + reach);
+                let shift = (from + to) * 0.5;
+                let slack = slack.length();
+                let limits = [-slack - past.length(), slack + next.length()];
+                for t2 in m2.leaf(b) {
+                    let v2 = t2.v.map(|v| rot * v + pos12.translation);
+                    let lo2 = v2[0].min(v2[1]).min(v2[2]) + shift;
+                    let hi2 = v2[0].max(v2[1]).max(v2[2]) + shift;
+                    if lo2.cmpgt(hi).any() || hi2.cmplt(lo).any() {
+                        continue;
+                    }
+                    let (lo2, hi2) = (lo2 - reach, hi2 + reach);
+                    let n2 = rot * t2.n;
+                    for t1 in m1.leaf(a) {
+                        if t1.lo.cmpgt(hi2).any() || t1.hi.cmplt(lo2).any() {
+                            continue;
+                        }
+                        self.tri_tri(m1, m2, t1, t2, v2, n2, &rot, &inv, pos12, limits);
+                    }
+                }
+            }
+            true
+        });
+        self.ws.stack = stack;
+        self.resolve_ambiguity();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn tri_tri(
+        &mut self,
+        m1: &CollisionMesh,
+        m2: &CollisionMesh,
+        t1: &Tri,
+        t2: &Tri,
+        v2: [V3; 3],
+        n2: V3,
+        rot: &Mat3,
+        inv: &Mat3,
+        pos12: &Pose,
+        [lo, hi]: [f32; 2],
+    ) {
+        let outside = |d: [f32; 3]| {
+            let above = d[0] > hi && d[1] > hi && d[2] > hi;
+            let below = d[0] < lo && d[1] < lo && d[2] < lo;
+            above || below
+        };
+        let d1 = t1.v.map(|v| (v - v2[0]).dot(n2));
+        if outside(d1) {
+            return;
+        }
+        let d2 = v2.map(|v| (v - t1.v[0]).dot(t1.n));
+        if outside(d2) {
+            return;
+        }
+
+        let tolerance = self.tolerance;
+        let supports = |cone: &[V3], n: V3| cone.iter().all(|d| d.dot(n) >= -tolerance);
+        for i in 0..3 {
+            let v = t1.own_v[i];
+            if v != NONE
+                && d1[i] < hi
+                && d1[i] > lo
+                && supports(m1.cone(v), n2)
+                && let Some(corner) = inside(t1.v[i], &v2, n2, &t2.edge_kind, d1[i])
+            {
+                let fid = [FID_VERTEX | v, FID_FACE | t2.patch];
+                let (p1, n, dist) = (t1.v[i], -n2, d1[i]);
+                // The face used to be elsewhere and at a different angle.
+                let base = v2[0] + self.past.at(v2[0]);
+                let past_dist = (p1 - base).dot(n2 + self.past.linear * n2);
+                let half_width = t2.half_width;
+                self.push(Candidate { p1, n, dist, past_dist, fid, corner, half_width });
+            }
+        }
+        let n1_in2 = *inv * t1.n;
+        for i in 0..3 {
+            let v = t2.own_v[i];
+            if v != NONE
+                && d2[i] < hi
+                && d2[i] > lo
+                && supports(m2.cone(v), n1_in2)
+                && let Some(corner) = inside(v2[i], &t1.v, t1.n, &t1.edge_kind, d2[i])
+            {
+                let fid = [FID_FACE | t1.patch, FID_VERTEX | v];
+                let p1 = v2[i] - t1.n * d2[i];
+                let dist = d2[i];
+                let past_dist = dist + self.past.at(v2[i]).dot(t1.n);
+                let half_width = t1.half_width;
+                self.push(Candidate { p1, n: t1.n, dist, past_dist, fid, corner, half_width });
+            }
+        }
+        if t1.own_e == [NONE; 3] || t2.own_e == [NONE; 3] {
+            return;
+        }
+        for e2 in t2.own_e {
+            if e2 == NONE {
+                continue;
+            }
+            let g = &m2.edges[e2 as usize];
+            let (c, d) = (rot * g.a + pos12.translation, rot * g.b + pos12.translation);
+            let (g0, g1) = (rot * g.n0, rot * g.n1);
+            for e1 in t1.own_e {
+                if e1 == NONE {
+                    continue;
+                }
+                let f = &m1.edges[e1 as usize];
+                if let Some((p1, n, dist)) = edge_edge(f.a, f.b, f.n0, f.n1, c, d, g0, g1, tolerance)
+                    && dist < hi
+                    && dist > lo
+                {
+                    let fid = [FID_EDGE | e1, FID_EDGE | e2];
+                    let past_dist = dist + self.past.at(p1).dot(n);
+                    let half_width = f.half_width.max(g.half_width);
+                    self.push(Candidate { p1, n, dist, past_dist, fid, corner: false, half_width });
+                }
+            }
+        }
+    }
+
+    /// A vertex that is slightly below several faces of a convex corner is only pushed out through
+    /// the nearest one. In a concave corner all of the faces are legitimate.
+    fn resolve_ambiguity(&mut self) {
+        let is_vertex = |f: u32| f & FID_FACE == FID_VERTEX;
+        let key = |c: &Candidate| if is_vertex(c.fid[0]) { (0, c.fid[0]) } else { (1, c.fid[1]) };
+        let ambiguous =
+            |c: &Candidate| c.dist < 0.0 && !c.corner && (is_vertex(c.fid[0]) || is_vertex(c.fid[1]));
+        let mut deep: Vec<(_, f32, V3)> =
+            self.ws.candidates.iter().filter(|c| ambiguous(c)).map(|c| (key(c), c.dist, c.n)).collect();
+        if deep.len() < 2 {
+            return;
+        }
+        deep.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+        deep.dedup_by_key(|d| d.0);
+        self.ws.candidates.retain(|c| {
+            !ambiguous(c)
+                || deep.binary_search_by_key(&key(c), |d| d.0).is_ok_and(|i| deep[i].2.dot(c.n) > SAME_NORMAL)
+        });
+    }
+
+    /// The normal and the offset define the solid side of the plane in the frame of the mesh.
+    fn plane_mesh(&mut self, mesh: &CollisionMesh, n: V3, offset: f32) {
+        if mesh.is_empty() {
+            return;
+        }
+        let abs = n.abs();
+        let next = self.next;
+        let limit = |p: V3, half: V3| offset + MARGIN + (next.at(p).abs() + next.spread(half)).dot(abs);
+        let mut stack = std::mem::take(&mut self.ws.stack);
+        stack.clear();
+        stack.push((0, 0));
+        while let Some((i, _)) = stack.pop() {
+            let node = &mesh.nodes[i as usize];
+            if node.center.dot(n) - abs.dot(node.half) > limit(node.center, node.half) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.extend([(node.first, 0), (node.first + 1, 0)]);
+                continue;
+            }
+            for t in mesh.leaf(node) {
+                for k in 0..3 {
+                    let dist = t.v[k].dot(n) - offset;
+                    if t.own_v[k] != NONE {
+                        // The half-space is infinitely deep, so there is no ambiguity.
+                        let fid = [FID_PLANE, FID_VERTEX | t.own_v[k]];
+                        let p1 = t.v[k];
+                        // The half-space is reported as the second shape, below the first one.
+                        let past_dist = 0.0;
+                        self.push(Candidate {
+                            p1,
+                            n: -n,
+                            dist,
+                            past_dist,
+                            fid,
+                            corner: false,
+                            half_width: 0.0,
+                        });
+                    }
+                }
+            }
+        }
+        self.ws.stack = stack;
+    }
+
+    /// Groups the candidates by normal and keeps the extreme points of every group, as well as the
+    /// contacts that carried load at the previous step or have been reported earlier at this one.
+    fn reduce(&mut self, again: bool) {
+        let ws = &mut *self.ws;
+        ws.candidates.sort_unstable_by_key(|c| c.fid);
+        ws.candidates.dedup_by_key(|c| c.fid);
+        let mut old = std::mem::take(&mut ws.contacts);
+        old.sort_unstable_by_key(|c| c.fid);
+        let previous = |fid| old.binary_search_by_key(&fid, |c| c.fid).ok().map(|i| old[i].impulse);
+        if again {
+            ws.contacts.extend(&old);
+        }
+
+        for c in &mut ws.clusters {
+            c.1.clear();
+        }
+        let mut num = 0;
+        let mut last = 0;
+        for (i, c) in ws.candidates.iter().enumerate() {
+            let same = |k: usize| k < num && ws.clusters[k].0.dot(c.n) > SAME_NORMAL;
+            if !same(last) {
+                last = (0..num).find(|&k| same(k)).unwrap_or(num);
+                if last == num {
+                    if num == ws.clusters.len() {
+                        ws.clusters.push((c.n, vec![]));
+                    }
+                    ws.clusters[num].0 = c.n;
+                    num += 1;
+                }
+            }
+            ws.clusters[last].1.push(i as u32);
+        }
+
+        for (normal, members) in &ws.clusters[..num] {
+            for i in extremes(&ws.candidates, members, *normal, |c| previous(c.fid).is_some()) {
+                let Candidate { p1, n, dist, fid, .. } = ws.candidates[i as usize];
+                let impulse = previous(fid);
+                if !(again && impulse.is_some()) && impulse.is_none_or(|x| x <= 0.0) {
+                    ws.contacts.push(Contact { p1, n, dist, fid, impulse: 0.0 });
+                }
+            }
+        }
+        if !again {
+            for c in old.iter().filter(|c| c.impulse > 0.0) {
+                if let Ok(i) = ws.candidates.binary_search_by_key(&c.fid, |c| c.fid) {
+                    let Candidate { p1, n, dist, fid, .. } = ws.candidates[i];
+                    ws.contacts.push(Contact { p1, n, dist, fid, impulse: c.impulse });
+                }
+            }
+        }
+
+        // All contacts are remembered, not only the ones reported: a neglected contact may turn out to
+        // matter, and it has to be recognized at the next step when it is already deep.
+        ws.past.clear();
+        ws.past.extend(ws.candidates.iter().map(|c| Past { p1: c.p1, n: c.n, dist: c.dist }));
+        ws.past_depth = ws.candidates.iter().map(|c| -c.dist).fold(0.0, f32::max);
+        ws.anchor_dist.clear();
+        ws.anchor_dist.extend(ws.candidates.iter().map(|c| c.dist));
+    }
+}
+
+/// Picks the points that limit the motion the most. Since the bodies are rigid, only the lower convex
+/// hull matters if the distance is taken for the height. It is sampled in several directions.
+fn extremes(all: &[Candidate], members: &[u32], normal: V3, is_old: impl Fn(&Candidate) -> bool) -> Vec<u32> {
+    /// Preference for the previously chosen points, mm. It prevents flickering.
+    const HYSTERESIS: f32 = 1.0e-4;
+    const SLOPES: [f32; 4] = [0.001, 0.01, 0.1, 1.0];
+    const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    const DIRECTIONS: [[f32; 2]; 8] = [
+        [1.0, 0.0],
+        [-1.0, 0.0],
+        [0.0, 1.0],
+        [0.0, -1.0],
+        [DIAGONAL, DIAGONAL],
+        [-DIAGONAL, -DIAGONAL],
+        [DIAGONAL, -DIAGONAL],
+        [-DIAGONAL, DIAGONAL],
+    ];
+    if members.len() <= 4 {
+        return members.to_vec();
+    }
+    let (u, v) = normal.any_orthonormal_pair();
+    let mut best = [(f32::NEG_INFINITY, NONE); 1 + SLOPES.len() * DIRECTIONS.len()];
+    for &i in members {
+        let c = &all[i as usize];
+        let height = c.dist - if is_old(c) { HYSTERESIS } else { 0.0 };
+        let (x, y) = (c.p1.dot(u), c.p1.dot(v));
+        let along = DIRECTIONS.map(|[a, b]| a * x + b * y);
+        let scores = SLOPES.iter().flat_map(|slope| along.iter().map(move |d| d * slope - height));
+        for (b, score) in best.iter_mut().zip(std::iter::once(-height).chain(scores)) {
+            if score > b.0 {
+                *b = (score, i);
+            }
+        }
+    }
+    let mut picked: Vec<u32> = vec![];
+    for (_, i) in best {
+        let p = all[i as usize].p1;
+        let duplicate = |&j: &u32| all[j as usize].p1.distance_squared(p) < 1.0e-6;
+        if !picked.iter().any(duplicate) {
+            picked.push(i);
+        }
+    }
+    picked
+}
+
+/// Tests if the projection of a point on the plane of a triangle falls inside of it.
+/// If the point is below the triangle, it is also accepted slightly behind a concave edge, where it is
+/// necessarily inside of the solid; the result is then `Some(true)`.
+#[inline]
+fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Option<bool> {
+    let mut corner = false;
+    // Distance to the nearest of the edges that the point is beyond.
+    let mut nearest = f32::INFINITY;
+    for i in 0..3 {
+        let e = tri[(i + 1) % 3] - tri[i];
+        let out = e.cross(n);
+        let r = p - tri[i];
+        let d = r.dot(out);
+        if d <= 0.0 {
+            continue;
+        }
+        let d = d / out.length();
+        if d <= REACH {
+            // Next to a sharp corner, the point may be far from the edge while being close to its line.
+            let length = e.length();
+            let along = r.dot(e) / length;
+            nearest = nearest.min(d.hypot((along - length).max(-along).max(0.0)));
+        } else if dist < 0.0 && kind[i] == EdgeKind::Concave && d < CORNER {
+            corner = true;
+        } else {
+            return None;
+        }
+    }
+    (nearest <= REACH || nearest == f32::INFINITY).then_some(corner)
+}
+
+/// Contact between two convex edges with the given adjacent face normals.
+/// Returns the point on the first edge, the normal from the first to the second, and the distance.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn edge_edge(
+    a: V3,
+    b: V3,
+    n0: V3,
+    n1: V3,
+    c: V3,
+    d: V3,
+    m0: V3,
+    m1: V3,
+    tolerance: f32,
+) -> Option<(V3, V3, f32)> {
+    let (u, v, w) = (b - a, d - c, c - a);
+    let cross = u.cross(v);
+    let sq = cross.length_squared();
+    // Parallel edges are covered by the vertex-face contacts of their ends.
+    if sq < 1.0e-8 * u.length_squared() * v.length_squared() {
+        return None;
+    }
+    let s = w.cross(v).dot(cross) / sq;
+    let t = w.cross(u).dot(cross) / sq;
+    // The edges may meet exactly at their ends, where the rounding errors must not separate them.
+    let beyond = |x: f32| (x - 1.0).max(-x);
+    if beyond(s) * u.length() > REACH || beyond(t) * v.length() > REACH {
+        return None;
+    }
+    let mut n = cross / sq.sqrt();
+    if n.dot(n0 + n1) < 0.0 {
+        n = -n;
+    }
+    if n.dot(m0 + m1) > 0.0 {
+        return None;
+    }
+    // The normal is perpendicular to both edges; check that it lies between the face normals.
+    let within = |n: V3, n0: V3, n1: V3, e: V3| {
+        let tol = -tolerance * e.length();
+        n0.cross(n).dot(e) >= tol && n.cross(n1).dot(e) >= tol
+    };
+    if !within(n, n0, n1, u) || !within(-n, m0, m1, v) {
+        return None;
+    }
+    let p1 = a + u * s;
+    let p2 = c + v * t;
+    Some((p1, n, (p2 - p1).dot(n)))
+}
+
+impl Pair {
+    /// Points, normals, and distances of the contacts at the beginning of the last step, which are needed to
+    /// tell them from the overlaps after the world has been restored.
+    pub fn history(&self) -> Vec<(V3, V3, f32)> {
+        self.past.iter().filter(|p| p.dist < HISTORY_DEPTH).map(|p| (p.p1, p.n, p.dist)).collect()
+    }
+
+    pub fn from_history(history: impl Iterator<Item = (V3, V3, f32)>) -> Self {
+        let past: Vec<_> = history.map(|(p1, n, dist)| Past { p1, n, dist }).collect();
+        let past_depth = past.iter().map(|p| -p.dist).fold(0.0, f32::max);
+        Self { past, past_depth, ..Default::default() }
+    }
+
+    /// Makes it look for the contacts again, but does not forget what has been in contact.
+    pub fn invalidate(&mut self) {
+        self.anchor = None;
+    }
+
+    /// Finds the contacts between two meshes. The motions are in the frame of the first one.
+    /// The previous relative pose is used to tell the features that have crossed each other during the
+    /// last step from those that have overlapped from the outset. If the expected motion has been
+    /// revised, the contacts are added to those found before at the same step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn collide(
+        &mut self,
+        m1: &CollisionMesh,
+        m2: &CollisionMesh,
+        pos12: &Pose,
+        past12: &Pose,
+        motion1: &Motion,
+        motion2: &Motion,
+        joints: &[Joint],
+        again: bool,
+    ) {
+        // Only the part of the shapes that may be in contact matters.
+        let (c1, h1) = m1.bounds();
+        let (c2, h2) = m2.bounds();
+        let region = if h1.length() < h2.length() {
+            (c1, h1)
+        } else {
+            let r = Mat3::from_quat(pos12.rotation);
+            (pos12.point(c2), r.abs() * h2)
+        };
+        if !again && self.reuse(pos12, &Field::next(motion1, motion2), region) {
+            return;
+        }
+        self.prepare(pos12, again);
+        let past = Field::past(past12, pos12);
+        let tolerance = CONE_TOLERANCE + motion1.turn.length() + motion2.turn.length();
+        let mut query = Query { next: Field::next(motion1, motion2), past, tolerance, joints, ws: self };
+        query.mesh_mesh(pos12, m1, m2);
+        query.reduce(again);
+    }
+
+    /// Starts a new search for the contacts, or continues it.
+    fn prepare(&mut self, pose: &Pose, again: bool) {
+        self.anchor = Some(*pose);
+        if !again {
+            self.candidates.clear();
+        }
+    }
+
+    /// Bodies that are at rest relative to each other keep their contacts, only the distances have to be
+    /// updated. The region is the center and the half-extents of the box where the contacts are.
+    fn reuse(&mut self, pose: &Pose, next: &Field, region: (V3, V3)) -> bool {
+        let Some(anchor) = &self.anchor else { return false };
+        // From the original position to the current one.
+        let moved = Field::past(pose, anchor);
+        let bound = |f: &Field| (f.at(region.0).abs() + f.spread(region.1)).length();
+        if bound(&moved) > REUSE_DRIFT || bound(next) > REUSE_MOTION {
+            return false;
+        }
+        for (c, dist) in self.candidates.iter_mut().zip(&self.anchor_dist) {
+            c.dist = dist + moved.at(c.p1).dot(c.n);
+        }
+        for c in &mut self.contacts {
+            if let Ok(i) = self.candidates.binary_search_by_key(&c.fid, |c| c.fid) {
+                c.dist = self.candidates[i].dist;
+            }
+        }
+        true
+    }
+
+    /// Adds the contacts that have been neglected but would be violated by the given motion.
+    /// Returns true if there are any.
+    pub fn revise(&mut self, motion1: &Motion, motion2: &Motion) -> bool {
+        let next = Field::next(motion1, motion2);
+        let mut added = false;
+        for (_, members) in &self.clusters {
+            let depth = |i: u32| {
+                let c = &self.candidates[i as usize];
+                // Overlapping features that are being pushed apart are fine.
+                let change = next.at(c.p1).dot(c.n);
+                if change < 0.0 { -(c.dist + change) } else { f32::NEG_INFINITY }
+            };
+            let worst = members.iter().map(|&i| (depth(i), i)).max_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((depth, i)) = worst else { continue };
+            let Candidate { p1, n, dist, fid, .. } = self.candidates[i as usize];
+            if depth > VIOLATION && !self.contacts.iter().any(|c| c.fid == fid) {
+                self.contacts.push(Contact { p1, n, dist, fid, impulse: 0.0 });
+                added = true;
+            }
+        }
+        added
+    }
+
+    /// Finds the contacts of a mesh with the ground, which plays the role of the second shape. The ground
+    /// is everything below zero along the Z axis of the frame that is given relative to the mesh.
+    pub fn collide_ground(&mut self, mesh: &CollisionMesh, ground: &Pose, motion: &Motion, again: bool) {
+        let next = Field::next(motion, &Motion::default());
+        if !again && self.reuse(ground, &next, mesh.bounds()) {
+            return;
+        }
+        self.prepare(ground, again);
+        let n = ground.rotation * V3::Z;
+        let mut query = Query { next, past: Field::default(), tolerance: 0.0, joints: &[], ws: self };
+        query.plane_mesh(mesh, n, ground.translation.dot(n));
+        query.reduce(again);
+    }
+}
+
+/// Whether the solids overlap by more than a negligible amount.
+pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
+    const NEGLIGIBLE: f32 = 0.005;
+    let rot = Mat3::from_quat(pos12.rotation);
+    let abs = rot.abs();
+    // An edge of one triangle passes through the other one.
+    let pierces = |a: &[V3; 3], b: &[V3; 3], n: V3| {
+        let d = a.map(|p| (p - b[0]).dot(n));
+        (0..3).any(|i| {
+            let j = (i + 1) % 3;
+            if d[i].min(d[j]) > -NEGLIGIBLE || d[i].max(d[j]) < NEGLIGIBLE {
+                return false;
+            }
+            let p = a[i].lerp(a[j], d[i] / (d[i] - d[j]));
+            (0..3).all(|k| {
+                let e = b[(k + 1) % 3] - b[k];
+                e.cross(p - b[k]).dot(n) > NEGLIGIBLE * e.length()
+            })
+        })
+    };
+    let mut found = false;
+    descend(m1, m2, &mut vec![], |a, b| {
+        let d = rot * b.center + pos12.translation - a.center;
+        if found || (d.abs() - (a.half + abs * b.half)).max_element() > 0.0 {
+            return false;
+        }
+        if a.count > 0 && b.count > 0 {
+            for t2 in m2.leaf(b) {
+                let (v2, n2) = (t2.v.map(|v| rot * v + pos12.translation), rot * t2.n);
+                found |= m1.leaf(a).iter().any(|t1| pierces(&t1.v, &v2, n2) || pierces(&v2, &t1.v, t1.n));
+            }
+        }
+        true
+    });
+    if found {
+        return true;
+    }
+    // One of them may be inside of the other one, possibly with some of the faces in the same plane. Test
+    // several points right under the surface.
+    let inside = |outer: &CollisionMesh, inner: &CollisionMesh, pose: &Pose| {
+        let step = inner.tris.len().div_ceil(32).max(1);
+        inner.tris.iter().step_by(step).any(|t| {
+            let center = (t.v[0] + t.v[1] + t.v[2]) / 3.0;
+            outer.contains(pose.point(center - t.n * (2.0 * NEGLIGIBLE)))
+        })
+    };
+    inside(m1, m2, pos12) || inside(m2, m1, &pos12.inverse())
+}
+
+/// The largest displacement during the next step among the parts of the meshes that may meet, but at
+/// least the given one.
+pub fn travel(
+    m1: &CollisionMesh,
+    m2: &CollisionMesh,
+    pos12: &Pose,
+    motion1: &Motion,
+    motion2: &Motion,
+    mut most: f32,
+) -> f32 {
+    let next = Field::next(motion1, motion2);
+    let rot = Mat3::from_quat(pos12.rotation);
+    let abs = rot.abs();
+    descend(m1, m2, &mut vec![], |a, b| {
+        let center = rot * b.center + pos12.translation;
+        let half = abs * b.half;
+        let (shift, spread) = (next.at(center), next.spread(half));
+        let bound = (shift.abs() + spread).length();
+        let reach = shift.abs() * 0.5 + spread + V3::splat(MARGIN);
+        let d = center + shift * 0.5 - a.center;
+        if bound <= most || (d.abs() - (a.half + half + reach)).max_element() > 0.0 {
+            return false;
+        }
+        if a.count > 0 && b.count > 0 {
+            most = bound;
+        }
+        true
+    });
+    most
+}
+
+/// Visits the pairs of nodes of two hierarchies from the top down. `visit` tells whether the descendants of
+/// the pair are of interest; it has to process the leaves on its own.
+fn descend(
+    m1: &CollisionMesh,
+    m2: &CollisionMesh,
+    stack: &mut Vec<(u32, u32)>,
+    mut visit: impl FnMut(&Node, &Node) -> bool,
+) {
+    stack.clear();
+    if !m1.is_empty() && !m2.is_empty() {
+        stack.push((0, 0));
+    }
+    while let Some((i1, i2)) = stack.pop() {
+        let (a, b) = (&m1.nodes[i1 as usize], &m2.nodes[i2 as usize]);
+        if !visit(a, b) || (a.count > 0 && b.count > 0) {
+            continue;
+        }
+        if b.count > 0 || (a.count == 0 && a.half.length_squared() > b.half.length_squared()) {
+            stack.extend([(a.first, i2), (a.first + 1, i2)]);
+        } else {
+            stack.extend([(i1, b.first), (i1, b.first + 1)]);
+        }
+    }
+}

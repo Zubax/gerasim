@@ -1,0 +1,8 @@
+/target
+node_modules
+dist
+/web/src/wasm
+/data
+/web/test/out
+# These are personal.
+/.claude/settings*.json

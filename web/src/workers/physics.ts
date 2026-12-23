@@ -1,0 +1,243 @@
+// Runs the simulation in real time and publishes the poses through shared memory.
+
+import type { ItemMesh, Vec3 } from "../model.ts";
+import {
+  type MassSpec,
+  MAX_BODIES,
+  type PartRef,
+  type PhysicsApi,
+  type PhysicsStats,
+  POSE_SIZE,
+  sharedPoses,
+} from "../protocol.ts";
+import type { SavedMate } from "../scene.ts";
+import init, { World } from "../wasm/gerasim_wasm.js";
+
+/** Longest uninterrupted work, ms; the simulation slows down if it takes more than that. */
+const TIME_SLICE = 14;
+const STATS_PERIOD = 300;
+const CONTACTS_PERIOD = 30;
+
+let world: World;
+let stepTime: number;
+let shared: ReturnType<typeof sharedPoses>;
+let numBodies = 0;
+let numMates = 0;
+let paused = false;
+let showContacts = false;
+/** The next `tick` is going to be called by the timer or by the message channel. */
+let scheduled = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
+/** Real time up to which the world has been simulated. */
+let clock = 0;
+let stats = { since: 0, steps: 0, busy: 0 };
+let lastContacts = 0;
+
+/** Timers have a delay of several milliseconds, which cannot be afforded if the simulation is late. */
+const immediate = new MessageChannel();
+immediate.port1.onmessage = tick;
+
+function schedule(late: boolean): void {
+  scheduled = true;
+  if (late) immediate.port2.postMessage(null);
+  else timer = setTimeout(tick, 1);
+}
+
+function publish(): void {
+  Atomics.add(shared.sequence, 0, 1);
+  world.write_poses(shared.poses.subarray(0, numBodies * POSE_SIZE));
+  Atomics.add(shared.sequence, 0, 1);
+}
+
+function wake(): void {
+  if (!scheduled && !paused) {
+    clock = performance.now();
+    stats = { since: clock, steps: 0, busy: 0 };
+    schedule(true);
+    report(false, clock);
+  }
+}
+
+function tick(): void {
+  if (!scheduled) return;
+  scheduled = false;
+  const start = performance.now();
+  let now = start;
+  while (clock + stepTime <= now && now - start < TIME_SLICE && !world.idle) {
+    world.step();
+    clock += stepTime;
+    stats.steps++;
+    now = performance.now();
+  }
+  stats.busy += now - start;
+  if (now - clock > 2 * TIME_SLICE) clock = now; // Give up on catching up.
+  publish();
+  const { idle } = world;
+  if (showContacts && (idle || now - lastContacts > CONTACTS_PERIOD)) {
+    lastContacts = now;
+    postMessage({ contacts: world.contacts() });
+  }
+  if (idle || now - stats.since > STATS_PERIOD) report(idle, now);
+  if (!idle) schedule(clock + stepTime <= performance.now());
+}
+
+function report(idle: boolean, now: number): void {
+  const elapsed = now - stats.since;
+  const message: PhysicsStats = {
+    speed: elapsed > 50 ? (stats.steps * stepTime) / elapsed : 1,
+    stepTime: stats.steps ? stats.busy / stats.steps : 0,
+    stepBudget: stepTime,
+    contacts: world.num_contacts,
+    idle,
+    conflicts: [...world.unsatisfied_mates()],
+  };
+  postMessage({ stats: message });
+  stats = { since: now, steps: 0, busy: 0 };
+}
+
+function reserve(count: number): void {
+  if (numBodies + count > MAX_BODIES) throw new Error("there are too many bodies, reload the page");
+}
+
+function addBody(
+  items: Map<number, ItemMesh>,
+  parts: PartRef[],
+  tolerance: number,
+  mass: MassSpec,
+  offset: Float64Array,
+): number | null {
+  for (const { item, matrix, surface } of parts) {
+    const mesh = items.get(item);
+    if (!mesh) continue;
+    const { positions, indices, faceStarts } = mesh;
+    world.add_part(positions, indices, faceStarts, new Float64Array(matrix), tolerance, surface);
+  }
+  const id = world.add_body(mass.value, mass.total, offset);
+  if (id === undefined) return null;
+  numBodies = id + 1;
+  return id;
+}
+
+const api: PhysicsApi = {
+  addBodies(items, bodies, extent, tolerance, at) {
+    reserve(bodies.length);
+    // Drop it from a small height, such that it is seen to fall.
+    const size = Math.hypot(...extent.lo.map((lo, k) => extent.hi[k]! - lo));
+    const [lo, hi] = [new Float64Array(extent.lo), new Float64Array(extent.hi)];
+    const offset = world.place(lo, hi, at[0], at[1], 10 + 0.1 * size);
+    return bodies.map(({ parts, mass }) => {
+      const id = addBody(items, parts, tolerance, mass, offset);
+      return id === null ? null : { id, origin: [...world.origin(id)] as Vec3, mass: world.mass(id) };
+    });
+  },
+  removeBody: (id) => world.remove_body(id),
+  snapshot() {
+    const ids = Array.from({ length: numBodies }, (_, id) => id).filter((id) => world.state(id).length);
+    const mates = new Map<number, SavedMate>();
+    for (let id = 0; id < numMates; id++) {
+      const state = world.mate(id);
+      if (state) mates.set(id, JSON.parse(state));
+    }
+    return { states: new Map(ids.map((id) => [id, [...world.state(id)]])), mates, contacts: world.contact_history() };
+  },
+  restore({ files, bodies, mates, contacts }, replaced) {
+    reserve(bodies.length);
+    const items = files.map((f) => new Map(f.items));
+    const ids: number[] = [];
+    try {
+      for (const { name, file, parts, tolerance, mass, state, fixed, visible } of bodies) {
+        const id = addBody(items[file]!, parts, tolerance, { value: mass, total: true }, new Float64Array(3));
+        if (id === null) throw new Error(`${name} has no volume`);
+        ids.push(id);
+        world.set_state(id, new Float64Array(state));
+        world.set_fixed(id, fixed);
+        world.set_pickable(id, visible);
+      }
+      const mateIds = mates.map((m) => {
+        const id = world.restore_mate(JSON.stringify({ ...m, bodies: m.bodies.map((i) => ids[i]) }));
+        numMates = id + 1;
+        return id;
+      });
+      for (let i = 0; i < contacts.length; ) {
+        const [a, b, count] = contacts.subarray(i, i + 3) as unknown as [number, number, number];
+        world.restore_contacts(ids[a]!, ids[b]!, contacts.subarray(i + 3, i + 3 + 7 * count));
+        i += 3 + 7 * count;
+      }
+      replaced.forEach((id) => world.remove_body(id));
+      return { bodies: ids.map((id) => ({ id, origin: [...world.origin(id)] as Vec3 })), mates: mateIds };
+    } catch (error) {
+      ids.forEach((id) => world.remove_body(id));
+      throw error;
+    }
+  },
+  setFixed: (id, fixed) => world.set_fixed(id, fixed),
+  setPickable: (id, pickable) => world.set_pickable(id, pickable),
+  setMass(id, mass) {
+    world.set_mass(id, mass.value, mass.total);
+    return world.mass(id);
+  },
+  raycast(origin, direction) {
+    const hit = world.raycast(new Float64Array(origin), new Float64Array(direction));
+    if (!hit) return null;
+    const { body, part, triangle, distance } = hit;
+    const point = [...hit.point] as Vec3;
+    hit.free();
+    return { body, part, triangle, distance, point };
+  },
+  grab: (id, anchor) => world.grab(id, new Float32Array(anchor)),
+  moveGrab: (target) => world.move_grab(new Float64Array(target)),
+  turnGrab: (rotation) => world.turn_grab(new Float64Array(rotation)),
+  grip: (firm) => world.grip(firm),
+  release: () => world.release(),
+  addMate({ kind, a, b }) {
+    const feature = (f: typeof a) => new Float32Array([...f.point, ...f.direction]);
+    const id = world.add_mate(kind, a.body, feature(a), a.facing, b.body, feature(b), b.facing);
+    numMates = id + 1;
+    return id;
+  },
+  flipMate: (id) => world.flip_mate(id),
+  setMateDistance: (id, distance) => world.set_mate_distance(id, distance),
+  removeMate: (id) => world.remove_mate(id),
+  setPaused(value) {
+    paused = value;
+    if (paused) {
+      clearTimeout(timer);
+      scheduled = false;
+      report(true, performance.now());
+    }
+  },
+  setShowContacts(value) {
+    showContacts = value;
+  },
+};
+
+type Call = { id: number; method: keyof PhysicsApi; args: unknown[] };
+
+addEventListener("message", async ({ data }: MessageEvent<{ shared: SharedArrayBuffer } | Call>) => {
+  if ("shared" in data) {
+    shared = sharedPoses(data.shared);
+    try {
+      await init();
+      world = new World();
+      stepTime = 1000 / world.rate;
+      postMessage({ ready: true });
+    } catch (error) {
+      postMessage({ failure: String(error) });
+    }
+    return;
+  }
+  const { id, method, args } = data;
+  try {
+    const result = (api[method] as (...args: unknown[]) => unknown)(...args);
+    // The change has to be visible by the time of the reply, even if the simulation is paused.
+    if (method !== "raycast") {
+      publish();
+      if (showContacts) postMessage({ contacts: world.contacts() });
+    }
+    postMessage({ id, result });
+  } catch (error) {
+    postMessage({ id, error: error instanceof Error ? error.message : String(error) });
+  }
+  // Looking does not change anything, everything else does.
+  if (method !== "raycast") wake();
+});

@@ -1,0 +1,415 @@
+//! JavaScript bindings of the simulation core.
+
+use gerasim_core::geom::{CollisionMesh, D3, Part, V3};
+use gerasim_core::sim::{Feature, Mass, Mate, MateKind, RATE, Sim, State};
+use gerasim_core::step::Model;
+use glam::{DMat4, DQuat};
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::prelude::*;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeInfo<'a> {
+    name: &'a str,
+    parent: Option<u32>,
+    /// Column-major 4x4 matrix, mm.
+    placement: [f64; 16],
+    items: &'a [u32],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemInfo<'a> {
+    solid: bool,
+    shapes: u32,
+    faces: u32,
+    color: Option<[f32; 4]>,
+    face_colors: &'a [(u32, [f32; 4])],
+    /// One of the vertices, if there are any.
+    probe: Option<[f64; 3]>,
+    detail: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelInfo<'a> {
+    nodes: Vec<NodeInfo<'a>>,
+    items: Vec<ItemInfo<'a>>,
+    chunks: &'a [Vec<u32>],
+    /// Node and item of every occurrence of a detail, then the same for the solid that it belongs to.
+    hosts: Vec<[u32; 4]>,
+    lo: [f64; 3],
+    hi: [f64; 3],
+    tolerance: f64,
+    detail_thickness: f64,
+}
+
+/// A STEP file split into pieces for the CAD kernel.
+#[wasm_bindgen]
+pub struct StepFile(Model);
+
+#[wasm_bindgen]
+impl StepFile {
+    #[wasm_bindgen(constructor)]
+    pub fn new(text: Vec<u8>) -> Result<StepFile, JsError> {
+        Model::parse(text).map(StepFile).map_err(|e| JsError::new(&e))
+    }
+
+    /// Changes the thickness, mm, below which the items lying on or inside of larger ones are considered
+    /// to be details that do not collide.
+    pub fn classify(&mut self, thickness: f64) {
+        self.0.classify(thickness);
+    }
+
+    /// Given the mesh of a solid, finds the details attributed to it that do not actually lie on or inside
+    /// of it, so they have to be treated as independent items.
+    pub fn detached(&self, node: u32, item: u32, positions: &[f32], indices: &[u32]) -> Vec<u32> {
+        let verts = positions.as_chunks().0.iter().map(|p| V3::from_array(*p)).collect();
+        let part = Part { verts, tris: indices.as_chunks().0.to_vec(), ..Default::default() };
+        self.0.detached((node, item), &CollisionMesh::new(&[part]))
+    }
+
+    /// The structure of the model as JSON.
+    pub fn info(&self) -> Result<String, JsError> {
+        let m = &self.0;
+        let (lo, hi) = m.extent();
+        let info = ModelInfo {
+            nodes: m
+                .nodes
+                .iter()
+                .map(|n| NodeInfo {
+                    name: &n.name,
+                    parent: n.parent,
+                    placement: n.placement.to_cols_array(),
+                    items: &n.items,
+                })
+                .collect(),
+            items: m
+                .items
+                .iter()
+                .map(|i| ItemInfo {
+                    solid: i.solid,
+                    shapes: i.shapes,
+                    faces: i.faces,
+                    color: i.color,
+                    face_colors: &i.face_colors,
+                    probe: i.samples.first().map(|p| p.to_array()),
+                    detail: i.detail,
+                })
+                .collect(),
+            chunks: &m.chunks,
+            hosts: m.hosts.iter().map(|h| [h.detail.0, h.detail.1, h.host.0, h.host.1]).collect(),
+            lo: lo.to_array(),
+            hi: hi.to_array(),
+            tolerance: m.suggested_tolerance(),
+            detail_thickness: m.detail_thickness,
+        };
+        Ok(serde_json::to_string(&info)?)
+    }
+
+    /// Makes a self-contained STEP file out of the items of a chunk.
+    pub fn extract(&self, items: &[u32]) -> Vec<u8> {
+        self.0.extract(items)
+    }
+}
+
+#[wasm_bindgen]
+pub struct Hit {
+    pub body: u32,
+    pub distance: f64,
+    pub part: u32,
+    pub triangle: u32,
+    point: V3,
+}
+
+#[wasm_bindgen]
+impl Hit {
+    /// In the frame of the body.
+    #[wasm_bindgen(getter)]
+    pub fn point(&self) -> Vec<f32> {
+        self.point.to_array().to_vec()
+    }
+}
+
+const KINDS: [(&str, MateKind); 4] = [
+    ("coplanar", MateKind::Coplanar),
+    ("coaxial", MateKind::Coaxial),
+    ("parallel", MateKind::Parallel),
+    ("lock", MateKind::Lock),
+];
+
+fn parse_kind(name: &str) -> Option<MateKind> {
+    KINDS.iter().find(|(n, _)| *n == name).map(|(_, kind)| *kind)
+}
+
+/// State of a mate for saving, with the bodies in their own frames.
+#[derive(Serialize, Deserialize)]
+struct MateState {
+    kind: String,
+    bodies: [u32; 2],
+    points: [[f32; 3]; 2],
+    axes: [[f32; 3]; 2],
+    distance: f64,
+    normals: [Option<[f32; 3]>; 2],
+    lock: [f64; 4],
+}
+
+fn v3(v: &[f32]) -> V3 {
+    V3::from_slice(v)
+}
+
+fn d3(v: &[f64]) -> D3 {
+    D3::from_slice(v)
+}
+
+/// The simulated world. Lengths are in millimeters, masses in grams, and Z is up.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct World {
+    sim: Sim,
+    parts: Vec<Part>,
+}
+
+#[wasm_bindgen]
+impl World {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn rate(&self) -> f64 {
+        RATE
+    }
+
+    /// Adds a part to the body being built. The matrix is column-major. The deviation is the largest
+    /// distance between the triangles and the curved surfaces that they approximate. `face_starts` contains
+    /// the index of the first triangle of each face. Surface models are not necessarily closed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_part(
+        &mut self,
+        positions: &[f32],
+        indices: &[u32],
+        face_starts: &[u32],
+        matrix: &[f64],
+        deviation: f32,
+        surface: bool,
+    ) {
+        let m = DMat4::from_cols_slice(matrix);
+        let place = |p: &[f32; 3]| m.transform_point3(V3::from_array(*p).as_dvec3()).as_vec3();
+        let verts = positions.as_chunks().0.iter().map(place).collect();
+        // Mirrored parts have to be turned inside out.
+        let size = m.determinant();
+        let tris = indices.as_chunks().0.iter();
+        let tris = tris.map(|&[a, b, c]| if size < 0.0 { [a, c, b] } else { [a, b, c] }).collect();
+        let deviation = deviation * size.abs().cbrt() as f32;
+        let faces = face_starts.windows(2).enumerate();
+        let faces = faces.flat_map(|(i, w)| std::iter::repeat_n(i as u32, (w[1] - w[0]) as usize)).collect();
+        self.parts.push(Part { verts, tris, faces, deviation, surface, ..Default::default() });
+    }
+
+    /// Where to put the origin of a model with the given bounding box, such that its center is above the
+    /// given point, and it is higher than whatever is already there.
+    pub fn place(&self, lo: &[f64], hi: &[f64], x: f64, y: f64, lift: f64) -> Vec<f64> {
+        self.sim.landing(d3(lo), d3(hi), [x, y], lift).to_array().to_vec()
+    }
+
+    /// Makes a body out of the parts added so far. `mass` is in grams if `total` is set, otherwise it is
+    /// the density in kg/m^3. The offset is the position of the origin of the model in the world.
+    /// Returns the identifier unless there is nothing to make the body of.
+    pub fn add_body(&mut self, mass: f64, total: bool, offset: &[f64]) -> Option<u32> {
+        let mass = if total { Mass::Total(mass) } else { Mass::Density(mass) };
+        self.sim.add_body(std::mem::take(&mut self.parts), mass, d3(offset))
+    }
+
+    pub fn remove_body(&mut self, id: u32) {
+        self.sim.remove_body(id);
+    }
+
+    /// Position of the origin of the model in the frame of the body.
+    pub fn origin(&self, id: u32) -> Vec<f32> {
+        self.sim.body(id).map_or(vec![], |b| b.origin.to_array().to_vec())
+    }
+
+    pub fn mass(&self, id: u32) -> f64 {
+        self.sim.body(id).map_or(0.0, |b| b.mass)
+    }
+
+    pub fn set_mass(&mut self, id: u32, mass: f64, total: bool) {
+        self.sim.set_mass(id, if total { Mass::Total(mass) } else { Mass::Density(mass) });
+    }
+
+    pub fn set_fixed(&mut self, id: u32, fixed: bool) {
+        self.sim.set_fixed(id, fixed);
+    }
+
+    /// Position and rotation of the body, the same at the previous step, linear and angular velocity.
+    pub fn state(&self, id: u32) -> Vec<f64> {
+        let Some(s) = self.sim.state(id) else { return vec![] };
+        let pose = |(p, q): (D3, DQuat)| p.to_array().into_iter().chain(q.to_array());
+        let motion = s.velocity.to_array().into_iter().chain(s.spin.to_array());
+        pose(s.pose).chain(pose(s.past)).chain(motion).collect()
+    }
+
+    /// Continues from the given state, see `state`.
+    pub fn set_state(&mut self, id: u32, state: &[f64]) {
+        let pose = |s: &[f64]| (d3(s), DQuat::from_slice(&s[3..]));
+        let state = State {
+            pose: pose(state),
+            past: pose(&state[7..]),
+            velocity: d3(&state[14..]),
+            spin: d3(&state[17..]),
+        };
+        self.sim.set_state(id, state);
+    }
+
+    /// Bodies that are not pickable are transparent to `raycast`.
+    pub fn set_pickable(&mut self, id: u32, pickable: bool) {
+        self.sim.set_pickable(id, pickable);
+    }
+
+    pub fn step(&mut self) {
+        self.sim.step();
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn idle(&self) -> bool {
+        self.sim.is_idle()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn num_contacts(&self) -> usize {
+        self.sim.num_contacts
+    }
+
+    /// Writes the position and the rotation of every body.
+    pub fn write_poses(&self, out: &mut [f32]) {
+        for (id, out) in out.as_chunks_mut::<7>().0.iter_mut().enumerate().take(self.sim.num_slots()) {
+            if let Some(b) = self.sim.body(id as u32) {
+                let (p, q) = (b.position.as_vec3(), b.rotation.as_quat());
+                *out = [p.x, p.y, p.z, q.x, q.y, q.z, q.w];
+            }
+        }
+    }
+
+    pub fn raycast(&self, origin: &[f64], direction: &[f64]) -> Option<Hit> {
+        let h = self.sim.raycast(d3(origin), d3(direction))?;
+        let [part, triangle] = h.source;
+        Some(Hit { body: h.body, distance: h.distance, part, triangle, point: h.point })
+    }
+
+    pub fn grab(&mut self, id: u32, anchor: &[f32]) -> bool {
+        self.sim.grab(id, v3(anchor))
+    }
+
+    pub fn move_grab(&mut self, target: &[f64]) {
+        self.sim.move_grab(d3(target));
+    }
+
+    /// Whether the held body is gripped firmly or hangs freely on the held point.
+    pub fn grip(&mut self, firm: bool) {
+        self.sim.grip(firm);
+    }
+
+    pub fn turn_grab(&mut self, rotation: &[f64]) {
+        self.sim.turn_grab(d3(rotation));
+    }
+
+    pub fn release(&mut self) {
+        self.sim.release();
+    }
+
+    /// Features are given by a point and a direction in the frame of the body. If the feature is a face,
+    /// this is its outward normal, otherwise it is an axis whose sign does not matter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_mate(
+        &mut self,
+        kind: &str,
+        body_a: u32,
+        feature_a: &[f32],
+        facing_a: bool,
+        body_b: u32,
+        feature_b: &[f32],
+        facing_b: bool,
+    ) -> Result<u32, JsError> {
+        let kind = parse_kind(kind).ok_or_else(|| JsError::new("unknown kind of mate"))?;
+        let feature =
+            |body, f: &[f32], facing| Feature { body, point: v3(f), direction: v3(&f[3..]), facing };
+        let (a, b) = (feature(body_a, feature_a, facing_a), feature(body_b, feature_b, facing_b));
+        self.sim.add_mate(kind, a, b).map_err(JsError::new)
+    }
+
+    /// The complete state of a mate as JSON.
+    pub fn mate(&self, id: u32) -> Result<Option<String>, JsError> {
+        let Some(m) = self.sim.mate(id) else { return Ok(None) };
+        let state = MateState {
+            kind: KINDS.iter().find(|(_, kind)| *kind == m.kind).map_or("", |(n, _)| n).into(),
+            bodies: m.bodies,
+            points: m.points.map(|p| p.to_array()),
+            axes: m.axes.map(|a| a.to_array()),
+            distance: m.distance,
+            normals: m.normals.map(|n| n.map(|n| n.to_array())),
+            lock: m.lock.to_array(),
+        };
+        Ok(Some(serde_json::to_string(&state)?))
+    }
+
+    /// Adds a mate obtained from `mate`; the bodies are not moved.
+    pub fn restore_mate(&mut self, state: &str) -> Result<u32, JsError> {
+        let m: MateState = serde_json::from_str(state)?;
+        let mate = Mate {
+            kind: parse_kind(&m.kind).ok_or_else(|| JsError::new("unknown kind of mate"))?,
+            bodies: m.bodies,
+            points: m.points.map(V3::from_array),
+            axes: m.axes.map(V3::from_array),
+            distance: m.distance,
+            normals: m.normals.map(|n| n.map(V3::from_array)),
+            lock: DQuat::from_array(m.lock),
+            settling: true,
+        };
+        self.sim.restore_mate(mate).map_err(JsError::new)
+    }
+
+    /// The contacts that have to be restored along with the bodies. For every pair of them, these are the
+    /// two identifiers, the number of contacts, and seven numbers for each of the contacts.
+    pub fn contact_history(&self) -> Vec<f32> {
+        let mut out = vec![];
+        for ([a, b], history) in self.sim.contact_history() {
+            out.extend([a as f32, b as f32, history.len() as f32]);
+            for (p, n, dist) in history {
+                out.extend(p.to_array().into_iter().chain(n.to_array()).chain([dist]));
+            }
+        }
+        out
+    }
+
+    /// Restores the contacts of a pair of bodies, the first of which has the lower identifier.
+    pub fn restore_contacts(&mut self, a: u32, b: u32, contacts: &[f32]) {
+        let contacts = contacts.as_chunks::<7>().0.iter();
+        self.sim.restore_contacts([a, b], contacts.map(|c| (v3(&c[..3]), v3(&c[3..6]), c[6])));
+    }
+
+    /// Turns one of the mated bodies over.
+    pub fn flip_mate(&mut self, id: u32) {
+        self.sim.flip_mate(id);
+    }
+
+    /// Sets the distance between the faces of a coplanar mate.
+    pub fn set_mate_distance(&mut self, id: u32, distance: f64) {
+        self.sim.set_mate_distance(id, distance);
+    }
+
+    /// The mates that contradict something, so the bodies are not where they should be.
+    pub fn unsatisfied_mates(&self) -> Vec<u32> {
+        self.sim.unsatisfied_mates()
+    }
+
+    pub fn remove_mate(&mut self, id: u32) {
+        self.sim.remove_mate(id);
+    }
+
+    /// Positions of the contacts that carry load.
+    pub fn contacts(&self) -> Vec<f32> {
+        self.sim.contacts()
+    }
+}
