@@ -152,6 +152,7 @@ struct MateState {
     distance: f64,
     normals: [Option<[f32; 3]>; 2],
     lock: [f64; 4],
+    #[serde(default)]
     settling: bool,
 }
 
