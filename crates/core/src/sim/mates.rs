@@ -1,6 +1,6 @@
 //! Mates: how the bodies are placed when a mate is added, and the constraints that maintain it afterward.
 
-use super::{Body, BodyId, GRAVITY, MateId, RECOVERY, Sim};
+use super::{Body, BodyId, GRAVITY, MateId, RECOVERY, Sim, rotation_between};
 use crate::contact;
 use crate::geom::{D3, V3};
 use crate::solver::{self, Row};
@@ -314,6 +314,11 @@ impl Sim {
         (near && good).then(|| pose(&x))
     }
 
+    /// Displacements of the second body that would make the mate hold.
+    pub(super) fn mate_error(&self, mate: &Mate) -> Option<(D3, D3)> {
+        self.place(mate).map(|place| mate.error(place))
+    }
+
     /// Poses of the mated bodies.
     fn place(&self, mate: &Mate) -> Option<[(D3, DQuat); 2]> {
         let [a, b] = mate.bodies.map(|id| self.body(id).map(|b| (b.position, b.rotation)));
@@ -457,8 +462,7 @@ impl Mate {
             let angle = axis.length().atan2(xb.dot(xa));
             axis.try_normalize().unwrap_or(xa.any_orthonormal_vector()) * angle
         } else {
-            let q = (a.1 * self.lock * b.1.conjugate()).normalize();
-            (if q.w < 0.0 { -q } else { q }).to_scaled_axis()
+            rotation_between(b.1, a.1 * self.lock)
         };
         (shift, turn)
     }

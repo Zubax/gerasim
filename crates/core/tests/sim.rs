@@ -1542,3 +1542,57 @@ fn bolt_standing_on_its_head() {
     // The head is on top of the plate.
     assert!(p.truncate().length() < 0.01 && (p.z - 30.0).abs() < 0.05, "{p}");
 }
+
+/// The bosses begin in the very plane where the lid is going to be.
+#[test]
+fn flush_bosses_are_obstacles() {
+    let mut sim = Sim::default();
+    let mut base = vec![cuboid(V3::new(-50.0, -40.0, 0.0), V3::new(50.0, 40.0, 4.0))];
+    for k in 0..40 {
+        let p = V3::new(-45.0 + 12.0 * (k % 8) as f32, -30.0 + 14.0 * (k / 8) as f32, 4.0);
+        base.push(cuboid(p, p + V3::new(3.0, 3.0, 2.0)));
+    }
+    let base = sim.drop_body(base, PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(base, true);
+    let origin = sim.body(base).unwrap().origin;
+    let top = |x: f32, y: f32| feature(base, origin + V3::new(x, y, 4.0), V3::Z);
+    // One of the lids covers a boss, and the other one fits between them.
+    for (size, x, expected) in [(8.0, -43.5, false), (6.0, -37.5, true)] {
+        let lid = sim.drop_body(block(size, size, 5.0), PLASTIC, [x, -28.5], 20.0).unwrap();
+        let mate =
+            sim.add_mate(MateKind::Coplanar, top(0.0, 0.0), feature(lid, -V3::Z * 2.5, -V3::Z)).unwrap();
+        run(&mut sim, 1.0);
+        assert_eq!(!sim.unsatisfied_mates().contains(&mate), expected, "{size}: {}", position(&sim, lid));
+        sim.remove_body(lid);
+    }
+}
+
+/// The hand accelerates a part so quickly that it could pass through something thin in a single step.
+#[test]
+fn hand_does_not_tunnel() {
+    for k in 0..40 {
+        let mut sim = Sim::default();
+        let post = sim.drop_body(block(0.5, 0.5, 20.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(post, true);
+        let pin = sim.drop_body(block(0.5, 0.5, 20.0), PLASTIC, [5.0, 0.0], 0.0).unwrap();
+        let angle = 0.7 + 0.004 * k as f64;
+        let away = D3::new(angle.cos(), angle.sin(), 0.0);
+        let start = D3::new(0.0, 0.0, 12.0) - away * (0.72 + 0.002 * k as f64);
+        sim.set_pose(pin, start, DQuat::IDENTITY);
+        sim.grab(pin, V3::ZERO);
+        sim.grip(true);
+        run(&mut sim, 0.1);
+        sim.move_grab(start + away * 10.0);
+        let mut previous = position(&sim, pin);
+        for _ in 0..60 {
+            sim.step();
+            // It may go around the post, but not through it.
+            let now = position(&sim, pin);
+            for i in 0..=20 {
+                let p = previous.lerp(now, i as f64 / 20.0);
+                assert!(p.x.abs().max(p.y.abs()) > 0.45, "{k}: {previous} to {now}");
+            }
+            previous = now;
+        }
+    }
+}

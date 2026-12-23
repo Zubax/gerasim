@@ -516,15 +516,52 @@ impl Sim {
     /// The largest displacement of the features that are close to each other over the step, mm.
     fn travel(&self) -> f32 {
         let mut travel = MAX_TRAVEL;
+        let pulls = self.pulls();
         for key in self.broad_phase() {
             let [Some(a), Some(b)] = key.map(|id| self.body(id)) else { continue };
             if a.awake() || b.awake() {
-                let motions = [a, b].map(|b| self.motion(a, b));
+                let local = a.rotation.conjugate();
+                let motions = key.map(|id| {
+                    let mut motion = self.body(id).map_or(Motion::default(), |b| self.motion(a, b));
+                    for (_, shift, turn) in pulls.iter().filter(|(body, ..)| *body == id) {
+                        motion.shift += (local * *shift).as_vec3();
+                        motion.turn += (local * *turn).as_vec3();
+                    }
+                    motion
+                });
                 let pose = Self::relative((a.position, a.rotation), (b.position, b.rotation));
                 travel = contact::travel(&a.mesh, &b.mesh, &pose, &motions[0], &motions[1], travel);
             }
         }
         travel
+    }
+
+    /// Displacements and rotations that the hand and the mates may add to the present motion of the bodies
+    /// during the step. They can accelerate a body that is at rest so much that it would pass through something.
+    fn pulls(&self) -> Vec<(BodyId, D3, D3)> {
+        let reach = (HAND_ACCELERATION + GRAVITY) * self.dt * self.dt;
+        let limited = |shift: D3, turn: D3, body: &Body| {
+            (shift.clamp_length_max(reach), turn.clamp_length_max(2.0 * reach / body.radius.max(1.0e-3)))
+        };
+        let mut pulls = vec![];
+        if let Some(grab) = &self.grab
+            && let Some(held) = self.body(grab.body)
+        {
+            let shift = grab.target - held.point(grab.anchor);
+            let turn = grab.orientation.map_or(D3::ZERO, |q| rotation_between(held.rotation, q));
+            let (shift, turn) = limited(shift, turn, held);
+            pulls.extend(self.assembly(grab.body, false).into_iter().map(|id| (id, shift, turn)));
+        }
+        for mate in self.mates.iter().flatten().filter(|m| m.settling) {
+            let Some((shift, turn)) = self.mate_error(mate) else { continue };
+            for (id, sign) in [(mate.bodies[0], -1.0), (mate.bodies[1], 1.0)] {
+                if let Some(body) = self.body(id).filter(|b| b.awake()) {
+                    let (shift, turn) = limited(shift * sign, turn * sign, body);
+                    pulls.push((id, shift, turn));
+                }
+            }
+        }
+        pulls
     }
 
     fn substep(&mut self) {
@@ -1042,8 +1079,7 @@ impl Sim {
         let local = body.rotation.conjugate() * (com - body.position);
         let target = grab.setpoint + grab.bias + orientation * (local - grab.anchor.as_dvec3());
         let shift = (target - com) * speed;
-        let error = (orientation * body.rotation.conjugate()).normalize();
-        let turn = (if error.w < 0.0 { -error } else { error }).to_scaled_axis() * speed;
+        let turn = rotation_between(body.rotation, orientation) * speed;
         for (k, axis) in D3::AXES.into_iter().enumerate() {
             row(axis, (com - body.com()).cross(axis), shift[k], load * gain, limit);
             row(D3::ZERO, axis, turn[k], load * square * gain, limit * square.sqrt());
@@ -1070,6 +1106,12 @@ fn extent(parts: &[Part]) -> Option<(V3, V3)> {
         hi = hi.max(*v);
     }
     (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+/// The shortest rotation from one orientation to another one.
+fn rotation_between(from: DQuat, to: DQuat) -> D3 {
+    let q = (to * from.conjugate()).normalize();
+    (if q.w < 0.0 { -q } else { q }).to_scaled_axis()
 }
 
 /// Change of the angular velocity over a step due to the gyroscopic torque, integrated implicitly.

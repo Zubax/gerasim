@@ -815,10 +815,11 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
         let d = a.map(|p| (p - b[0]).dot(n));
         (0..3).any(|i| {
             let j = (i + 1) % 3;
-            if d[i].min(d[j]) > -NEGLIGIBLE || d[i].max(d[j]) < NEGLIGIBLE {
+            // It may also begin in the plane, as a boss of one shape does when its base touches the other one.
+            if d[i].min(d[j]) > -NEGLIGIBLE || d[i].max(d[j]) < -NEGLIGIBLE {
                 return false;
             }
-            let p = a[i].lerp(a[j], d[i] / (d[i] - d[j]));
+            let p = a[i].lerp(a[j], (d[i] / (d[i] - d[j])).clamp(0.0, 1.0));
             let within = (0..3).all(|k| {
                 let e = b[(k + 1) % 3] - b[k];
                 e.cross(p - b[k]).dot(n) > NEGLIGIBLE * e.length()
@@ -852,13 +853,11 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
     if found {
         return true;
     }
-    // One of them may be inside of the other one, possibly with some of the faces in the same plane. Test
-    // several points right under the surface.
+    // Some of the solids may be entirely inside of the other shape.
     let inside = |outer: &CollisionMesh, inner: &CollisionMesh, pose: &Pose| {
-        let step = inner.tris.len().div_ceil(32).max(1);
-        inner.tris.iter().step_by(step).any(|t| {
-            let center = (t.v[0] + t.v[1] + t.v[2]) / 3.0;
-            outer.contains(pose.point(center - t.n * (2.0 * NEGLIGIBLE)))
+        let (center, half) = outer.bounds();
+        inner.samples.iter().map(|&p| pose.point(p)).any(|p| {
+            (p - center).abs().cmple(half).all() && outer.contains(p) && !outer.is_near(p, NEGLIGIBLE)
         })
     };
     inside(m1, m2, pos12) || inside(m2, m1, &pos21)

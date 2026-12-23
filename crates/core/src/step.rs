@@ -533,25 +533,34 @@ impl Model {
     }
 
     /// Finds the details that surround an opening of the host or cover it. The latter ones are found with
-    /// `is_supported`.
+    /// `is_supported`. The complex ones are presumed to be prints, coatings, and the like, which are not worth
+    /// the time.
     pub fn spanning(&self, host: (u32, u32), mesh: &CollisionMesh) -> Vec<u32> {
         self.select_details(host, mesh, |item, on_host| {
-            !on_host((item.lo + item.hi) / 2.0, OPENING.max(self.detail_thickness))
+            item.faces <= MAX_COVER_FACES && !self.openings(item, on_host).is_empty()
         })
     }
 
-    /// Whether the detail lies on the host entirely, except for small openings.
+    /// Whether the detail does not cover any openings of the host, except for small ones.
     pub fn is_supported(&self, host: (u32, u32), mesh: &CollisionMesh, detail: u32, shape: &Part) -> bool {
-        let reach = OPENING.max(self.detail_thickness);
-        let points = |t: &[u32; 3]| {
-            let [a, b, c] = t.map(|i| shape.verts[i as usize].as_dvec3());
-            [(a + b + c) / 3.0, (a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0]
-        };
-        let unsupported = self.select_details(host, mesh, |item, on_host| {
+        let shape = CollisionMesh::new(std::slice::from_ref(shape));
+        let covers = |p: &DVec3| shape.is_near(p.as_vec3(), self.detail_thickness as f32);
+        let covering = self.select_details(host, mesh, |item, on_host| {
             std::ptr::eq(item, &self.items[detail as usize])
-                && !shape.tris.iter().flat_map(points).all(|p| on_host(p, reach))
+                && self.openings(item, on_host).iter().any(covers)
         });
-        unsupported.is_empty()
+        covering.is_empty()
+    }
+
+    /// Points in the plane of a thin layer, within its bounding box, that are far from the host.
+    fn openings(&self, item: &Item, on_host: &dyn Fn(DVec3, f64) -> bool) -> Vec<DVec3> {
+        let reach = OPENING.max(self.detail_thickness);
+        let size = item.hi - item.lo;
+        let count = size.to_array().map(|x| (x / reach).ceil().clamp(1.0, 32.0) as u32);
+        let at = |k: usize, i: u32| item.lo[k] + size[k] * (i as f64 + 0.5) / count[k] as f64;
+        let grid = (0..count[0])
+            .flat_map(|x| (0..count[1]).flat_map(move |y| (0..count[2]).map(move |z| [x, y, z])));
+        grid.map(|i| DVec3::from([0, 1, 2].map(|k| at(k, i[k])))).filter(|&p| !on_host(p, reach)).collect()
     }
 
     /// Finds the details of the host that meet the condition. It is given a function that tells whether a point
@@ -704,13 +713,19 @@ impl Model {
             let (Some(parent), Some(product)) = (arg_id(e.first(), 3), arg_id(e.first(), 4)) else {
                 continue;
             };
+            used.insert(product);
             let placement = placed
                 .get(&nauo)
-                .and_then(|&rel| relationship_placement(f, rel, reps.get(&product), &mut scales))
-                .unwrap_or(DMat4::IDENTITY);
+                .and_then(|&rel| relationship_placement(f, rel, reps.get(&product), &mut scales));
+            // The shape of the assembly may have all of its components mapped already.
+            let of = |product: Id| reps.get(&product).map_or(&[][..], |r| r);
+            let maps = |rep: &Id| mapped_representations(f, *rep).iter().any(|r| of(product).contains(r));
+            if placement.is_none() && of(parent).iter().any(maps) {
+                continue;
+            }
+            let placement = placement.unwrap_or(DMat4::IDENTITY);
             let name = e.first().get(1).map(Arg::text).unwrap_or_default().trim().to_string();
             children.entry(parent).or_default().push(Child { product, name, placement });
-            used.insert(product);
         }
 
         // The root of an assembly does not necessarily have a shape of its own.
@@ -759,6 +774,7 @@ impl Model {
                         b"MANIFOLD_SOLID_BREP"
                         | b"BREP_WITH_VOIDS"
                         | b"SHELL_BASED_SURFACE_MODEL"
+                        | b"FACE_BASED_SURFACE_MODEL"
                         | b"FACETED_BREP" => {
                             let i = *seen_items.entry(item).or_insert_with(|| {
                                 self.items.push(new_item(f, item, context, scale));
@@ -1011,6 +1027,8 @@ impl Model {
 
 /// Radius of the openings that thin layers may cover without being noticed, mm.
 const OPENING: f64 = 1.0;
+/// Largest number of faces of a layer that is checked for covering an opening.
+const MAX_COVER_FACES: u32 = 50;
 
 /// Uniform scale of a placement.
 fn scale_of(placement: &DMat4) -> f64 {
@@ -1037,7 +1055,7 @@ fn arg_id(args: &[Arg], i: usize) -> Option<Id> {
 
 fn new_item(f: &File, id: Id, context: Id, scale: f64) -> Item {
     let e = f.entity(id);
-    let solid = f.type_name(id) != b"SHELL_BASED_SURFACE_MODEL";
+    let solid = !matches!(f.type_name(id), b"SHELL_BASED_SURFACE_MODEL" | b"FACE_BASED_SURFACE_MODEL");
     let shapes = if solid { 1 } else { e.first().get(1).map_or(1, |a| a.list().len() as u32) };
     Item {
         id,
@@ -1067,13 +1085,14 @@ fn item_faces(f: &File, item: Id) -> Vec<Id> {
             b"MANIFOLD_SOLID_BREP"
             | b"BREP_WITH_VOIDS"
             | b"SHELL_BASED_SURFACE_MODEL"
+            | b"FACE_BASED_SURFACE_MODEL"
             | b"FACETED_BREP"
             | b"ORIENTED_CLOSED_SHELL" => {
                 let mut inner = vec![];
                 f.references(id, |r| inner.push(r));
                 stack.extend(inner.into_iter().rev());
             }
-            b"CLOSED_SHELL" | b"OPEN_SHELL" => f.references(id, |r| faces.push(r)),
+            b"CLOSED_SHELL" | b"OPEN_SHELL" | b"CONNECTED_FACE_SET" => f.references(id, |r| faces.push(r)),
             _ => {}
         }
     }
@@ -1117,6 +1136,14 @@ fn relationship_placement(
     // The component is supposed to come first but some systems do it the other way around.
     let swapped = child_reps.is_some_and(|c| c.contains(&r2) && !c.contains(&r1));
     Some(if swapped { m.inverse() } else { m })
+}
+
+/// The representations whose instances the given one consists of.
+fn mapped_representations(f: &File, rep: Id) -> Vec<Id> {
+    let e = f.entity(rep);
+    let items = e.first().get(1).map_or(&[][..], |a| a.list());
+    let mapped = items.iter().filter_map(Arg::id).filter(|&i| f.type_name(i) == b"MAPPED_ITEM");
+    mapped.filter_map(|i| arg_id(f.entity(arg_id(f.entity(i).first(), 1)?).first(), 1)).collect()
 }
 
 fn mapped_item(f: &File, id: Id, scale: f64, scales: &mut HashMap<Id, f64>) -> Option<(Id, DMat4)> {
@@ -1421,6 +1448,20 @@ mod tests {
         let mut found = vec![];
         f.references(1, |r| found.push(r));
         assert_eq!(found, [2, 3, 4]);
+    }
+
+    /// The components are listed, but only the mapped items tell where they are.
+    #[test]
+    fn mapped_components() {
+        let text = ASSEMBLY
+            .replace(
+                "#30,#31),#90)",
+                "#100,#104),#90);#100=MAPPED_ITEM('',#101,#30);#101=REPRESENTATION_MAP(#30,#16);
+             #104=MAPPED_ITEM('',#101,#31",
+            )
+            .replace("#24=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#25,#23);", "");
+        let m = Model::parse(text.into()).unwrap();
+        assert_eq!(m.nodes.iter().map(|n| n.items.len()).sum::<usize>(), 2);
     }
 
     /// Every instance is a component of its own, wherever it is. An instance may be scaled and mirrored.

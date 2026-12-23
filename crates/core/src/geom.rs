@@ -93,11 +93,15 @@ pub struct CollisionMesh {
     pub cone_start: Vec<u32>,
     pub cone_dirs: Vec<V3>,
     pub nodes: Vec<Node>,
+    /// A point inside of every solid, not far from its surface.
+    pub samples: Vec<V3>,
 }
 
 /// Additional distance by which the concave facets are moved away, mm, such that a pin of the same nominal
 /// diameter does not touch them because of the rounding errors. It does not exceed the deviation of the mesh.
 const CLEARANCE: f32 = 0.003;
+/// Distance from the surface to the points that represent the solids, mm.
+const SAMPLE_DEPTH: f32 = 0.01;
 /// Thickness given to the surfaces that do not enclose any volume, mm.
 const SHEET: f32 = 0.1;
 
@@ -295,6 +299,17 @@ impl CollisionMesh {
                 *n = normal(t.map(|i| verts[i as usize])).unwrap_or(*n);
             }
         }
+
+        // The thickness is not known, so stay close to the middle of the largest triangle.
+        let area = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| verts[i as usize]);
+            (b - a).cross(c - a).length()
+        };
+        let largest = (0..idx.len()).max_by(|&a, &b| area(&idx[a]).total_cmp(&area(&idx[b])));
+        self.samples.extend(largest.map(|t| {
+            let [a, b, c] = idx[t].map(|i| verts[i as usize]);
+            (a + b + c) / 3.0 - normals[t] * SAMPLE_DEPTH
+        }));
 
         let first_vert = self.verts.len() as u32;
         let first_tri = self.tris.len();

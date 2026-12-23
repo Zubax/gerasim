@@ -8,6 +8,7 @@ import type { FeatureSpec, ImportEvent, ImportRequest, MateKind, PartRef, PickHi
 import { EXTENSION, type Scene } from "./scene.ts";
 import { type IconName, icon } from "./icons.ts";
 import { byId, confirmDialog, el, formatMass, helpDialog, iconButton, importDialog, progressToast, prompt, toast } from "./ui.ts";
+import { type Ray, wheelRotation } from "./navigation.ts";
 import { Viewer } from "./viewer.ts";
 import type { SceneReply, SceneRequest } from "./workers/scene.ts";
 
@@ -104,7 +105,11 @@ let selection = 0;
 /** The held part and the target position of the point it is held by. */
 let held: { body: Body; target: Vector3; firm: boolean } | null = null;
 /** A part is being picked up; the replies of the simulation may take a while. */
-let picking: { cancelled: boolean } | null = null;
+let picking: {
+  cancelled: boolean;
+  /** Where the pointer has moved in the meantime. */
+  pointer: [number, number] | null;
+} | null = null;
 let mating: {
   kind: MateKind;
   first: Pick | null;
@@ -340,15 +345,16 @@ async function captureScene(): Promise<Scene> {
   };
 }
 
-async function openScene(file: File): Promise<void> {
-  if (!sceneReady()) return;
+/** Returns false if nothing has changed. */
+async function openScene(file: File): Promise<boolean> {
+  if (!sceneReady()) return false;
   sceneBusy = true;
   const status = progressToast("Opening…");
   const wasPaused = paused;
   try {
     const reply = await processScene({ decode: file });
-    if (!("scene" in reply)) return;
-    if (bodies.size > 0 && !(await confirmDialog("Replace the current scene?", "Replace"))) return;
+    if (!("scene" in reply)) return false;
+    if (bodies.size > 0 && !(await confirmDialog("Replace the current scene?", "Replace"))) return false;
     release();
     stopMating();
     // It must not move until it is displayed.
@@ -356,9 +362,11 @@ async function openScene(file: File): Promise<void> {
     await restoreScene(reply.scene);
     setPaused(reply.scene.paused);
     sceneName = file.name.replace(/\.[^.]*$/, "");
+    return true;
   } catch (error) {
     setPaused(wasPaused);
     toast(`${file.name}: ${(error as Error).message}`);
+    return false;
   } finally {
     sceneBusy = false;
     status.remove();
@@ -479,19 +487,17 @@ function updateHighlight(body: Body): void {
 
 // ----------------------------------------------------------------------------------- picking things up
 
-function cast(x: number, y: number): Promise<PickHit | null> {
-  const { origin, direction } = viewer.navigation.ray(x, y);
+function cast({ origin, direction }: Ray): Promise<PickHit | null> {
   return physics.call.raycast(origin.toArray(), direction.toArray());
 }
 
 async function pickUp(x: number, y: number): Promise<void> {
   if (picking) return;
-  const attempt = { cancelled: false };
+  const attempt = { cancelled: false, pointer: null };
   picking = attempt;
   try {
-    const { origin, direction } = viewer.navigation.ray(x, y);
-    const [start, along] = [origin.clone(), direction.clone()];
-    const hit = await cast(x, y);
+    const ray = viewer.navigation.ray(x, y);
+    const hit = await cast(ray);
     const body = hit && bodies.get(hit.body);
     if (!body || attempt.cancelled) return;
     if (body.fixed) return toast(`${body.name} is fixed`, "info");
@@ -499,10 +505,11 @@ async function pickUp(x: number, y: number): Promise<void> {
     // The part may have been removed or fixed in the meantime, in which case the grab is void.
     if (attempt.cancelled || !body.visible) return void physics.call.release();
     if (!bodies.has(body.id) || body.fixed) return;
-    held = { body, target: start.addScaledVector(along, hit.distance), firm: false };
+    held = { body, target: ray.origin.addScaledVector(ray.direction, hit.distance), firm: false };
     select(body);
     updateHighlight(body);
     prompt("Shift+click: release · Wheel: distance · QE RF ZX: turn · G: grip");
+    if (picking.pointer) dragHeld(...picking.pointer);
   } finally {
     picking = null;
   }
@@ -516,6 +523,12 @@ function release(): void {
   void physics.call.release();
   updateHighlight(body);
   prompt(null);
+}
+
+/** Moves the held part to the given point of the window. */
+function dragHeld(x: number, y: number): void {
+  const target = held && viewer.navigation.acrossView(x, y, held.target);
+  if (target) moveHeld(target);
 }
 
 function moveHeld(target: Vector3): void {
@@ -570,8 +583,8 @@ function stopMating(): void {
 }
 
 /** Finds the face under the cursor and highlights it if it is suitable for the mate. */
-async function pickFace(x: number, y: number, kind: MateKind, color: number): Promise<Pick | null> {
-  const hit = await cast(x, y);
+async function pickFace(ray: Ray, kind: MateKind, color: number): Promise<Pick | null> {
+  const hit = await cast(ray);
   const body = hit && bodies.get(hit.body);
   if (!body) return null;
   const part = body.parts[hit.part]!;
@@ -583,10 +596,10 @@ async function pickFace(x: number, y: number, kind: MateKind, color: number): Pr
   const position = new Vector3(...surface.point).applyMatrix4(matrix);
   const normal = new Vector3(...surface.direction).transformDirection(matrix);
   if (surface.kind === "plane" && part.surface) {
-    // A surface has two sides at some distance from it; take the one that has been clicked.
+    // A surface has two sides at some distance from it unless it is closed; take the one that has been clicked.
     const offset = new Vector3(...hit.point).sub(position).dot(normal);
     position.addScaledVector(normal, offset);
-    if (offset < 0) normal.negate();
+    if (offset < -0.01) normal.negate();
   }
   const [point, direction] = [position.toArray(), normal.toArray()];
   const feature = { body: body.id, point, direction, facing: surface.kind === "plane" };
@@ -604,7 +617,7 @@ async function hoverFace(x: number, y: number): Promise<void> {
   if (mating.busy) return void (mating.next = [x, y]);
   const current = mating;
   current.busy = true;
-  const pick = await pickFace(x, y, current.kind, 0xe08600);
+  const pick = await pickFace(viewer.navigation.ray(x, y), current.kind, 0xe08600);
   current.hover?.();
   current.hover = pick?.clear ?? null;
   current.busy = false;
@@ -617,13 +630,15 @@ async function hoverFace(x: number, y: number): Promise<void> {
 /** The clicks are processed one after another. */
 function clickFace(x: number, y: number): void {
   const current = mating;
-  if (current) current.clicks = current.clicks.then(() => chooseFace(current, x, y));
+  // The camera may move before it is processed.
+  const ray = viewer.navigation.ray(x, y);
+  if (current) current.clicks = current.clicks.then(() => chooseFace(current, ray));
 }
 
-async function chooseFace(current: NonNullable<typeof mating>, x: number, y: number): Promise<void> {
+async function chooseFace(current: NonNullable<typeof mating>, ray: Ray): Promise<void> {
   if (mating !== current) return;
   const { kind } = current;
-  const pick = await pickFace(x, y, kind, current.first ? 0x18a558 : 0x2f6fed);
+  const pick = await pickFace(ray, kind, current.first ? 0x18a558 : 0x2f6fed);
   if (!pick || mating !== current) return pick?.clear();
   if (!pick.usable) return toast(`Click ${MATES[kind].hint}`, "info");
   const { first } = current;
@@ -707,9 +722,9 @@ const fit = () => viewer.fit(selected ? [selected.id] : undefined);
 function setUpPointer(): void {
   const { canvas, navigation } = viewer;
   navigation.probe = async (x, y) => {
-    const { origin, direction } = navigation.ray(x, y);
-    const hit = await cast(x, y);
-    return hit && origin.addScaledVector(direction, hit.distance);
+    const ray = navigation.ray(x, y);
+    const hit = await cast(ray);
+    return hit && ray.origin.addScaledVector(ray.direction, hit.distance);
   };
   navigation.onClick = async (x, y) => {
     if (held) return;
@@ -717,7 +732,7 @@ function setUpPointer(): void {
     // It takes a while; nothing is selected until then, and the user may change it.
     select(null);
     const current = selection;
-    const hit = await cast(x, y);
+    const hit = await cast(navigation.ray(x, y));
     if (selection === current) select((hit && bodies.get(hit.body)) ?? null);
   };
   // The camera must not move when a part is being picked up.
@@ -729,19 +744,18 @@ function setUpPointer(): void {
     else if (!mating) pickUp(e.clientX, e.clientY).catch((e: Error) => toast(e.message));
   }, { capture: true });
   canvas.addEventListener("pointermove", (e) => {
-    if (held && !e.buttons) {
-      const target = viewer.navigation.acrossView(e.clientX, e.clientY, held.target);
-      if (target) moveHeld(target);
-    }
+    if (picking) picking.pointer = [e.clientX, e.clientY];
+    if (held && !e.buttons) dragHeld(e.clientX, e.clientY);
     if (mating && !e.buttons) void hoverFace(e.clientX, e.clientY);
   });
   canvas.addEventListener("wheel", (e) => {
-    if (!held) return;
+    if (!held && !picking) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (!held) return;
     const { position } = viewer.camera;
     const offset = held.target.clone().sub(position);
-    moveHeld(offset.multiplyScalar(Math.exp(-e.deltaY * 5e-4)).add(position));
+    moveHeld(offset.multiplyScalar(Math.exp(-wheelRotation(e) * 5e-4)).add(position));
   }, { capture: true, passive: false });
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 }
@@ -826,7 +840,8 @@ function setUpFiles(): void {
     // It is opened first, and the rest is added to it.
     const scene = files.find((f) => f.name.toLowerCase().endsWith(EXTENSION));
     const rest = files.filter((f) => f !== scene);
-    void (scene ? openScene(scene) : Promise.resolve()).then(() => {
+    void (scene ? openScene(scene) : Promise.resolve(true)).then((opened) => {
+      if (!opened) return;
       // Do not lose it at the horizon.
       let point = navigation.ground(e.clientX, e.clientY);
       if (!point || point.distanceTo(navigation.center) > 2000) point = navigation.center;

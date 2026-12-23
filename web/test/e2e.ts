@@ -38,7 +38,7 @@ function makePinAndSocket(): string[] {
 /** Makes a 0.05 mm layer on a 2 mm plate with a hole of 10 mm. The layer either surrounds the hole or covers it. */
 function makeLayers(): string[] {
   const at = (shape: ShapeHandle, z: number) => kernel.translate(shape, 0, 0, z);
-  const plate = kernel.cut(box([30, 30, 2], [-15, -15, 0]), at(kernel.makeCylinder(5, 4), -1));
+  const plate = kernel.cut(box([50, 30, 2], [-17, -19, 0]), at(kernel.makeCylinder(5, 4), -1));
   const cover = at(kernel.makeCylinder(8, 0.05), 2);
   const ring = kernel.cut(cover, at(kernel.makeCylinder(5.5, 1), 1.5));
   return save({ covered: kernel.makeCompound([plate, cover]), ringed: kernel.makeCompound([plate, ring]) });

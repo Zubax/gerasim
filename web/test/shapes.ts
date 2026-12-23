@@ -17,8 +17,8 @@ const check = (ok: boolean, what: string) => {
 };
 
 /** Passes the shape through a STEP file, as the application does. */
-async function load(shape: ShapeHandle): Promise<{ mesh: ItemMesh; tolerance: number }> {
-  const file = new StepFile(new TextEncoder().encode(cad.exportStep(shape)));
+async function load(shape: ShapeHandle, edit = (step: string) => step): Promise<{ mesh: ItemMesh; tolerance: number }> {
+  const file = new StepFile(new TextEncoder().encode(edit(cad.exportStep(shape))));
   const info: ModelInfo = JSON.parse(file.info());
   const options = { linearDeflection: info.tolerance, angularDeflection: 0.5 };
   const extract = async () => file.extract(new Uint32Array([0]));
@@ -32,6 +32,17 @@ for (const [bottom, top, height] of [[5, 0, 5], [5, 0, 30], [5, 0, 1], [5, 2, 5]
   const [side, ...rest] = kinds;
   const centered = side!.kind === "axis" && Math.hypot(side!.point[0], side!.point[1]) < 1e-3;
   check(centered && rest.every((s) => s.kind === "plane"), `a cone ${bottom}, ${top}, ${height} has an axis`);
+}
+
+// The same shell in two notations.
+const shell = cad.getSubShapes(cad.makeBox(10, 20, 30), "shell")[0]!;
+for (const faceBased of [false, true]) {
+  const { mesh } = await load(shell, (step) =>
+    faceBased
+      ? step.replaceAll("SHELL_BASED_SURFACE_MODEL", "FACE_BASED_SURFACE_MODEL").replace(/(OPEN|CLOSED)_SHELL/g, "CONNECTED_FACE_SET")
+      : step,
+  );
+  check(mesh?.faceIds.length === 6, `a surface model has ${mesh?.faceIds.length} faces, face-based: ${faceBased}`);
 }
 
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);

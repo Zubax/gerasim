@@ -17,6 +17,17 @@ const MAX_DISTANCE = 10_000;
 const POLE = 1e-3;
 const UP = new Vector3(0, 0, 1);
 
+export interface Ray {
+  origin: Vector3;
+  direction: Vector3;
+}
+
+/** Wheel rotation in pixels, regardless of the units that the browser uses. */
+export function wheelRotation(e: WheelEvent): number {
+  const unit = [1, 33, 400][e.deltaMode] ?? 1; // Pixels, lines, or pages.
+  return Math.min(Math.max(e.deltaY * unit, -MAX_WHEEL), MAX_WHEEL);
+}
+
 interface Drag {
   button: number;
   start: Vector2;
@@ -79,7 +90,7 @@ export class Navigation {
   }
 
   /** Ray through the given point of the window. */
-  ray(x: number, y: number): { origin: Vector3; direction: Vector3 } {
+  ray(x: number, y: number): Ray {
     const box = this.canvas.getBoundingClientRect();
     const ndc = new Vector2(((x - box.x) / box.width) * 2 - 1, 1 - ((y - box.y) / box.height) * 2);
     this.camera.updateMatrixWorld();
@@ -183,8 +194,7 @@ export class Navigation {
 
   private onWheel(e: WheelEvent): void {
     e.preventDefault();
-    const unit = [1, 33, 400][e.deltaMode] ?? 1; // Pixels, lines, or pages.
-    this.wheel += Math.min(Math.max(e.deltaY * unit, -MAX_WHEEL), MAX_WHEEL);
+    this.wheel += wheelRotation(e);
     if (!this.zooming) {
       this.zooming = true;
       void this.zoom(e.clientX, e.clientY).finally(() => (this.zooming = false));
