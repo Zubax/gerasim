@@ -108,6 +108,8 @@ let mating: {
   first: Pick | null;
   hover: (() => void) | null;
   busy: boolean;
+  /** A click is being processed. */
+  clicked: boolean;
   /** Where the pointer has moved while the previous position was being processed. */
   next: [number, number] | null;
 } | null = null;
@@ -188,9 +190,10 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
             const render = plan.render.map((mesh) => ({ mesh, detail: false }));
             addBody({ ...c, name, parts, items, render, tolerance, detailThickness, fixed: false, visible: true });
           });
-          if (data.failed) toast(`${file.name}: ${data.failed} solids failed to import`);
+          const failed = data.failed + created.filter((c) => !c).length;
+          if (failed) toast(`${file.name}: ${failed} solids failed to import`);
           updatePoses();
-          if (bodies.size === created.length) viewer.fit(undefined, !paused);
+          if (bodies.size === ids.filter((id) => id !== undefined).length) viewer.fit(undefined, !paused);
         })();
         ready.catch((e: Error) => fail(e.message));
         break;
@@ -541,7 +544,7 @@ function startMating(kind: MateKind): void {
   stopMating();
   if (active === kind) return;
   release();
-  mating = { kind, first: null, hover: null, busy: false, next: null };
+  mating = { kind, first: null, hover: null, busy: false, clicked: false, next: null };
   byId(kind).ariaPressed = "true";
   prompt(`${MATES[kind].name}: click ${MATES[kind].hint} of the stationary part`);
 }
@@ -595,9 +598,11 @@ async function hoverFace(x: number, y: number): Promise<void> {
 
 async function clickFace(x: number, y: number): Promise<void> {
   const current = mating;
-  if (!current) return;
+  if (!current || current.clicked) return;
   const { kind } = current;
+  current.clicked = true;
   const pick = await pickFace(x, y, kind, current.first ? 0x18a558 : 0x2f6fed);
+  current.clicked = false;
   if (!pick || mating !== current) return pick?.clear();
   if (!pick.usable) return toast(`Click ${MATES[kind].hint}`, "info");
   const { first } = current;

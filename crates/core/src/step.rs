@@ -182,14 +182,22 @@ impl File {
         Some(DVec3::new(xyz.first()?.num()?, xyz.get(1)?.num()?, xyz.get(2)?.num()?))
     }
 
-    /// Center, axis, and radius of a circle or a sphere if this is what the entity is.
-    fn round(&self, id: Id, kind: &[u8]) -> Option<(DVec3, DVec3, f64)> {
+    /// Center and radius of a `SPHERICAL_SURFACE`.
+    fn ball(&self, id: Id) -> Option<(DVec3, f64)> {
         let e = self.entity(id);
-        if e.name() != kind {
-            return None;
-        }
-        let m = self.placement(arg_id(e.first(), 1)?, 1.0)?;
-        Some((m.w_axis.truncate(), m.z_axis.truncate(), e.first().get(2)?.num()?))
+        let a = e.args("SPHERICAL_SURFACE")?;
+        let m = self.placement(arg_id(a, 1)?, 1.0)?;
+        Some((m.w_axis.truncate(), a.get(2)?.num()?))
+    }
+
+    /// Placement and radii of a `CIRCLE` or an `ELLIPSE`.
+    fn ellipse(&self, id: Id) -> Option<(DMat4, [f64; 2])> {
+        let e = self.entity(id);
+        let a = e.args("CIRCLE").or_else(|| e.args("ELLIPSE"))?;
+        let radius = a.get(2)?.num()?;
+        let other = a.get(3).and_then(Arg::num).unwrap_or(radius);
+        let placement = self.placement(arg_id(a, 1)?, 1.0)?;
+        (radius > 0.0 && other > 0.0).then_some((placement, [radius, other]))
     }
 
     fn vertex(&self, id: Id) -> Option<DVec3> {
@@ -211,38 +219,34 @@ impl File {
         if self.type_name(curve) == b"LINE" {
             return Some((lo, hi));
         }
-        if let Some((center, n, r)) = self.round(curve, b"CIRCLE") {
+        if let Some((m, [a, b])) = self.ellipse(curve) {
             if !forward {
                 ends.swap(0, 1);
             }
-            let start = ends[0] - center;
-            let angle =
-                |d: DVec3| start.cross(d).dot(n).atan2(start.dot(d)).rem_euclid(std::f64::consts::TAU);
-            let closed = ends[0].distance(ends[1]) < 1.0e-6 * r;
-            let end = if closed { std::f64::consts::TAU } else { angle(ends[1] - center) };
-            for axis in DVec3::AXES {
+            // The curve is `center + x * a * cos(t) + y * b * sin(t)`.
+            let center = m.w_axis.truncate();
+            let (x, y) = (m.x_axis.truncate() * a, m.y_axis.truncate() * b);
+            let parameter = |p: DVec3| {
+                let d = p - center;
+                (d.dot(y) / (b * b)).atan2(d.dot(x) / (a * a))
+            };
+            let start = parameter(ends[0]);
+            let from_start = |t: f64| (t - start).rem_euclid(std::f64::consts::TAU);
+            let closed = ends[0].distance(ends[1]) < 1.0e-6 * a.max(b);
+            let end = if closed { std::f64::consts::TAU } else { from_start(parameter(ends[1])) };
+            for k in 0..3 {
                 // If the arc is across the axis, all of its points are at the same level.
-                let Some(d) = Some(axis.reject_from_normalized(n)).filter(|d| d.length() > 1.0e-6) else {
+                if x[k].hypot(y[k]) < 1.0e-6 * a.max(b) {
                     continue;
-                };
-                let d = d.normalize();
-                for d in [d, -d].into_iter().filter(|&d| angle(d) <= end) {
-                    let p = center + d * r;
+                }
+                let t = y[k].atan2(x[k]);
+                for t in [t, t + std::f64::consts::PI].into_iter().filter(|&t| from_start(t) <= end) {
+                    let p = center + x * t.cos() + y * t.sin();
                     (lo, hi) = (lo.min(p), hi.max(p));
                     extremes.push(p);
                 }
             }
             return Some((lo, hi));
-        }
-        let e = self.entity(curve);
-        if let (b"ELLIPSE", Some(center), Some(r)) = (
-            e.name(),
-            arg_id(e.first(), 1).and_then(|p| self.placement(p, 1.0)),
-            e.first().get(2).and_then(Arg::num),
-        ) {
-            let r = r.max(e.first().get(3).and_then(Arg::num).unwrap_or(0.0));
-            let center = center.w_axis.truncate();
-            return Some((lo.min(center - r), hi.max(center + r)));
         }
         // A spline is within the hull of its control points.
         let mut stack = vec![(curve, 0)];
@@ -795,7 +799,7 @@ impl Model {
                     }
                     b"SPHERICAL_SURFACE" => {
                         item.bulging = true;
-                        balls.extend(f.round(id, b"SPHERICAL_SURFACE"));
+                        balls.extend(f.ball(id));
                     }
                     b"CYLINDRICAL_SURFACE" | b"CONICAL_SURFACE" | b"SURFACE_OF_LINEAR_EXTRUSION" => {}
                     // Rational splines are written as complex entities.
@@ -813,7 +817,7 @@ impl Model {
             }
             // A ball has no edges that would bound it.
             if !(hi - lo).cmpgt(DVec3::ZERO).all() {
-                for (center, _, r) in balls {
+                for (center, r) in balls {
                     let (l, h) = ((center - r) * item.scale, (center + r) * item.scale);
                     (lo, hi) = (lo.min(l), hi.max(h));
                 }
@@ -1354,6 +1358,26 @@ mod tests {
         let (lo, hi) = f.edge_box(1, &mut vec![]).unwrap();
         assert!(lo.distance(DVec3::new(999.8, 0.0, 5.0)) < 1.0e-6, "{lo}");
         assert!(hi.distance(DVec3::new(1000.0, 19.998, 5.0)) < 1.0e-6, "{hi}");
+    }
+
+    /// An oblique cut of a thin rod may belong to a huge ellipse.
+    #[test]
+    fn ellipse_extent() {
+        let f = File::new(
+            b"HEADER;DATA;#1=EDGE_CURVE('',#2,#3,#6,.T.);#2=VERTEX_POINT('',#4);#3=VERTEX_POINT('',#5);
+            #4=CARTESIAN_POINT('',(0.,1.,0.));#5=CARTESIAN_POINT('',(0.,-1.,0.));#6=ELLIPSE('',#7,500.,1.);
+            #7=AXIS2_PLACEMENT_3D('',#8,$,$);#8=CARTESIAN_POINT('',(0.,0.,0.));
+            #9=EDGE_CURVE('',#10,#2,#6,.T.);#10=VERTEX_POINT('',#11);#11=CARTESIAN_POINT('',(4.99979,0.99995,0.));"
+                .to_vec(),
+        )
+        .unwrap();
+        // Half of it, counterclockwise from the top.
+        let (lo, hi) = f.edge_box(1, &mut vec![]).unwrap();
+        assert!(lo.distance(DVec3::new(-500.0, -1.0, 0.0)) < 1.0e-6, "{lo}");
+        assert!(hi.distance(DVec3::new(0.0, 1.0, 0.0)) < 1.0e-6, "{hi}");
+        let (lo, hi) = f.edge_box(9, &mut vec![]).unwrap();
+        assert!(lo.distance(DVec3::new(0.0, 0.99995, 0.0)) < 1.0e-6, "{lo}");
+        assert!(hi.distance(DVec3::new(4.99979, 1.0, 0.0)) < 1.0e-6, "{hi}");
     }
 
     /// Every instance is a component of its own, wherever it is. An instance may be scaled and mirrored.

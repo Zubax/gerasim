@@ -1305,3 +1305,100 @@ fn flip_stays_above_ground() {
         assert!(position(&sim, cube).z > 4.9, "{}", position(&sim, cube));
     }
 }
+
+/// The corners of these solids are made of the same faces, unlike those of several boxes put together.
+#[test]
+fn concave_corners_hold() {
+    let mut seed = 3_u64;
+    let mut random = |range: f64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        range * ((seed >> 33) as f64 / (1_u64 << 30) as f64 - 1.0)
+    };
+    // The solids must not be inside out.
+    let vee = extrude(&[[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [0.0, 0.0], [-1.0, 1.0]], 1.0);
+    for (part, p) in [(vee, V3::new(0.0, 0.0, -0.5)), (tray(2.0, 1.0, 1.0), V3::new(0.0, 0.0, -0.5))] {
+        assert!(CollisionMesh::new(&[part]).contains(p));
+    }
+    // A square bar in a V-block, on its edge.
+    for degrees in [90.0_f32, 100.0, 120.0] {
+        let slope = (degrees / 2.0).to_radians().tan().recip();
+        let profile =
+            [[-30.0, -25.0], [30.0, -25.0], [30.0, 30.0 * slope], [0.0, 0.0], [-30.0, 30.0 * slope]];
+        for k in 0..20 {
+            let mut sim = Sim::default();
+            let vee = sim.drop_body(vec![extrude(&profile, 60.0)], PLASTIC, [0.0; 2], 0.0).unwrap();
+            sim.set_fixed(vee, true);
+            let bottom = sim.body(vee).unwrap().point(sim.body(vee).unwrap().origin).z;
+            let bar = sim.drop_body(block(10.0, 40.0, 10.0), PLASTIC, [0.0; 2], 60.0).unwrap();
+            let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4 + random(0.1));
+            let turn = DQuat::from_rotation_z(random(0.05)) * turn * DQuat::from_rotation_x(random(0.05));
+            sim.set_pose(bar, D3::new(random(3.0), 0.0, bottom + 40.0 + random(5.0)), turn);
+            run(&mut sim, 2.0);
+            let depth = overlap(&sim, vee, bar).max(overlap(&sim, bar, vee));
+            assert!(depth < 0.05, "{degrees}, {k}: {depth} at {}", position(&sim, bar) - D3::Z * bottom);
+        }
+    }
+    // A pointed punch in the corner of a tray, which is either milled or put together from boxes.
+    for milled in [true, false] {
+        for k in 0..20 {
+            let tray = if milled {
+                vec![tray(30.0, 5.0, 20.0)]
+            } else {
+                enclosure(V3::new(60.0, 60.0, 20.0), 5.0, 0.0)
+            };
+            let mut sim = Sim::default();
+            let tray = sim.drop_body(tray, PLASTIC, [0.0; 2], 0.0).unwrap();
+            sim.set_fixed(tray, true);
+            let mut punch = cylinder(3.0, 0.0, 40.0, 24);
+            punch.verts.iter_mut().filter(|v| v.z < 1.0).for_each(|v| *v *= V3::new(0.01, 0.01, 1.0));
+            let punch = sim.drop_body(vec![punch], PLASTIC, [0.0; 2], 30.0).unwrap();
+            let start = D3::new(25.0 + random(1.0), 25.0 + random(1.0), 30.0);
+            sim.set_pose(punch, start, DQuat::from_scaled_axis(D3::new(random(0.1), random(0.1), 0.0)));
+            sim.grab(punch, V3::ZERO);
+            sim.grip(true);
+            for step in 0..480 {
+                if step % 60 == 0 {
+                    sim.move_grab(D3::new(27.0 + random(2.0), 27.0 + random(2.0), 24.0 + random(1.5)));
+                }
+                sim.step();
+            }
+            let depth = overlap(&sim, tray, punch).max(overlap(&sim, punch, tray));
+            assert!(depth < 0.1, "milled {milled}, {k}: {depth} at {}", position(&sim, punch));
+        }
+    }
+}
+
+/// A solid with the given profile in the XZ plane, counterclockwise. It must be visible from its fourth point.
+fn extrude(profile: &[[f32; 2]], length: f32) -> Part {
+    let n = profile.len() as u32;
+    let side = |y: f32| profile.iter().map(move |[x, z]| V3::new(*x, y, *z));
+    let mut part = Part { verts: side(-length / 2.0).chain(side(length / 2.0)).collect(), ..Part::default() };
+    for i in 0..n {
+        let j = (i + 1) % n;
+        part.tris.extend([[i, j + n, j], [i, i + n, j + n]]);
+        part.faces.extend([i, i]);
+        if i != 3 && j != 3 {
+            part.tris.extend([[3, i, j], [3 + n, j + n, i + n]]);
+            part.faces.extend([100, 101]);
+        }
+    }
+    part
+}
+
+/// A square tray with the given half-width of the cavity, thickness of the walls, and depth.
+fn tray(half: f32, wall: f32, depth: f32) -> Part {
+    let ring = |r: f32, z: f32| [[-r, -r], [r, -r], [r, r], [-r, r]].map(|[x, y]| V3::new(x, y, z));
+    let outer = half + wall;
+    let rings = [ring(outer, -wall), ring(outer, depth), ring(half, depth), ring(half, 0.0)];
+    let mut part = Part { verts: rings.concat(), ..Part::default() };
+    for level in 0..3 {
+        for i in 0..4 {
+            let [a, b] = [4 * level + i, 4 * level + (i + 1) % 4];
+            part.tris.extend([[a, b, b + 4], [a, b + 4, a + 4]]);
+            part.faces.extend([if level == 1 { 50 } else { a }; 2]);
+        }
+    }
+    part.tris.extend([[0, 2, 1], [0, 3, 2], [12, 13, 14], [12, 14, 15]]);
+    part.faces.extend([60, 60, 61, 61]);
+    part
+}

@@ -34,7 +34,7 @@ const REUSE_DRIFT: f32 = 0.002;
 const REUSE_MOTION: f32 = 0.01;
 /// Features are extended by this distance to avoid gaps between them, mm.
 const REACH: f32 = 1.0e-3;
-/// How far behind a concave edge a vertex may be to be considered as being below the face, mm.
+/// How far behind a concave edge a vertex may be to be supported by the face, mm.
 const CORNER: f32 = 0.05;
 /// How far a contact may move between steps, in addition to the motion of the bodies, mm.
 const HISTORY_RADIUS: f32 = 1.0;
@@ -121,8 +121,6 @@ struct Candidate {
     past_dist: f32,
     /// Feature identifiers: vertices, edges, and planar patches.
     fid: [u32; 2],
-    /// The contact is implied by the vertex being next to a concave corner.
-    corner: bool,
     /// The features are only in contact if they are extended more than usually, see `reach`.
     extended: bool,
     /// See `Tri::half_width`.
@@ -299,7 +297,7 @@ impl Query<'_> {
             true
         });
         self.ws.stack = stack;
-        self.resolve_ambiguity();
+        self.resolve_ambiguity(pos12, m1, m2);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -339,7 +337,7 @@ impl Query<'_> {
                 && d1[i] < hi
                 && d1[i] > lo
                 && supports(m1.cone(v), n2)
-                && let Some(Location { corner, extended }) = inside(t1.v[i], &v2, n2, &t2.edge_kind, d1[i])
+                && let Some(extended) = inside(t1.v[i], &v2, n2, &t2.edge_kind, d1[i])
             {
                 let fid = [FID_VERTEX | v, FID_FACE | t2.patch];
                 let (p1, n, dist) = (t1.v[i], -n2, d1[i]);
@@ -347,7 +345,7 @@ impl Query<'_> {
                 let base = v2[0] + self.past.at(v2[0]);
                 let past_dist = (p1 - base).dot(n2 + self.past.linear * n2);
                 let half_width = t2.half_width;
-                self.push(Candidate { p1, n, dist, past_dist, fid, corner, extended, half_width });
+                self.push(Candidate { p1, n, dist, past_dist, fid, extended, half_width });
             }
         }
         let n1_in2 = *inv * t1.n;
@@ -357,14 +355,14 @@ impl Query<'_> {
                 && d2[i] < hi
                 && d2[i] > lo
                 && supports(m2.cone(v), n1_in2)
-                && let Some(Location { corner, extended }) = inside(v2[i], &t1.v, t1.n, &t1.edge_kind, d2[i])
+                && let Some(extended) = inside(v2[i], &t1.v, t1.n, &t1.edge_kind, d2[i])
             {
                 let fid = [FID_FACE | t1.patch, FID_VERTEX | v];
                 let p1 = v2[i] - t1.n * d2[i];
                 let dist = d2[i];
                 let past_dist = dist + self.past.at(v2[i]).dot(t1.n);
                 let half_width = t1.half_width;
-                self.push(Candidate { p1, n: t1.n, dist, past_dist, fid, corner, extended, half_width });
+                self.push(Candidate { p1, n: t1.n, dist, past_dist, fid, extended, half_width });
             }
         }
         if t1.own_e == [NONE; 3] || t2.own_e == [NONE; 3] {
@@ -390,29 +388,39 @@ impl Query<'_> {
                     let fid = [FID_EDGE | e1, FID_EDGE | e2];
                     let past_dist = dist + self.past.at(p1).dot(n);
                     let half_width = f.half_width.max(g.half_width);
-                    self.push(Candidate { p1, n, dist, past_dist, fid, corner: false, extended, half_width });
+                    self.push(Candidate { p1, n, dist, past_dist, fid, extended, half_width });
                 }
             }
         }
     }
 
-    /// A vertex that is slightly below several faces of a convex corner is only pushed out through
-    /// the nearest one. In a concave corner all of the faces are legitimate.
-    fn resolve_ambiguity(&mut self) {
+    /// A vertex that is slightly below several faces of a convex corner is only pushed out through the nearest
+    /// one. If the solid is still there after that, the other faces are legitimate as well.
+    fn resolve_ambiguity(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh) {
         let is_vertex = |f: u32| f & FID_FACE == FID_VERTEX;
         let key = |c: &Candidate| if is_vertex(c.fid[0]) { (0, c.fid[0]) } else { (1, c.fid[1]) };
-        let ambiguous =
-            |c: &Candidate| c.dist < 0.0 && !c.corner && (is_vertex(c.fid[0]) || is_vertex(c.fid[1]));
-        let mut deep: Vec<(_, f32, V3)> =
-            self.ws.candidates.iter().filter(|c| ambiguous(c)).map(|c| (key(c), c.dist, c.n)).collect();
-        if deep.len() < 2 {
+        let ambiguous = |c: &Candidate| c.dist < 0.0 && (is_vertex(c.fid[0]) || is_vertex(c.fid[1]));
+        let mut nearest: Vec<Candidate> =
+            self.ws.candidates.iter().filter(|c| ambiguous(c)).copied().collect();
+        if nearest.len() < 2 {
             return;
         }
-        deep.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
-        deep.dedup_by_key(|d| d.0);
+        nearest.sort_unstable_by(|a, b| key(a).cmp(&key(b)).then(b.dist.total_cmp(&a.dist)));
+        nearest.dedup_by_key(|c| key(c));
+        let pos21 = pos12.inverse();
+        // Whether the solid is right behind the face after the vertex leaves through the nearest one.
+        let blocks = |face: &Candidate, exit: &Candidate| {
+            const STEP: f32 = 1.0e-3;
+            const DEPTH: f32 = 5.0e-3;
+            if key(face).0 == 0 {
+                m2.contains(pos21.point(face.p1 + exit.n * (exit.dist - STEP) + face.n * DEPTH))
+            } else {
+                m1.contains(face.p1 + face.n * (face.dist - DEPTH) - exit.n * (exit.dist - STEP))
+            }
+        };
         self.ws.candidates.retain(|c| {
-            !ambiguous(c)
-                || deep.binary_search_by_key(&key(c), |d| d.0).is_ok_and(|i| deep[i].2.dot(c.n) > SAME_NORMAL)
+            let exit = || nearest.binary_search_by_key(&key(c), key).ok().map(|i| &nearest[i]);
+            !ambiguous(c) || exit().is_none_or(|exit| exit.n.dot(c.n) > SAME_NORMAL || blocks(c, exit))
         });
     }
 
@@ -451,7 +459,6 @@ impl Query<'_> {
                             dist,
                             past_dist,
                             fid,
-                            corner: false,
                             extended: false,
                             half_width: 0.0,
                         });
@@ -573,21 +580,11 @@ fn reach(dist: f32) -> f32 {
     REACH + (-dist).clamp(0.0, HISTORY_DEPTH)
 }
 
-/// How a point is located relative to a face.
-#[derive(Copy, Clone, Debug, Default)]
-struct Location {
-    /// See `Candidate::corner`.
-    corner: bool,
-    /// See `Candidate::extended`.
-    extended: bool,
-}
-
-/// Tests if the projection of a point on the plane of a triangle falls inside of it.
-/// If the point is below the triangle, it is also accepted slightly behind a concave edge, where it is
-/// necessarily inside of the solid.
+/// Tests if the projection of a point on the plane of a triangle falls inside of it. It is also accepted slightly
+/// behind a concave edge, because a vertex in a corner is supported by all of its faces even though it sinks
+/// a little into them. The result tells whether the triangle had to be extended, see `Candidate::extended`.
 #[inline]
-fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Option<Location> {
-    let mut corner = false;
+fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Option<bool> {
     let reach = reach(dist);
     // Distance to the nearest of the edges that the point is beyond.
     let mut nearest = f32::INFINITY;
@@ -600,21 +597,21 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Optio
             continue;
         }
         let d = d / out.length();
-        if d <= reach {
-            // Next to a sharp corner, the point may be far from the edge while being close to its line.
-            let length = e.length();
-            let along = r.dot(e) / length;
-            nearest = nearest.min(d.hypot((along - length).max(-along).max(0.0)));
-        } else if dist < 0.0 && kind[i] == EdgeKind::Concave && d < CORNER {
-            corner = true;
-        } else {
+        if kind[i] == EdgeKind::Concave && d < CORNER {
+            continue;
+        }
+        if d > reach {
             return None;
         }
+        // Next to a sharp corner, the point may be far from the edge while being close to its line.
+        let length = e.length();
+        let along = r.dot(e) / length;
+        nearest = nearest.min(d.hypot((along - length).max(-along).max(0.0)));
     }
     if nearest == f32::INFINITY {
-        return Some(Location { corner, extended: false });
+        return Some(false);
     }
-    (nearest <= reach).then_some(Location { corner, extended: nearest > REACH })
+    (nearest <= reach).then_some(nearest > REACH)
 }
 
 /// Contact between two convex edges with the given adjacent face normals.

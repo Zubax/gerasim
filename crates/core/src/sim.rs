@@ -639,8 +639,12 @@ impl Sim {
             return Some((Mate { settling: false, ..mate.clone() }, nearest));
         }
         // Approach from the outside, such that whatever is in the way is found.
-        let outside = self.pull_out(mate, nearest, false).filter(|_| new && mate.kind == MateKind::Coplanar);
-        outside.filter(|p| self.lowest(p) > -0.01 && self.permits(p)).map(|p| (mate.clone(), p))
+        if !new || mate.kind != MateKind::Coplanar {
+            return None;
+        }
+        self.pull_out(mate, nearest, false)
+            .filter(|p| self.lowest(p) > -0.01 && self.permits(p))
+            .map(|p| (mate.clone(), p))
     }
 
     /// Finds how to move the bodies such that the axes are aligned. The mate may have to be turned over.
@@ -691,16 +695,22 @@ impl Sim {
     /// The nearest place where the mate holds.
     fn bring(&self, mate: &Mate) -> Option<Placement> {
         let place = self.place(mate)?;
-        let (moved, target, members) = [1, 0].into_iter().find_map(|moved| {
+        [1, 0].into_iter().find_map(|moved| {
             let (id, other) = (mate.bodies[moved], mate.bodies[1 - moved]);
-            let target = mate.satisfy(place, moved);
-            if let Some(members) = self.movable(id, other, target) {
-                return Some((moved, target, members));
+            self.body(id).filter(|b| b.dynamic())?;
+            let to = |target: (D3, DQuat)| {
+                let turn = target.1 * place[moved].1.conjugate();
+                Placement { moved, members: vec![id], turn, shift: target.0 - turn * place[moved].0 }
+            };
+            let alone = to(mate.satisfy(place, moved));
+            if self.permits(&alone) {
+                return Some(alone);
             }
-            Some((moved, self.reconcile(mate, id)?, vec![id]))
-        })?;
-        let turn = target.1 * place[moved].1.conjugate();
-        Some(Placement { moved, members, turn, shift: target.0 - turn * place[moved].0 })
+            if let Some(members) = self.movable_with(id, other) {
+                return Some(Placement { members, ..alone });
+            }
+            self.reconcile(mate, id).map(to)
+        })
     }
 
     /// Pose of the body after the displacement.
@@ -819,33 +829,14 @@ impl Sim {
         self.wake_all();
     }
 
-    /// The bodies that have to be moved in order to place the given one as specified without violating the
-    /// existing mates and without moving the other one, if this is possible.
-    fn movable(&self, id: BodyId, other: BodyId, (position, rotation): (D3, DQuat)) -> Option<Vec<BodyId>> {
-        if self.can_move(id, position, rotation) {
-            return Some(vec![id]);
-        }
-        // Move everything that is attached to it as well.
+    /// Everything that is attached to the body if it can be moved as a whole without moving the other one.
+    fn movable_with(&self, id: BodyId, other: BodyId) -> Option<Vec<BodyId>> {
         let members = self.assembly(id, false);
         let free = |b: BodyId| self.body(b).is_some_and(Body::dynamic);
         let anchored =
             |m: &Mate| m.bodies.iter().any(|b| members.contains(b)) && !m.bodies.iter().all(|&b| free(b));
         let possible = free(id) && !members.contains(&other) && !self.mates.iter().flatten().any(anchored);
         possible.then_some(members)
-    }
-
-    /// Whether the body can be placed there without violating the existing mates.
-    fn can_move(&self, id: BodyId, position: D3, rotation: DQuat) -> bool {
-        let place = |b: BodyId| {
-            if b == id { Some((position, rotation)) } else { self.body(b).map(|b| (b.position, b.rotation)) }
-        };
-        self.body(id).is_some_and(Body::dynamic)
-            && self.mates.iter().flatten().filter(|m| m.bodies.contains(&id)).all(|m| {
-                match m.bodies.map(place) {
-                    [Some(a), Some(b)] => m.holds([a, b]),
-                    _ => false,
-                }
-            })
     }
 
     pub fn bodies(&self) -> impl Iterator<Item = BodyId> {

@@ -188,7 +188,10 @@ function groups(split: Split): Group[] {
   const children = new Map<number | null, number[]>();
   // The parents come first. The components without solids, such as sketches, do not count.
   const filled = model.nodes.map((node) => node.items.length > 0);
-  for (let i = filled.length - 1; i > 0; i--) if (filled[i]) filled[model.nodes[i]!.parent ?? 0] = true;
+  for (let i = filled.length - 1; i > 0; i--) {
+    const { parent } = model.nodes[i]!;
+    if (filled[i] && parent !== null) filled[parent] = true;
+  }
   model.nodes.forEach((node, i) => {
     if (!filled[i]) return;
     const list = children.get(node.parent) ?? [];
@@ -307,8 +310,11 @@ function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
 
 /** Colors of the faces in the order of the mesh. */
 function faceColors(item: ItemInfo, mesh: ItemMesh): Color[] {
-  const special = new Map(item.faceColors);
-  return [...mesh.faceIds].map((id) => special.get(id) ?? item.color ?? DEFAULT_COLOR);
+  // If the kernel has dropped or divided some of the faces, it is not known which of them is which.
+  const exact = mesh.faceIds.at(-1)! + 1 === item.faces;
+  const special = new Map(exact ? item.faceColors : []);
+  const common = item.color ?? (exact ? undefined : item.faceColors[0]?.[1]) ?? DEFAULT_COLOR;
+  return [...mesh.faceIds].map((id) => special.get(id) ?? common);
 }
 
 /** Converts sRGB to the normalized linear representation. */
