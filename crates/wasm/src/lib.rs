@@ -396,6 +396,11 @@ impl World {
         self.sim.remove_mate(id);
     }
 
+    /// Finds the contacts without moving anything.
+    pub fn refresh(&mut self) {
+        self.sim.refresh();
+    }
+
     /// Positions of the contacts that carry load.
     pub fn contacts(&self) -> Vec<f32> {
         self.sim.contacts()

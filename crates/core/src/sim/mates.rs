@@ -143,7 +143,7 @@ impl Sim {
     /// are almost in place. In these cases they are going to be pulled gradually, subject to the contacts.
     /// `new` permits turning the moved body over or taking it out if there is no room for it otherwise.
     fn attach(&mut self, mate: &mut Mate, new: bool) {
-        mate.settling = true;
+        (mate.settling, mate.elapsed) = (true, 0.0);
         let mut placement = self.find_placement(mate, new);
         let settled = |p: &Option<(Mate, Placement)>| p.as_ref().is_some_and(|(m, _)| !m.settling);
         if new && mate.kind != MateKind::Lock && !settled(&placement) {

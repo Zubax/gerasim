@@ -1669,3 +1669,83 @@ fn repeatable() {
     let first = result();
     assert!((0..5).all(|_| result() == first));
 }
+
+/// The faces of these solids are in the same planes, so none of the edges passes through the inside of a face.
+#[test]
+fn aligned_blocks_are_obstacles() {
+    let mut sim = Sim::default();
+    let block = || block(10.0, 10.0, 20.0);
+    let fixed = sim.drop_body(block(), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(fixed, true);
+    let moving = sim.drop_body(block(), PLASTIC, [40.0, 0.0], 19.0).unwrap();
+    let (top, bottom) = (feature(fixed, V3::Z * 10.0, V3::Z), feature(moving, -V3::Z * 10.0, -V3::Z));
+    sim.add_mate(MateKind::Coaxial, top, bottom).unwrap();
+    run(&mut sim, 1.5);
+    assert!((position(&sim, moving).z - 30.0).abs() < 0.01, "{}", position(&sim, moving));
+}
+
+/// The pin is wider than its hole by a few micrometers, which is a lot for a fine mesh.
+#[test]
+fn fine_interference_blocks_mates() {
+    for (radius, fits) in [(2.004_f32, false), (1.998, true)] {
+        let mut sim = Sim::default();
+        let n = segments(2.0, 0.0002);
+        let plate =
+            sim.drop_body(vec![plate_with_hole(10.0, 2.0, 0.0, 10.0, n)], PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(plate, true);
+        let pin = sim.drop_body(vec![cylinder(radius, 0.0, 10.0, n)], PLASTIC, [30.0, 0.0], 0.0).unwrap();
+        sim.add_mate(MateKind::Coaxial, axis(plate, V3::ZERO, V3::Z), axis(pin, V3::ZERO, V3::Z)).unwrap();
+        run(&mut sim, 1.0);
+        let height = position(&sim, pin).z;
+        assert!((height - if fits { 5.0 } else { 15.0 }).abs() < 0.05, "{radius}: {height}");
+    }
+}
+
+/// A part that is pulled by a mate falls when the mate gives up, and the mate works again after it is corrected.
+#[test]
+fn obstructed_mate_gives_up() {
+    let mut sim = Sim::default();
+    let ceiling = vec![
+        cuboid(V3::new(-20.0, -20.0, 0.0), V3::new(20.0, 20.0, 5.0)),
+        cuboid(V3::new(-5.0, -5.0, -0.5), V3::new(5.0, 5.0, 0.0)),
+    ];
+    let ceiling = sim.drop_body(ceiling, PLASTIC, [0.0; 2], 40.0).unwrap();
+    sim.set_fixed(ceiling, true);
+    let bottom = sim.body(ceiling).unwrap().origin + V3::new(15.0, 0.0, 0.0);
+    let part = sim.drop_body(block(20.0, 20.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_pose(part, D3::new(0.0, 0.0, 34.0), DQuat::IDENTITY);
+    let mate =
+        sim.add_mate(MateKind::Coplanar, feature(ceiling, bottom, -V3::Z), feature(part, V3::Z * 5.0, V3::Z));
+    let mate = mate.unwrap();
+    run(&mut sim, 1.0);
+    assert!((position(&sim, part).z - 35.0).abs() < 0.05, "{}", position(&sim, part));
+    assert!(!sim.is_idle());
+    run(&mut sim, 6.0);
+    assert!(sim.is_idle() && (position(&sim, part).z - 5.0).abs() < 0.05, "{}", position(&sim, part));
+    assert_eq!(sim.unsatisfied_mates(), [mate]);
+    sim.set_mate_distance(mate, 1.0);
+    run(&mut sim, 2.0);
+    assert!(sim.unsatisfied_mates().is_empty(), "{}", position(&sim, part));
+}
+
+/// The contacts are known right after a scene has been restored.
+#[test]
+fn refresh_finds_contacts() {
+    let build = || {
+        let mut sim = Sim::default();
+        sim.drop_body(block(20.0, 20.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.drop_body(block(10.0, 10.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim
+    };
+    let mut sim = build();
+    run(&mut sim, 0.3);
+    let mut copy = copy(&sim, 2, build);
+    assert!(copy.contacts().is_empty());
+    let before = copy.state(1).unwrap();
+    copy.refresh();
+    assert_eq!(copy.contacts().len(), sim.contacts().len());
+    assert_eq!(
+        (copy.state(1).unwrap().pose, copy.state(1).unwrap().velocity),
+        (before.pose, before.velocity)
+    );
+}

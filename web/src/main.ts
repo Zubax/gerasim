@@ -356,7 +356,7 @@ async function openScene(file: File): Promise<boolean> {
   if (!sceneReady()) return false;
   sceneBusy = true;
   const status = progressToast("Opening…");
-  const wasPaused = paused;
+  let wasPaused: boolean | undefined;
   try {
     const reply = await processScene({ decode: file });
     if (!("scene" in reply)) return false;
@@ -364,13 +364,14 @@ async function openScene(file: File): Promise<boolean> {
     release();
     stopMating();
     // It must not move until it is displayed.
+    wasPaused = paused;
     setPaused(true);
     await restoreScene(reply.scene);
     setPaused(reply.scene.paused);
     sceneName = file.name.replace(/\.[^.]*$/, "");
     return true;
   } catch (error) {
-    setPaused(wasPaused);
+    if (wasPaused !== undefined) setPaused(wasPaused);
     toast(`${file.name}: ${(error as Error).message}`);
     return false;
   } finally {
@@ -602,10 +603,11 @@ async function pickFace(ray: Ray, kind: MateKind, color: number): Promise<Pick |
   const position = new Vector3(...surface.point).applyMatrix4(matrix);
   const normal = new Vector3(...surface.direction).transformDirection(matrix);
   if (surface.kind === "plane" && part.surface) {
-    // A surface has two sides at some distance from it unless it is closed; take the one that has been clicked.
+    // A surface has two sides at some distance from it, or it may be inside out; take the side that is visible.
     const offset = new Vector3(...hit.point).sub(position).dot(normal);
     position.addScaledVector(normal, offset);
-    if (offset < -0.01) normal.negate();
+    const [from, to] = [position, position.clone().add(normal)].map((p) => viewer.toWorld(body.id, p.toArray()));
+    if (to!.sub(from!).dot(ray.direction) > 0) normal.negate();
   }
   const [point, direction] = [position.toArray(), normal.toArray()];
   const feature = { body: body.id, point, direction, facing: surface.kind === "plane" };
@@ -693,9 +695,13 @@ function addMate(id: number, kind: MateKind, a: Body, b: Body, offset = 0): void
   updatePanels();
 }
 
-/** Marks the mates that have not been satisfied for a while, or when everything has come to rest. */
+/**
+ * Marks the mates that have not been satisfied for a while, or when everything has come to rest. While paused, a mate
+ * can only become satisfied.
+ */
 function showConflicts(ids: number[], idle: boolean): void {
   for (const [id, mate] of mates) {
+    if (paused && ids.includes(id)) continue;
     mate.conflicts = ids.includes(id) ? mate.conflicts + 1 : 0;
     mate.row.classList.toggle("conflict", mate.conflicts > (idle ? 0 : 5));
   }
@@ -901,7 +907,7 @@ viewer.onFrame = (dt) => {
 physics.onContacts = (contacts) => viewer.setContacts(showContacts ? contacts : new Float32Array());
 physics.onStats = (stats) => {
   const state = paused ? "Paused" : stats.idle ? "At rest" : `Speed ${Math.round(stats.speed * 100)}%`;
-  if (!paused) showConflicts(stats.conflicts, stats.idle);
+  showConflicts(stats.conflicts, stats.idle);
   const share = stats.stepTime / stats.stepBudget;
   const details = stats.idle ? [] : [`CPU ${Math.round(100 * share)}%`, `${stats.contacts} contacts`];
   byId("status").textContent = [state, ...details, viewer.backend].join(" · ");

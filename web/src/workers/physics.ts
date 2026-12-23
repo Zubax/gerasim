@@ -50,7 +50,8 @@ function publish(): void {
 }
 
 function wake(): void {
-  if (!scheduled && !paused) {
+  if (paused) report(true, performance.now());
+  else if (!scheduled) {
     clock = performance.now();
     stats = { since: clock, steps: 0, busy: 0 };
     schedule(true);
@@ -158,6 +159,7 @@ const api: PhysicsApi = {
         i += 3 + 7 * count;
       }
       replaced.forEach((id) => world.remove_body(id));
+      world.refresh();
       return { bodies: ids.map((id) => ({ id, origin: [...world.origin(id)] as Vec3 })), mates: mateIds };
     } catch (error) {
       ids.forEach((id) => world.remove_body(id));

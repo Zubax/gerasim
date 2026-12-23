@@ -206,7 +206,13 @@ export class Navigation {
     // The point stays under the cursor, so there is no need to look for it at every step.
     let { focus } = this;
     if (!focus || focus.x !== x || focus.y !== y || performance.now() - focus.time > 400) {
+      const before = this.camera.position.clone();
       focus = { x, y, time: 0, point: await this.locate(x, y) };
+      if (!before.equals(this.camera.position)) {
+        // Something else has moved the camera in the meantime.
+        this.wheel = 0;
+        return;
+      }
     }
     this.focus = { ...focus, time: performance.now() };
     const offset = focus.point.clone().sub(this.camera.position);

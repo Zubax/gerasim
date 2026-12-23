@@ -93,8 +93,10 @@ pub struct CollisionMesh {
     pub cone_start: Vec<u32>,
     pub cone_dirs: Vec<V3>,
     pub nodes: Vec<Node>,
-    /// A point inside of every solid, not far from its surface.
+    /// Several points inside of every solid, right under its largest faces.
     pub samples: Vec<V3>,
+    /// The largest one among the parts, see `Part::deviation`.
+    pub deviation: f32,
 }
 
 /// Additional distance by which the concave facets are moved away, mm, such that a pin of the same nominal
@@ -102,6 +104,8 @@ pub struct CollisionMesh {
 const CLEARANCE: f32 = 0.003;
 /// Distance from the surface to the points that represent the solids, mm.
 const SAMPLE_DEPTH: f32 = 0.01;
+/// Largest number of these points per solid.
+const SAMPLES: usize = 12;
 /// Thickness given to the surfaces that do not enclose any volume, mm.
 const SHEET: f32 = 0.1;
 
@@ -300,16 +304,25 @@ impl CollisionMesh {
             }
         }
 
-        // The thickness is not known, so stay close to the middle of the largest triangle.
-        let area = |t: &[u32; 3]| {
-            let [a, b, c] = t.map(|i| verts[i as usize]);
+        // The largest triangle of every flat face.
+        let area = |t: usize| {
+            let [a, b, c] = idx[t].map(|i| verts[i as usize]);
             (b - a).cross(c - a).length()
         };
-        let largest = (0..idx.len()).max_by(|&a, &b| area(&idx[a]).total_cmp(&area(&idx[b])));
-        self.samples.extend(largest.map(|t| {
+        let mut largest: HashMap<u32, (f32, usize)> = HashMap::new();
+        for (t, patch) in patch.iter().enumerate() {
+            let best = largest.entry(*patch).or_insert((0.0, t));
+            if area(t) > best.0 {
+                *best = (area(t), t);
+            }
+        }
+        let mut largest: Vec<_> = largest.into_values().collect();
+        largest.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        self.samples.extend(largest.iter().take(SAMPLES).map(|&(_, t)| {
             let [a, b, c] = idx[t].map(|i| verts[i as usize]);
             (a + b + c) / 3.0 - normals[t] * SAMPLE_DEPTH
         }));
+        self.deviation = self.deviation.max(part.deviation);
 
         let first_vert = self.verts.len() as u32;
         let first_tri = self.tris.len();

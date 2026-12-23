@@ -804,9 +804,10 @@ impl Pair {
     }
 }
 
-/// Whether the solids overlap by more than a negligible amount.
+/// Whether the solids overlap by more than a negligible amount, which depends on the accuracy of the meshes.
 pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
-    const NEGLIGIBLE: f32 = 0.005;
+    // Contacts are a little deep too, so it cannot be arbitrarily small.
+    let negligible = (2.0 * m1.deviation.max(m2.deviation)).clamp(0.0015, 0.005);
     let rot = Mat3::from_quat(pos12.rotation);
     let abs = rot.abs();
     let pos21 = pos12.inverse();
@@ -816,24 +817,24 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
         (0..3).any(|i| {
             let j = (i + 1) % 3;
             // It may also begin in the plane, as a boss of one shape does when its base touches the other one.
-            if d[i].min(d[j]) > -NEGLIGIBLE || d[i].max(d[j]) < -NEGLIGIBLE {
+            if d[i].min(d[j]) > -negligible || d[i].max(d[j]) < -negligible {
                 return false;
             }
             let p = a[i].lerp(a[j], (d[i] / (d[i] - d[j])).clamp(0.0, 1.0));
             let within = (0..3).all(|k| {
                 let e = b[(k + 1) % 3] - b[k];
-                e.cross(p - b[k]).dot(n) > NEGLIGIBLE * e.length()
+                e.cross(p - b[k]).dot(n) > negligible * e.length()
             });
             // The shapes may be barely touching each other, but it is not known where the edge comes out.
             let end = if d[i] < d[j] { a[i] } else { a[j] };
-            let steps = (p.distance(end) / NEGLIGIBLE).log2().ceil().max(0.0) as i32;
+            let steps = (p.distance(end) / negligible).log2().ceil().max(0.0) as i32;
             within && (0..=steps).any(|k| is_deep(p.lerp(end, 0.5_f32.powi(k))))
         })
     };
-    let deep1 = |p: V3| m1.contains(p) && !m1.is_near(p, NEGLIGIBLE);
+    let deep1 = |p: V3| m1.contains(p) && !m1.is_near(p, negligible);
     let deep2 = |p: V3| {
         let p = pos21.point(p);
-        m2.contains(p) && !m2.is_near(p, NEGLIGIBLE)
+        m2.contains(p) && !m2.is_near(p, negligible)
     };
     let mut found = false;
     descend(m1, m2, &mut vec![], |a, b| {
@@ -857,7 +858,7 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
     let inside = |outer: &CollisionMesh, inner: &CollisionMesh, pose: &Pose| {
         let (center, half) = outer.bounds();
         inner.samples.iter().map(|&p| pose.point(p)).any(|p| {
-            (p - center).abs().cmple(half).all() && outer.contains(p) && !outer.is_near(p, NEGLIGIBLE)
+            (p - center).abs().cmple(half).all() && outer.contains(p) && !outer.is_near(p, negligible)
         })
     };
     inside(m1, m2, pos12) || inside(m2, m1, &pos21)

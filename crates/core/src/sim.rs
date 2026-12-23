@@ -622,6 +622,14 @@ impl Sim {
                 body.rest = (body.position, body.rotation);
             }
         }
+        // What is being pulled is not at rest yet, even if it cannot move.
+        for mate in self.mates.iter().flatten().filter(|m| m.settling && m.is_active()) {
+            for id in mate.bodies {
+                if let Some(body) = self.bodies[id as usize].as_mut() {
+                    body.quiet = 0;
+                }
+            }
+        }
         // Mated bodies sleep together, and nothing sleeps on top of what does not.
         let mut ready: Vec<bool> = self
             .bodies
@@ -804,6 +812,18 @@ impl Sim {
                 pair.suspend();
                 self.pairs.insert(key, pair);
             }
+        }
+    }
+
+    /// Finds the contacts without moving anything, for display.
+    pub fn refresh(&mut self) {
+        self.dt = 1.0 / RATE;
+        let motion: Vec<_> = self.bodies.iter().flatten().map(|b| (b.velocity, b.spin, b.last)).collect();
+        self.bodies.iter_mut().flatten().filter(|b| b.awake()).for_each(|b| b.begin(GRAVITY, 1.0 / RATE));
+        self.detect(false);
+        self.solve(&[]);
+        for (body, motion) in self.bodies.iter_mut().flatten().zip(motion) {
+            (body.velocity, body.spin, body.last) = motion;
         }
     }
 

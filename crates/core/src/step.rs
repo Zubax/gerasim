@@ -537,7 +537,7 @@ impl Model {
     /// the time.
     pub fn spanning(&self, host: (u32, u32), mesh: &CollisionMesh) -> Vec<u32> {
         self.select_details(host, mesh, |item, on_host| {
-            item.faces <= MAX_COVER_FACES && !self.openings(item, on_host).is_empty()
+            item.bytes <= MAX_COVER_SIZE && !self.openings(item, on_host).is_empty()
         })
     }
 
@@ -556,7 +556,7 @@ impl Model {
     fn openings(&self, item: &Item, on_host: &dyn Fn(DVec3, f64) -> bool) -> Vec<DVec3> {
         let reach = OPENING.max(self.detail_thickness);
         let size = item.hi - item.lo;
-        let count = size.to_array().map(|x| (x / reach).ceil().clamp(1.0, 32.0) as u32);
+        let count = size.to_array().map(|x| (x / reach).ceil().clamp(1.0, 256.0) as u32);
         let at = |k: usize, i: u32| item.lo[k] + size[k] * (i as f64 + 0.5) / count[k] as f64;
         let grid = (0..count[0])
             .flat_map(|x| (0..count[1]).flat_map(move |y| (0..count[2]).map(move |z| [x, y, z])));
@@ -1027,8 +1027,9 @@ impl Model {
 
 /// Radius of the openings that thin layers may cover without being noticed, mm.
 const OPENING: f64 = 1.0;
-/// Largest number of faces of a layer that is checked for covering an opening.
-const MAX_COVER_FACES: u32 = 50;
+/// Largest description of a layer that is checked for covering an opening, bytes. Processing the complex ones takes
+/// too long, and it is wanted before anything can be displayed.
+const MAX_COVER_SIZE: usize = 100_000;
 
 /// Uniform scale of a placement.
 fn scale_of(placement: &DMat4) -> f64 {
