@@ -96,7 +96,7 @@ pub struct CollisionMesh {
 }
 
 /// Additional distance by which the concave facets are moved away, mm, such that a pin of the same nominal
-/// diameter does not touch them because of the rounding errors.
+/// diameter does not touch them because of the rounding errors. It does not exceed the deviation of the mesh.
 const CLEARANCE: f32 = 0.003;
 /// Thickness given to the surfaces that do not enclose any volume, mm.
 const SHEET: f32 = 0.1;
@@ -284,7 +284,8 @@ impl CollisionMesh {
                 let facet = &mut facets[patch[s as usize / 3] as usize];
                 facet.width = facet.width.max(width);
                 if !convex {
-                    facet.relief = facet.relief.max((width * angle / 8.0).min(part.deviation) + CLEARANCE);
+                    let clearance = CLEARANCE.min(part.deviation);
+                    facet.relief = facet.relief.max((width * angle / 8.0).min(part.deviation) + clearance);
                 }
             }
         }

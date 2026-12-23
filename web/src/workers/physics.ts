@@ -132,9 +132,9 @@ const api: PhysicsApi = {
   },
   removeBody: (id) => world.remove_body(id),
   snapshot() {
-    const states = new Map([...world.bodies()].map((id) => [id, [...world.state(id)]]));
+    const bodies = new Map([...world.bodies()].map((id) => [id, { state: [...world.state(id)], mass: world.mass(id) }]));
     const mates = new Map([...world.mates()].map((id): [number, SavedMate] => [id, JSON.parse(world.mate(id)!)]));
-    return { states, mates, contacts: world.contact_history() };
+    return { bodies, mates, contacts: world.contact_history() };
   },
   restore({ files, bodies, mates, contacts }, replaced) {
     reserve(bodies.length);

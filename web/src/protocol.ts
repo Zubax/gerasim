@@ -15,6 +15,8 @@ export interface RenderMesh {
   colors: Uint16Array;
   indices: Uint32Array;
   transparent: boolean;
+  /** It is visible from both sides. */
+  surface: boolean;
 }
 
 export interface PartRef {
@@ -91,8 +93,8 @@ export interface NewBody {
 
 /** State of the world that changes with time. */
 export interface Snapshot {
-  /** See `World.state`. */
-  states: Map<number, number[]>;
+  /** See `World.state`; the mass is in grams. */
+  bodies: Map<number, { state: number[]; mass: number }>;
   /** States of the mates; the bodies are given by their identifiers. */
   mates: Map<number, SavedMate>;
   contacts: Float32Array;

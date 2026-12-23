@@ -8,6 +8,7 @@ import {
   BufferGeometry,
   Color,
   DirectionalLight,
+  DoubleSide,
   Group,
   LineBasicMaterial,
   LineSegments,
@@ -139,6 +140,7 @@ export class Viewer {
     geometry.setAttribute("color", new BufferAttribute(mesh.colors, 4, true));
     geometry.setIndex(new BufferAttribute(mesh.indices, 1));
     const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.05 });
+    if (mesh.surface) material.side = DoubleSide;
     if (mesh.transparent) Object.assign(material, { transparent: true, depthWrite: false });
     const object = new Mesh(geometry, material);
     object.position.set(...body.origin);

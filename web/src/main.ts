@@ -99,6 +99,8 @@ const bodies = new Map<number, Body>();
 const mates = new Map<number, { bodies: [number, number]; row: HTMLLIElement; conflicts: number }>();
 const pressed = new Set<string>();
 let selected: Body | null = null;
+/** Incremented with every change of the selection. */
+let selection = 0;
 /** The held part and the target position of the point it is held by. */
 let held: { body: Body; target: Vector3; firm: boolean } | null = null;
 /** A part is being picked up; the replies of the simulation may take a while. */
@@ -108,8 +110,8 @@ let mating: {
   first: Pick | null;
   hover: (() => void) | null;
   busy: boolean;
-  /** A click is being processed. */
-  clicked: boolean;
+  /** The clicks that are being processed. */
+  clicks: Promise<void>;
   /** Where the pointer has moved while the previous position was being processed. */
   next: [number, number] | null;
 } | null = null;
@@ -192,7 +194,8 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
           });
           const failed = data.failed + created.filter((c) => !c).length;
           if (failed) toast(`${file.name}: ${failed} solids failed to import`);
-          updatePoses();
+          // They may be being updated right now, in which case the next frame gets them.
+          if (!updatePoses()) for (let k = 0; k < 2; k++) await new Promise(requestAnimationFrame);
           if (bodies.size === ids.filter((id) => id !== undefined).length) viewer.fit(undefined, !paused);
         })();
         ready.catch((e: Error) => fail(e.message));
@@ -310,9 +313,10 @@ async function saveScene(): Promise<void> {
 }
 
 async function captureScene(): Promise<Scene> {
-  // The user may remove something in the meantime, which will not affect the snapshot.
-  const saved = [...bodies.values()].sort((a, b) => a.id - b.id);
-  const { states, mates: savedMates, contacts } = await physics.call.snapshot();
+  // Everything has to be of the same moment, even if the user changes something in the meantime.
+  const saved = [...bodies.values()].sort((a, b) => a.id - b.id).map((b) => ({ ...b, render: [...b.render] }));
+  const [view, wasPaused] = [viewer.navigation.state, paused];
+  const { bodies: states, mates: savedMates, contacts } = await physics.call.snapshot();
   const index = new Map(saved.map((b, i) => [b.id, i]));
   const files = [...new Set(saved.map((b) => b.items))];
   for (let i = 0; i < contacts.length; i += 3 + 7 * contacts[i + 2]!) {
@@ -320,14 +324,14 @@ async function captureScene(): Promise<Scene> {
   }
   return {
     files: files.map((items) => ({ items: [...items] })),
-    bodies: saved.map(({ id, items, name, parts, render, tolerance, detailThickness, mass, fixed, visible }) => {
-      const common = { name, parts, render, tolerance, detailThickness, mass, fixed, visible };
-      return { ...common, file: files.indexOf(items), state: states.get(id)! };
+    bodies: saved.map(({ id, items, name, parts, render, tolerance, detailThickness, fixed, visible }) => {
+      const common = { name, parts, render, tolerance, detailThickness, fixed, visible };
+      return { ...common, file: files.indexOf(items), ...states.get(id)! };
     }),
     mates: [...savedMates.values()].map((m) => ({ ...m, bodies: m.bodies.map((id) => index.get(id)!) as [number, number] })),
     contacts,
-    view: viewer.navigation.state,
-    paused,
+    view,
+    paused: wasPaused,
   };
 }
 
@@ -452,6 +456,7 @@ function forgetBody(body: Body): void {
 }
 
 function select(body: Body | null): void {
+  selection++;
   const previous = selected;
   selected = body;
   for (const b of new Set([previous, body])) {
@@ -544,7 +549,7 @@ function startMating(kind: MateKind): void {
   stopMating();
   if (active === kind) return;
   release();
-  mating = { kind, first: null, hover: null, busy: false, clicked: false, next: null };
+  mating = { kind, first: null, hover: null, busy: false, clicks: Promise.resolve(), next: null };
   byId(kind).ariaPressed = "true";
   prompt(`${MATES[kind].name}: click ${MATES[kind].hint} of the stationary part`);
 }
@@ -569,8 +574,15 @@ async function pickFace(x: number, y: number, kind: MateKind, color: number): Pr
   const surface = fitSurface(mesh, face);
   if (!MATES[kind].accepts.includes(surface.kind)) return { body, usable: false, clear: () => {} };
   const matrix = new Matrix4().makeTranslation(...body.origin).multiply(new Matrix4().fromArray(part.matrix));
-  const point = new Vector3(...surface.point).applyMatrix4(matrix).toArray();
-  const direction = new Vector3(...surface.direction).transformDirection(matrix).toArray();
+  const position = new Vector3(...surface.point).applyMatrix4(matrix);
+  const normal = new Vector3(...surface.direction).transformDirection(matrix);
+  if (surface.kind === "plane" && part.surface) {
+    // A surface has two sides at some distance from it; take the one that has been clicked.
+    const offset = new Vector3(...hit.point).sub(position).dot(normal);
+    position.addScaledVector(normal, offset);
+    if (offset < 0) normal.negate();
+  }
+  const [point, direction] = [position.toArray(), normal.toArray()];
   const feature = { body: body.id, point, direction, facing: surface.kind === "plane" };
   const clear = [viewer.makeFaceOverlay(body.id, mesh, face, matrix, body.detailThickness, color)];
   if (kind === "coaxial" || kind === "parallel") {
@@ -596,13 +608,16 @@ async function hoverFace(x: number, y: number): Promise<void> {
   if (next) await hoverFace(...next);
 }
 
-async function clickFace(x: number, y: number): Promise<void> {
+/** The clicks are processed one after another. */
+function clickFace(x: number, y: number): void {
   const current = mating;
-  if (!current || current.clicked) return;
+  if (current) current.clicks = current.clicks.then(() => chooseFace(current, x, y));
+}
+
+async function chooseFace(current: NonNullable<typeof mating>, x: number, y: number): Promise<void> {
+  if (mating !== current) return;
   const { kind } = current;
-  current.clicked = true;
   const pick = await pickFace(x, y, kind, current.first ? 0x18a558 : 0x2f6fed);
-  current.clicked = false;
   if (!pick || mating !== current) return pick?.clear();
   if (!pick.usable) return toast(`Click ${MATES[kind].hint}`, "info");
   const { first } = current;
@@ -693,8 +708,11 @@ function setUpPointer(): void {
   navigation.onClick = async (x, y) => {
     if (held) return;
     if (mating) return clickFace(x, y);
+    // It takes a while; nothing is selected until then, and the user may change it.
+    select(null);
+    const current = selection;
     const hit = await cast(x, y);
-    select((hit && bodies.get(hit.body)) ?? null);
+    if (selection === current) select((hit && bodies.get(hit.body)) ?? null);
   };
   // The camera must not move when a part is being picked up.
   canvas.addEventListener("pointerdown", (e) => {
@@ -837,9 +855,11 @@ function setUpButtons(): void {
 
 // --------------------------------------------------------------------------------------------- startup
 
-function updatePoses(): void {
+/** Returns false if there is nothing new. */
+function updatePoses(): boolean {
   const poses = physics.read(numSlots);
   if (poses) viewer.updatePoses(poses);
+  return poses !== undefined;
 }
 
 viewer.onFrame = (dt) => {

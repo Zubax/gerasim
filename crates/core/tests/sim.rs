@@ -1402,3 +1402,59 @@ fn tray(half: f32, wall: f32, depth: f32) -> Part {
     part.faces.extend([60, 60, 61, 61]);
     part
 }
+
+/// An overlap that is there by design at one place does not justify another one elsewhere.
+#[test]
+fn initial_overlap_does_not_hide_interference() {
+    let mut sim = Sim::default();
+    let base = vec![
+        cuboid(V3::new(-40.0, -20.0, 0.0), V3::new(40.0, 20.0, 5.0)),
+        cuboid(V3::new(-30.0, -5.0, 5.0), V3::new(-20.0, 5.0, 11.0)),
+        cuboid(V3::new(20.0, -5.0, 5.0), V3::new(30.0, 5.0, 9.0)),
+    ];
+    let base = sim.drop_body(base, PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(base, true);
+    let origin = sim.body(base).unwrap().origin;
+    let lid = sim.drop_body(block(70.0, 30.0, 4.0), PLASTIC, [0.0; 2], 30.0).unwrap();
+    sim.set_pose(lid, D3::new(0.0, 0.0, 11.0 + 2.0 - 0.05), DQuat::IDENTITY);
+    let flat = feature(base, origin + V3::new(0.0, 15.0, 5.0), V3::Z);
+    let mate = sim.add_mate(MateKind::Coplanar, flat, feature(lid, -V3::Z * 2.0, -V3::Z)).unwrap();
+    run(&mut sim, 2.0);
+    assert!(position(&sim, lid).z > 11.0, "{}", position(&sim, lid));
+    assert_eq!(sim.unsatisfied_mates(), [mate]);
+}
+
+/// The axis is too close to the ground.
+#[test]
+fn coaxial_stays_above_ground() {
+    let mut sim = Sim::default();
+    let mut rod = cylinder(2.0, 0.0, 30.0, 32);
+    rod.verts.iter_mut().for_each(|v| *v = V3::new(v.x, -v.z, v.y));
+    let base = sim.drop_body(vec![rod], PLASTIC, [0.0; 2], 3.0).unwrap();
+    sim.set_fixed(base, true);
+    let part = sim.drop_body(block(40.0, 40.0, 10.0), PLASTIC, [60.0, 0.0], 0.0).unwrap();
+    let mate =
+        sim.add_mate(MateKind::Coaxial, axis(base, V3::ZERO, V3::Y), axis(part, V3::ZERO, V3::Z)).unwrap();
+    for _ in 0..720 {
+        sim.step();
+        let b = sim.body(part).unwrap();
+        let lowest = b.mesh.verts.iter().map(|&v| b.point(v).z).fold(f64::INFINITY, f64::min);
+        assert!(lowest > -0.1, "{lowest}");
+    }
+    assert_eq!(sim.unsatisfied_mates(), [mate]);
+}
+
+/// The clearance of the holes must not exceed the accuracy that the user has asked for.
+#[test]
+fn fine_mesh_reveals_interference() {
+    for (radius, passes) in [(1.0015_f32, false), (0.9985, true)] {
+        let mut sim = Sim::default();
+        let n = segments(1.0, 0.0001);
+        let plate =
+            sim.drop_body(vec![plate_with_hole(5.0, 1.0, 0.0, 3.0, n)], PLASTIC, [0.0; 2], 20.0).unwrap();
+        sim.set_fixed(plate, true);
+        let pin = sim.drop_body(vec![cylinder(radius, 0.0, 10.0, n)], PLASTIC, [0.0; 2], 0.5).unwrap();
+        run(&mut sim, 1.0);
+        assert_eq!(position(&sim, pin).z < 20.0, passes, "{radius}: {}", position(&sim, pin));
+    }
+}

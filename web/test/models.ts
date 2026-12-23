@@ -28,11 +28,15 @@ const world = await (async () => {
     // The details that turn out to be somewhere else have to collide too; there are usually none.
     const hosts = new Map(info.hosts.map(([, , node, item]) => [`${node} ${item}`, [node, item] as const]));
     const start = performance.now();
+    let spanning = 0;
     const detached = [...hosts.values()].flatMap(([node, item]) => {
       const mesh = meshes[item];
-      return mesh ? [...file.detached(node, item, mesh.positions, mesh.indices)] : [];
+      if (!mesh) return [];
+      file.set_host(node, item, mesh.positions, mesh.indices);
+      spanning += file.spanning().length;
+      return [...file.detached()];
     });
-    console.log(`${hosts.size} hosts, ${detached.length} detached layers, ${(performance.now() - start) | 0} ms`);
+    console.log(`${hosts.size} hosts, ${detached.length} detached layers, ${spanning} around openings, ${(performance.now() - start) | 0} ms`);
     const t = performance.now();
     for (const node of info.nodes) {
       for (const i of node.items) {

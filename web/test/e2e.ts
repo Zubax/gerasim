@@ -35,6 +35,15 @@ function makePinAndSocket(): string[] {
   return save({ socket, pin });
 }
 
+/** Makes a 0.05 mm layer on a 2 mm plate with a hole of 10 mm. The layer either surrounds the hole or covers it. */
+function makeLayers(): string[] {
+  const at = (shape: ShapeHandle, z: number) => kernel.translate(shape, 0, 0, z);
+  const plate = kernel.cut(box([30, 30, 2], [-15, -15, 0]), at(kernel.makeCylinder(5, 4), -1));
+  const cover = at(kernel.makeCylinder(8, 0.05), 2);
+  const ring = kernel.cut(cover, at(kernel.makeCylinder(5.5, 1), 1.5));
+  return save({ covered: kernel.makeCompound([plate, cover]), ringed: kernel.makeCompound([plate, ring]) });
+}
+
 /** Makes a panel with buttons and thin labels, and a knob. */
 function makePanelAndKnob(): string[] {
   const parts = [box([80, 50, 3], [0, 0, 0])];
@@ -563,6 +572,21 @@ try {
   const options = await page.locator("dialog.import .option").allTextContents();
   check(options.includes("Per component (3)"), `components are counted: ${options.slice(-2).join(", ")}`);
   await page.locator("dialog.import").getByText("Cancel").click();
+
+  // A layer that covers an opening is a part of the body, and the one that surrounds it is not.
+  const masses: number[] = [];
+  for (const file of makeLayers()) {
+    const count = await parts();
+    await page.setInputFiles("#files", file);
+    await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
+    await page.waitForFunction((n) => document.querySelectorAll("#parts li").length > n, count, { timeout: 20000 });
+    await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 20000 });
+    await page.locator("#parts li .name").last().click();
+    masses.push(await page.locator("#parts li .edit input").evaluate((e) => (e as HTMLInputElement).valueAsNumber));
+    await page.keyboard.press("Delete");
+  }
+  const difference = 1000 * (masses[0]! - masses[1]!);
+  check(Math.abs(difference - Math.PI * 64 * 0.05) < 1, `the cover is solid, and the ring is not: ${difference.toFixed(1)} mg`);
 
   // A scene that cannot be restored leaves the current one alone.
   const damaged = await decode(new Blob([readFileSync(saved)]));

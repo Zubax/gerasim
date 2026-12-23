@@ -672,12 +672,8 @@ impl Sim {
         candidates.extend(self.pull_out(&mate, nearest.clone(), true).map(|p| (p, mate.clone())));
         // Other mates may prevent the parts from sliding.
         let candidates = candidates.into_iter().filter(|(p, m)| self.holds(m, p) && self.permits(p));
-        // Moving along the axis is of no use if it is horizontal, so the difference must be significant.
-        let best = candidates.map(|(p, m)| (depth(&p), p, m)).reduce(|best, next| {
-            if best.0 > 0.01 && next.0 < (best.0 - 1.0).max(0.01) { next } else { best }
-        });
         // If there is no suitable place, let the contacts show what is in the way.
-        best.map(|(_, p, m)| (m, p)).or((!blocked).then_some((mate, nearest)))
+        candidates.map(|(p, m)| (m, p)).find(|(_, p)| depth(p) < 0.01)
     }
 
     /// Whether the mate holds after the displacement.
@@ -804,7 +800,7 @@ impl Sim {
         -self.extent(placement, -D3::Z)
     }
 
-    /// The other bodies that the displaced ones would overlap, except for those that they overlap already.
+    /// The other bodies that the displaced ones would overlap.
     fn obstacles(&self, placement: &Placement) -> Vec<BodyId> {
         let others = (0..self.bodies.len() as BodyId).filter(|id| !placement.members.contains(id));
         let blocks = |&id: &BodyId| {
@@ -814,8 +810,7 @@ impl Sim {
                 let (Some(b), Some(placed)) = (self.body(member), self.placed(member, placement)) else {
                     return false;
                 };
-                let overlap = |p| contact::intersect(&b.mesh, &other.mesh, &Self::relative(p, pose));
-                overlap(placed) && !overlap((b.position, b.rotation))
+                contact::intersect(&b.mesh, &other.mesh, &Self::relative(placed, pose))
             })
         };
         others.filter(blocks).collect()

@@ -120,10 +120,26 @@ async function build({ split, tolerance, detailThickness }: ImportRequest & { ty
 async function promoteDetached(run: Run): Promise<void> {
   const hosts = new Map(model.hosts.map(([, , node, item]) => [`${node} ${item}`, { node, item }]));
   const detached = new Set<number>();
-  for (const { node, item } of hosts.values()) {
-    const mesh = run.meshes.get(item);
-    if (!mesh) continue;
-    file.detached(node, item, mesh.positions, mesh.indices).forEach((i) => detached.add(i));
+  const spanning = new Map<{ node: number; item: number }, Uint32Array>();
+  const examine = (host: { node: number; item: number }): boolean => {
+    const mesh = run.meshes.get(host.item);
+    if (mesh) file.set_host(host.node, host.item, mesh.positions, mesh.indices);
+    return mesh !== undefined;
+  };
+  for (const host of hosts.values()) {
+    if (!examine(host)) continue;
+    file.detached().forEach((i) => detached.add(i));
+    const suspects = file.spanning().filter((i) => !detached.has(i));
+    if (suspects.length) spanning.set(host, suspects);
+  }
+  // The shapes of these are needed to tell a ring around an opening from a cover.
+  await run.process(new Set([...spanning.values()].flatMap((items) => [...items])));
+  for (const [host, items] of spanning) {
+    examine(host);
+    for (const i of items) {
+      const mesh = run.meshes.get(i);
+      if (mesh && !file.is_supported(i, mesh.positions, mesh.indices)) detached.add(i);
+    }
   }
   if (detached.size === 0) return;
   for (const item of detached) model.items[item]!.detail = false;
@@ -186,8 +202,8 @@ function groups(split: Split): Group[] {
     return all.flatMap((n) => members(n).map((m) => ({ name: model.nodes[n]!.name, members: [m] })));
   }
   const children = new Map<number | null, number[]>();
-  // The parents come first. The components without solids, such as sketches, do not count.
-  const filled = model.nodes.map((node) => node.items.length > 0);
+  // The parents come first. The components without solids that collide, such as sketches, do not count.
+  const filled = all.map((node) => members(node).length > 0);
   for (let i = filled.length - 1; i > 0; i--) {
     const { parent } = model.nodes[i]!;
     if (filled[i] && parent !== null) filled[parent] = true;
@@ -202,7 +218,7 @@ function groups(split: Split): Group[] {
   let level = children.get(null)!;
   let own: number[] = [];
   while (level.length === 1 && !own.length && children.has(level[0]!)) {
-    if (model.nodes[level[0]!]!.items.length) own = level;
+    if (members(level[0]!).length) own = level;
     level = children.get(level[0]!)!;
   }
   const collect = (node: number): Member[] => [
@@ -260,8 +276,9 @@ function determinant([a, b, c, , d, e, f, , g, h, i]: number[]): number {
 function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
   const out: RenderMesh[] = [];
   const available = members.filter(({ item }) => meshes.has(item));
-  for (const transparent of [false, true]) {
+  for (const [transparent, surface] of [[false, false], [false, true], [true, false], [true, true]] as const) {
     const chosen = available
+      .filter(({ item }) => !model.items[item]!.solid === surface)
       .map(({ node, item }) => {
         const mesh = meshes.get(item)!;
         const colors = faceColors(model.items[item]!, mesh);
@@ -303,7 +320,7 @@ function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
       }
       v += count;
     }
-    out.push({ positions, normals, colors, indices, transparent });
+    out.push({ positions, normals, colors, indices, transparent, surface });
   }
   return out;
 }

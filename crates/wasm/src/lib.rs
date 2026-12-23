@@ -46,32 +46,54 @@ struct ModelInfo<'a> {
 
 /// A STEP file split into pieces for the CAD kernel.
 #[wasm_bindgen]
-pub struct StepFile(Model);
+pub struct StepFile {
+    model: Model,
+    host: ((u32, u32), CollisionMesh),
+}
+
+fn shape(positions: &[f32], indices: &[u32]) -> Part {
+    let verts = positions.as_chunks().0.iter().map(|p| V3::from_array(*p)).collect();
+    Part { verts, tris: indices.as_chunks().0.to_vec(), ..Default::default() }
+}
 
 #[wasm_bindgen]
 impl StepFile {
     #[wasm_bindgen(constructor)]
     pub fn new(text: Vec<u8>) -> Result<StepFile, JsError> {
-        Model::parse(text).map(StepFile).map_err(|e| JsError::new(&e))
+        let model = Model::parse(text).map_err(|e| JsError::new(&e))?;
+        Ok(StepFile { model, host: Default::default() })
     }
 
     /// Changes the thickness, mm, below which the items lying on or inside of larger ones are considered
     /// to be details that do not collide.
     pub fn classify(&mut self, thickness: f64) {
-        self.0.classify(thickness);
+        self.model.classify(thickness);
     }
 
-    /// Given the mesh of a solid, finds the details attributed to it that do not actually lie on or inside
-    /// of it, so they have to be treated as independent items.
-    pub fn detached(&self, node: u32, item: u32, positions: &[f32], indices: &[u32]) -> Vec<u32> {
-        let verts = positions.as_chunks().0.iter().map(|p| V3::from_array(*p)).collect();
-        let part = Part { verts, tris: indices.as_chunks().0.to_vec(), ..Default::default() };
-        self.0.detached((node, item), &CollisionMesh::new(&[part]))
+    /// Provides the mesh of a solid that has details for the methods below.
+    pub fn set_host(&mut self, node: u32, item: u32, positions: &[f32], indices: &[u32]) {
+        self.host = ((node, item), CollisionMesh::new(&[shape(positions, indices)]));
+    }
+
+    /// Details of the host that do not actually lie on or inside of it, so they have to be treated as
+    /// independent items.
+    pub fn detached(&self) -> Vec<u32> {
+        self.model.detached(self.host.0, &self.host.1)
+    }
+
+    /// Details of the host that surround or cover its openings, which have to be checked with `is_supported`.
+    pub fn spanning(&self) -> Vec<u32> {
+        self.model.spanning(self.host.0, &self.host.1)
+    }
+
+    /// Whether the detail with the given mesh lies on or inside of the host entirely.
+    pub fn is_supported(&self, detail: u32, positions: &[f32], indices: &[u32]) -> bool {
+        self.model.is_supported(self.host.0, &self.host.1, detail, &shape(positions, indices))
     }
 
     /// The structure of the model as JSON.
     pub fn info(&self) -> Result<String, JsError> {
-        let m = &self.0;
+        let m = &self.model;
         let (lo, hi) = m.extent();
         let info = ModelInfo {
             nodes: m
@@ -109,7 +131,7 @@ impl StepFile {
 
     /// Makes a self-contained STEP file out of the items of a chunk.
     pub fn extract(&self, items: &[u32]) -> Vec<u8> {
-        self.0.extract(items)
+        self.model.extract(items)
     }
 }
 

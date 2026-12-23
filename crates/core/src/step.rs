@@ -5,7 +5,7 @@
 //! circuit board, which does not fit into a browser tab. Everything except the geometry itself is
 //! therefore read here, and the solids are handed over in pieces that can be processed in parallel.
 
-use crate::geom::CollisionMesh;
+use crate::geom::{CollisionMesh, Part};
 use glam::{DMat3, DMat4, DVec3};
 use std::collections::{HashMap, HashSet};
 
@@ -164,14 +164,16 @@ impl File {
         let Some(end) = statement_end(&self.text, start) else { return };
         let t = &self.text[..end];
         let mut pos = start;
-        while let Some(i) = memchr::memchr2(b'#', b'\'', &t[pos..]) {
+        while let Some(i) = memchr::memchr3(b'#', b'\'', b'/', &t[pos..]) {
             pos += i + 1;
-            if t[pos - 1] == b'#' {
-                let (id, next) = number(t, pos);
-                pos = next;
-                f(id);
-            } else {
-                pos = memchr::memchr(b'\'', &t[pos..]).map_or(end, |i| pos + i + 1);
+            match t[pos - 1] {
+                b'#' => {
+                    let (id, next) = number(t, pos);
+                    pos = next;
+                    f(id);
+                }
+                b'\'' => pos = memchr::memchr(b'\'', &t[pos..]).map_or(end, |i| pos + i + 1),
+                _ => pos = skip_space(t, pos - 1).max(pos), // This may be a comment.
             }
         }
     }
@@ -523,26 +525,54 @@ impl Model {
     }
 
     /// The classification is based on bounding boxes, which may be deceptive. Given the mesh of a host,
-    /// finds its details that do not actually lie on or inside of it.
+    /// finds its details whose outermost points do not actually lie on or inside of it.
     pub fn detached(&self, host: (u32, u32), mesh: &CollisionMesh) -> Vec<u32> {
+        self.select_details(host, mesh, |item, on_host| {
+            !item.samples.iter().all(|p| on_host(*p, self.detail_thickness))
+        })
+    }
+
+    /// Finds the details that surround an opening of the host or cover it. The latter ones are found with
+    /// `is_supported`.
+    pub fn spanning(&self, host: (u32, u32), mesh: &CollisionMesh) -> Vec<u32> {
+        self.select_details(host, mesh, |item, on_host| {
+            !on_host((item.lo + item.hi) / 2.0, OPENING.max(self.detail_thickness))
+        })
+    }
+
+    /// Whether the detail lies on the host entirely, except for small openings.
+    pub fn is_supported(&self, host: (u32, u32), mesh: &CollisionMesh, detail: u32, shape: &Part) -> bool {
+        let reach = OPENING.max(self.detail_thickness);
+        let points = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| shape.verts[i as usize].as_dvec3());
+            [(a + b + c) / 3.0, (a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0]
+        };
+        let unsupported = self.select_details(host, mesh, |item, on_host| {
+            std::ptr::eq(item, &self.items[detail as usize])
+                && !shape.tris.iter().flat_map(points).all(|p| on_host(p, reach))
+        });
+        unsupported.is_empty()
+    }
+
+    /// Finds the details of the host that meet the condition. It is given a function that tells whether a point
+    /// of the detail is inside of the host or within the given distance from it, mm.
+    fn select_details(
+        &self,
+        host: (u32, u32),
+        mesh: &CollisionMesh,
+        condition: impl Fn(&Item, &dyn Fn(DVec3, f64) -> bool) -> bool,
+    ) -> Vec<u32> {
         let from_root = self.nodes[host.0 as usize].placement.inverse();
         let scale = scale_of(&from_root);
-        let (thickness, opening) = ((self.detail_thickness * scale) as f32, (OPENING * scale) as f32);
-        let mut out: Vec<u32> = vec![];
-        for (node, item) in self.hosts.iter().filter(|h| h.host == host).map(|h| h.detail) {
-            let m = from_root * self.nodes[node as usize].placement;
-            let attached = |p: &DVec3| {
-                let p = m.transform_point3(*p).as_vec3();
-                mesh.is_near(p, thickness) || mesh.contains(p)
-            };
-            // It may also span an opening while its edges are supported. Small openings are not important.
-            let item_info = &self.items[item as usize];
-            let center = m.transform_point3((item_info.lo + item_info.hi) / 2.0).as_vec3();
-            let spans = !mesh.is_near(center, opening.max(thickness)) && !mesh.contains(center);
-            if spans || !item_info.samples.iter().all(attached) {
-                out.push(item);
-            }
-        }
+        let details = self.hosts.iter().filter(|h| h.host == host).map(|h| h.detail);
+        let selected = details.filter(|(node, item)| {
+            let m = from_root * self.nodes[*node as usize].placement;
+            condition(&self.items[*item as usize], &|p, distance| {
+                let p = m.transform_point3(p).as_vec3();
+                mesh.is_near(p, (distance * scale) as f32) || mesh.contains(p)
+            })
+        });
+        let mut out: Vec<u32> = selected.map(|(_, item)| item).collect();
         out.sort_unstable();
         out.dedup();
         out
@@ -1293,13 +1323,17 @@ mod tests {
             |hi: f32| CollisionMesh::new(&[crate::shapes::cuboid(glam::Vec3::ZERO, glam::Vec3::splat(hi))]);
         assert!(m.detached((0, cube), &solid(10.0)).is_empty());
         assert_eq!(m.detached((0, cube), &solid(4.0)), [on_cube, on_plate]);
-        // The corners of the layers are supported, but there is nothing under their middle.
-        let post = |x: f32| {
-            let lo = glam::Vec3::new(x, x, 0.0);
-            crate::shapes::cuboid(lo, lo + glam::Vec3::new(0.2, 0.2, 10.0))
-        };
-        let posts = CollisionMesh::new(&[post(0.9), post(4.9)]);
-        assert_eq!(m.detached((0, cube), &posts).first(), Some(&on_cube));
+        // The corners of the layer are supported, but there is nothing under its middle.
+        let mut frame = crate::shapes::plate_with_hole(3.0, 2.4, 0.0, 10.0, 48);
+        frame.verts.iter_mut().for_each(|v| *v += glam::Vec3::new(3.0, 3.0, 0.0));
+        let frame = CollisionMesh::new(&[frame]);
+        assert!(!m.detached((0, cube), &frame).contains(&on_cube));
+        assert_eq!(m.spanning((0, cube), &frame).first(), Some(&on_cube));
+        let cover = crate::shapes::cuboid(glam::Vec3::new(1.0, 1.0, 10.0), glam::Vec3::new(5.0, 5.0, 10.05));
+        assert!(!m.is_supported((0, cube), &frame, on_cube, &cover));
+        let mut ring = crate::shapes::plate_with_hole(2.9, 2.5, 10.0, 10.05, 48);
+        ring.verts.iter_mut().for_each(|v| *v += glam::Vec3::new(3.0, 3.0, 0.0));
+        assert!(m.is_supported((0, cube), &frame, on_cube, &ring));
         m.classify(0.0);
         assert!(m.hosts.is_empty());
     }
@@ -1378,6 +1412,15 @@ mod tests {
         let (lo, hi) = f.edge_box(9, &mut vec![]).unwrap();
         assert!(lo.distance(DVec3::new(0.0, 0.99995, 0.0)) < 1.0e-6, "{lo}");
         assert!(hi.distance(DVec3::new(4.99979, 1.0, 0.0)) < 1.0e-6, "{hi}");
+    }
+
+    #[test]
+    fn comments() {
+        let f = File::new(b"HEADER;DATA;#1=A(#2,/* Part's #9 other; sides */#3,'it''s #8',#4);".to_vec())
+            .unwrap();
+        let mut found = vec![];
+        f.references(1, |r| found.push(r));
+        assert_eq!(found, [2, 3, 4]);
     }
 
     /// Every instance is a component of its own, wherever it is. An instance may be scaled and mirrored.

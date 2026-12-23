@@ -91,6 +91,8 @@ dialog {
 }
 
 #toolbar {
+  overflow-x: auto;
+  scrollbar-width: thin;
   position: fixed;
   inset: 0 0 auto;
   height: var(--toolbar);
