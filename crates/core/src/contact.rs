@@ -243,8 +243,12 @@ impl Query<'_> {
     /// Whether there is an actual overlap between the features that could not have been there initially.
     fn is_overlap(&self, c: &Candidate) -> bool {
         let Some((m1, m2, pos21)) = self.separate.filter(|_| c.dist > -MAX_LOST_DEPTH) else { return false };
-        let middle = c.p1 + c.n * (c.dist / 2.0);
-        m1.contains(middle) && m2.contains(pos21.point(middle))
+        // The entire segment between the features has to be inside of both, otherwise these are the outer sides
+        // of thin shapes that touch each other.
+        [0.1, 0.9].iter().all(|k| {
+            let p = c.p1 + c.n * (c.dist * k);
+            m1.contains(p) && m2.contains(pos21.point(p))
+        })
     }
 
     fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh) {

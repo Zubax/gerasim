@@ -630,10 +630,8 @@ impl Sim {
             let normal = self.placed(mate.bodies[0], &nearest)?.1 * mate.axes[0].as_dvec3();
             let up =
                 if mate.kind == MateKind::Parallel { D3::Z } else { D3::Z.reject_from_normalized(normal) };
-            if up.z > 0.1 {
-                nearest.shift += up * (depth / up.z);
-            }
-            if !self.permits(&nearest) {
+            nearest.shift += up * (depth / up.z.max(0.1));
+            if up.z < 0.1 || !self.permits(&nearest) {
                 return None;
             }
         }
@@ -674,7 +672,8 @@ impl Sim {
         let best = candidates.map(|(p, m)| (depth(&p), p, m)).reduce(|best, next| {
             if best.0 > 0.01 && next.0 < (best.0 - 1.0).max(0.01) { next } else { best }
         });
-        Some(best.map_or_else(|| (mate, nearest), |(_, p, m)| (m, p)))
+        // If there is no suitable place, let the contacts show what is in the way.
+        best.map(|(_, p, m)| (m, p)).or((!blocked).then_some((mate, nearest)))
     }
 
     /// Whether the mate holds after the displacement.
@@ -1189,7 +1188,7 @@ impl Sim {
 
     /// The axes that the bodies share, in the frame of the first one.
     fn joints(&self, key: [BodyId; 2]) -> Vec<Joint> {
-        let coaxial = self.mates.iter().flatten().filter(|m| m.kind == MateKind::Coaxial);
+        let coaxial = self.mates.iter().flatten().filter(|m| m.kind == MateKind::Coaxial && !m.settling);
         let index =
             |m: &Mate| m.bodies.iter().position(|&b| b == key[0]).filter(|_| m.bodies.contains(&key[1]));
         coaxial.filter_map(|m| index(m).map(|i| Joint { point: m.points[i], axis: m.axes[i] })).collect()

@@ -522,7 +522,8 @@ impl Model {
     /// finds its details that do not actually lie on or inside of it.
     pub fn detached(&self, host: (u32, u32), mesh: &CollisionMesh) -> Vec<u32> {
         let from_root = self.nodes[host.0 as usize].placement.inverse();
-        let thickness = (self.detail_thickness * scale_of(&from_root)) as f32;
+        let scale = scale_of(&from_root);
+        let (thickness, opening) = ((self.detail_thickness * scale) as f32, (OPENING * scale) as f32);
         let mut out: Vec<u32> = vec![];
         for (node, item) in self.hosts.iter().filter(|h| h.host == host).map(|h| h.detail) {
             let m = from_root * self.nodes[node as usize].placement;
@@ -530,7 +531,11 @@ impl Model {
                 let p = m.transform_point3(*p).as_vec3();
                 mesh.is_near(p, thickness) || mesh.contains(p)
             };
-            if !self.items[item as usize].samples.iter().all(attached) {
+            // It may also span an opening while its edges are supported. Small openings are not important.
+            let item_info = &self.items[item as usize];
+            let center = m.transform_point3((item_info.lo + item_info.hi) / 2.0).as_vec3();
+            let spans = !mesh.is_near(center, opening.max(thickness)) && !mesh.contains(center);
+            if spans || !item_info.samples.iter().all(attached) {
                 out.push(item);
             }
         }
@@ -695,40 +700,37 @@ impl Model {
                 stack.push((c.product, c.name.clone(), Some(index), placement * c.placement, depth + 1));
             }
 
-            // Geometry; mapped items are placements of other representations.
-            let mut queue: Vec<(Id, DMat4, u32)> =
-                reps.get(&product).into_iter().flatten().map(|&r| (r, placement, 0)).collect();
-            while let Some((rep, at, level)) = queue.pop() {
+            // Geometry; mapped items are placements of other representations. Every instance is a separate
+            // component.
+            let mut queue: Vec<(Id, u32, u32)> =
+                reps.get(&product).into_iter().flatten().map(|&r| (r, index, 0)).collect();
+            while let Some((rep, node, level)) = queue.pop() {
                 let e = f.entity(rep);
                 let Some(items) = e.first().get(1).filter(|_| level < 16) else { continue };
                 let context = arg_id(e.first(), 2).unwrap_or(0);
                 let scale = *scales.entry(context).or_insert_with(|| length_unit(f, context));
-                let mut target = index;
                 for item in items.list().iter().filter_map(Arg::id) {
                     match f.type_name(item) {
                         b"MAPPED_ITEM" => {
                             if let Some((rep, m)) = mapped_item(f, item, scale, &mut scales) {
                                 let mut mapped = vec![rep];
                                 expand(&mut mapped);
-                                queue.extend(mapped.into_iter().map(|rep| (rep, at * m, level + 1)));
+                                let instance = self.nodes.len() as u32;
+                                let Node { name, placement, .. } = &self.nodes[node as usize];
+                                let (name, placement) = (name.clone(), *placement * m);
+                                self.nodes.push(Node { name, parent: Some(node), placement, items: vec![] });
+                                queue.extend(mapped.into_iter().map(|rep| (rep, instance, level + 1)));
                             }
                         }
                         b"MANIFOLD_SOLID_BREP"
                         | b"BREP_WITH_VOIDS"
                         | b"SHELL_BASED_SURFACE_MODEL"
                         | b"FACETED_BREP" => {
-                            // Every instance is a separate component.
-                            if level > 0 && target == index {
-                                target = self.nodes.len() as u32;
-                                let name = self.nodes[index as usize].name.clone();
-                                let node = Node { name, parent: Some(index), placement: at, items: vec![] };
-                                self.nodes.push(node);
-                            }
                             let i = *seen_items.entry(item).or_insert_with(|| {
                                 self.items.push(new_item(f, item, context, scale));
                                 self.items.len() as u32 - 1
                             });
-                            self.nodes[target as usize].items.push(i);
+                            self.nodes[node as usize].items.push(i);
                         }
                         _ => {}
                     }
@@ -973,6 +975,9 @@ impl Model {
     }
 }
 
+/// Radius of the openings that thin layers may cover without being noticed, mm.
+const OPENING: f64 = 1.0;
+
 /// Uniform scale of a placement.
 fn scale_of(placement: &DMat4) -> f64 {
     placement.determinant().abs().cbrt()
@@ -1064,14 +1069,17 @@ fn relationship_placement(
     let (r1, r2) = (arg_id(ends, 2)?, arg_id(ends, 3)?);
     let transform = arg_id(e.args("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")?, 0)?;
     let t = f.entity(transform);
-    let items = t.args("ITEM_DEFINED_TRANSFORMATION")?;
     let mut scale = |rep: Id| {
         let context = arg_id(f.entity(rep).first(), 2).unwrap_or(0);
         *scales.entry(context).or_insert_with(|| length_unit(f, context))
     };
-    let from = f.placement(arg_id(items, 2)?, scale(r1))?;
-    let to = f.placement(arg_id(items, 3)?, scale(r2))?;
-    let m = to * from.inverse();
+    let m = if let Some(items) = t.args("ITEM_DEFINED_TRANSFORMATION") {
+        let from = f.placement(arg_id(items, 2)?, scale(r1))?;
+        let to = f.placement(arg_id(items, 3)?, scale(r2))?;
+        to * from.inverse()
+    } else {
+        f.operator(transform, scale(r2))?
+    };
     // The component is supposed to come first but some systems do it the other way around.
     let swapped = child_reps.is_some_and(|c| c.contains(&r2) && !c.contains(&r1));
     Some(if swapped { m.inverse() } else { m })
@@ -1281,6 +1289,13 @@ mod tests {
             |hi: f32| CollisionMesh::new(&[crate::shapes::cuboid(glam::Vec3::ZERO, glam::Vec3::splat(hi))]);
         assert!(m.detached((0, cube), &solid(10.0)).is_empty());
         assert_eq!(m.detached((0, cube), &solid(4.0)), [on_cube, on_plate]);
+        // The corners of the layers are supported, but there is nothing under their middle.
+        let post = |x: f32| {
+            let lo = glam::Vec3::new(x, x, 0.0);
+            crate::shapes::cuboid(lo, lo + glam::Vec3::new(0.2, 0.2, 10.0))
+        };
+        let posts = CollisionMesh::new(&[post(0.9), post(4.9)]);
+        assert_eq!(m.detached((0, cube), &posts).first(), Some(&on_cube));
         m.classify(0.0);
         assert!(m.hosts.is_empty());
     }
@@ -1375,6 +1390,33 @@ mod tests {
         );
         let m = Model::parse(text.into()).unwrap();
         assert!(m.nodes.iter().any(|n| n.name == "asm" && !n.items.is_empty()));
+    }
+
+    /// Every instance of a sub-assembly keeps its parts together.
+    #[test]
+    fn nested_instances() {
+        let text = ASSEMBLY.replace(
+            "#30,#31),#90)",
+            "#100,#104),#90);#100=MAPPED_ITEM('',#101,#30);#101=REPRESENTATION_MAP(#30,#102);
+             #104=MAPPED_ITEM('',#101,#31);#102=SHAPE_REPRESENTATION('',(#105,#106),#90);
+             #105=MAPPED_ITEM('',#107,#30);#106=MAPPED_ITEM('',#107,#31);#107=REPRESENTATION_MAP(#30,#16",
+        );
+        let m = Model::parse(text.into()).unwrap();
+        let children = |parent: u32| m.nodes.iter().filter(|n| n.parent == Some(parent)).count();
+        let instances = (0..m.nodes.len() as u32).filter(|&i| children(i) == 2);
+        assert_eq!(instances.count(), 2);
+    }
+
+    /// The component is placed by an operator instead of a pair of axes.
+    #[test]
+    fn placement_by_operator() {
+        let text = ASSEMBLY.replace(
+            "#26=ITEM_DEFINED_TRANSFORMATION('','',#30,#31);",
+            "#26=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',#71,$,#61,1.,$);",
+        );
+        let m = Model::parse(text.into()).unwrap();
+        let p = m.nodes[2].placement.transform_point3(DVec3::X);
+        assert!(p.distance(DVec3::new(50.8, 1.0, 0.0)) < 1.0e-9, "{p}");
     }
 
     /// The thickness of a layer depends on the scale of its instance.

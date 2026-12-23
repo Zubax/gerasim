@@ -146,7 +146,7 @@ export function importDialog(name: string, onThickness: (value: number) => void)
   // The suggested values are not known yet.
   tolerance.input.disabled = thickness.input.disabled = true;
   let toleranceEdited = false;
-  tolerance.input.addEventListener("change", () => (toleranceEdited = true));
+  tolerance.input.addEventListener("input", () => (toleranceEdited = true));
   sync();
   document.body.append(dialog);
   dialog.showModal();

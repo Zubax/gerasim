@@ -1250,3 +1250,58 @@ fn hunting_for_a_hole() {
         }
     }
 }
+
+/// Two mates that can only be satisfied together by an interference must not hide it, whatever the order is.
+#[test]
+fn oversized_pin_is_reported() {
+    for coplanar_first in [false, true] {
+        let mut sim = Sim::default();
+        let plate =
+            sim.drop_body(vec![plate_with_hole(20.0, 2.0, 0.0, 8.0, 48)], PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(plate, true);
+        let pin = vec![cylinder(2.1, 0.0, 6.0, 48), cylinder(4.0, 6.0, 8.0, 48)];
+        let pin = sim.drop_body(pin, PLASTIC, [40.0, 0.0], 0.0).unwrap();
+        let faces =
+            (feature(plate, V3::new(10.0, 0.0, 4.0), V3::Z), feature(pin, V3::new(3.0, 0.0, 2.0), -V3::Z));
+        let axes = (axis(plate, V3::ZERO, V3::Z), axis(pin, V3::ZERO, V3::Z));
+        for coplanar in [coplanar_first, !coplanar_first] {
+            let (kind, (a, b)) =
+                if coplanar { (MateKind::Coplanar, faces) } else { (MateKind::Coaxial, axes) };
+            sim.add_mate(kind, a, b).unwrap();
+            run(&mut sim, 1.0);
+        }
+        assert!(!sim.unsatisfied_mates().is_empty(), "coplanar first: {coplanar_first}");
+    }
+}
+
+/// The opposite sides of thin parts are close to each other, but they are not in contact.
+#[test]
+fn thin_plates_stack() {
+    for thickness in [0.05_f32, 0.2] {
+        for lift in [0.4, 5.0, 50.0] {
+            let mut sim = Sim::default();
+            let plate = || block(10.0, 10.0, thickness);
+            let ids = [0.0, lift].map(|z| sim.drop_body(plate(), PLASTIC, [0.0; 2], z).unwrap());
+            run(&mut sim, 1.0);
+            let [a, b] = ids.map(|id| position(&sim, id).z / thickness as f64);
+            assert!((a - 0.5).abs() < 0.02 && (b - 1.5).abs() < 0.02, "{thickness}, {lift}: {a}, {b}");
+        }
+    }
+}
+
+/// A flipped mate may have no solution above the ground.
+#[test]
+fn flip_stays_above_ground() {
+    let mut sim = Sim::default();
+    let plate = sim.drop_body(block(30.0, 30.0, 2.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(plate, true);
+    let cube = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [40.0, 0.0], 0.0).unwrap();
+    let (a, b) = (feature(plate, V3::Z, V3::Z), feature(cube, V3::Z * 5.0, V3::Z));
+    let mate = sim.add_mate(MateKind::Coplanar, a, b).unwrap();
+    run(&mut sim, 0.5);
+    sim.flip_mate(mate);
+    for _ in 0..480 {
+        sim.step();
+        assert!(position(&sim, cube).z > 4.9, "{}", position(&sim, cube));
+    }
+}

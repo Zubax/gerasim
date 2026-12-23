@@ -233,6 +233,22 @@ function transform(m: number[], x: number, y: number, z: number, w: number): Vec
   ];
 }
 
+/** The largest scale of the instances of every item. */
+function scales(): number[] {
+  if (scaledModel !== model) {
+    scaledModel = model;
+    itemScales = model.items.map(() => 0);
+    for (const { placement, items } of model.nodes) {
+      const scale = Math.cbrt(Math.abs(determinant(placement)));
+      for (const i of items) itemScales[i] = Math.max(itemScales[i]!, scale);
+    }
+  }
+  return itemScales;
+}
+
+let scaledModel: ModelInfo | undefined;
+let itemScales: number[] = [];
+
 function determinant([a, b, c, , d, e, f, , g, h, i]: number[]): number {
   return a! * (e! * i! - f! * h!) - d! * (b! * i! - c! * h!) + g! * (b! * f! - c! * e!);
 }
@@ -407,8 +423,10 @@ class Run {
   /** Tessellates items of the same kind. What has been processed out of turn takes precedence. */
   private async mesh(worker: Worker, chunk: number[], replace = false): Promise<void> {
     const detail = model.items[chunk[0]!]!.detail;
+    // The instances may be scaled.
+    const scale = Math.max(...chunk.map((i) => scales()[i]!));
     const options: MeshOptions = {
-      linearDeflection: detail ? Math.max(this.tolerance * 3, 0.05) : this.tolerance,
+      linearDeflection: (detail ? Math.max(this.tolerance * 3, 0.05) : this.tolerance) / scale,
       angularDeflection: detail ? 0.9 : 0.5,
     };
     const step = file.extract(new Uint32Array(chunk));

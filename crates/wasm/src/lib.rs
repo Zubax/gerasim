@@ -204,7 +204,6 @@ impl World {
         let size = m.determinant();
         let tris = indices.as_chunks().0.iter();
         let tris = tris.map(|&[a, b, c]| if size < 0.0 { [a, c, b] } else { [a, b, c] }).collect();
-        let deviation = deviation * size.abs().cbrt() as f32;
         let faces = face_starts.windows(2).enumerate();
         let faces = faces.flat_map(|(i, w)| std::iter::repeat_n(i as u32, (w[1] - w[0]) as usize)).collect();
         self.parts.push(Part { verts, tris, faces, deviation, surface, ..Default::default() });

@@ -415,7 +415,8 @@ function updateRow(body: Body): void {
       if (!(input.valueAsNumber > 0)) return updateRow(body);
       body.mass = await physics.call.setMass(body.id, { value: input.valueAsNumber, total: true });
       // Leave the buttons alone, because one of them may be being clicked.
-      mass.textContent = formatMass(body.mass);
+      if (mass.isConnected) mass.textContent = formatMass(body.mass);
+      else updateRow(body);
     };
     const label = el("label", { className: "edit" }, "Mass ", input, " g");
     label.onclick = (e) => e.stopPropagation(); // Selecting the row again would discard the input.
@@ -482,7 +483,7 @@ async function pickUp(x: number, y: number): Promise<void> {
     if (body.fixed) return toast(`${body.name} is fixed`, "info");
     if (!(await physics.call.grab(body.id, hit.point))) return;
     // The part may have been removed or fixed in the meantime, in which case the grab is void.
-    if (attempt.cancelled) return void physics.call.release();
+    if (attempt.cancelled || !body.visible) return void physics.call.release();
     if (!bodies.has(body.id) || body.fixed) return;
     held = { body, target: start.addScaledVector(along, hit.distance), firm: false };
     select(body);

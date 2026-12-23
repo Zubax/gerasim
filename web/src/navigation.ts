@@ -74,6 +74,7 @@ export class Navigation {
 
   setCenter(point: Vector3): void {
     this.center.copy(point);
+    this.focus = null; // The camera may have moved too.
     this.onChange();
   }
 
@@ -90,6 +91,8 @@ export class Navigation {
   /** Point of the ground at the given point of the window, if it is not too far away. */
   ground(x: number, y: number): Vector3 | null {
     const { origin, direction } = this.ray(x, y);
+    // It is only visible from above.
+    if (origin.z < 0) return null;
     const t = -origin.z / direction.z;
     return t > 0 && t < MAX_DISTANCE ? origin.addScaledVector(direction, t) : null;
   }
@@ -166,6 +169,7 @@ export class Navigation {
     // Do not let the rounding errors tilt the horizon.
     const target = this.camera.getWorldDirection(new Vector3()).add(this.camera.position);
     this.camera.quaternion.setFromRotationMatrix(new Matrix4().lookAt(this.camera.position, target, UP));
+    this.focus = null;
     this.onChange();
   }
 
