@@ -541,6 +541,11 @@ try {
   const [draft] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), page.keyboard.press("Control+s")]);
   const { decode, encode } = await import("../src/scene.ts");
   const draftScene = await decode(new Blob([readFileSync(await draft.path())]));
+  // Selecting the number with a double click must not affect the view.
+  const steady = await camera2();
+  await page.locator("#parts li .name").first().click();
+  await page.locator("#parts li .edit input").dblclick();
+  check(String(await camera2()) === String(steady), "a double click on the mass does not move the camera");
   check(draftScene.bodies[0]!.mass === 7, `the last edit is saved: ${draftScene.bodies[0]!.mass} g`);
   await page.locator("#mates li button").last().click();
   check((await page.locator("#mates li").count()) === 0, "a restored mate can be removed");

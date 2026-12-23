@@ -1,9 +1,10 @@
 //! JavaScript bindings of the simulation core.
 
 use gerasim_core::geom::{CollisionMesh, D3, Part, V3};
-use gerasim_core::sim::{Feature, Mass, Mate, MateKind, RATE, Sim, State};
+use gerasim_core::sim::{Feature, Mass, MateKind, RATE, Sim, State};
 use gerasim_core::step::Model;
 use glam::{DMat4, DQuat};
+use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -151,31 +152,6 @@ impl Hit {
     pub fn point(&self) -> Vec<f32> {
         self.point.to_array().to_vec()
     }
-}
-
-const KINDS: [(&str, MateKind); 4] = [
-    ("coplanar", MateKind::Coplanar),
-    ("coaxial", MateKind::Coaxial),
-    ("parallel", MateKind::Parallel),
-    ("lock", MateKind::Lock),
-];
-
-fn parse_kind(name: &str) -> Option<MateKind> {
-    KINDS.iter().find(|(n, _)| *n == name).map(|(_, kind)| *kind)
-}
-
-/// State of a mate for saving, with the bodies in their own frames.
-#[derive(Serialize, Deserialize)]
-struct MateState {
-    kind: String,
-    bodies: [u32; 2],
-    points: [[f32; 3]; 2],
-    axes: [[f32; 3]; 2],
-    distance: f64,
-    normals: [Option<[f32; 3]>; 2],
-    lock: [f64; 4],
-    #[serde(default)]
-    settling: bool,
 }
 
 fn v3(v: &[f32]) -> V3 {
@@ -365,7 +341,7 @@ impl World {
         feature_b: &[f32],
         facing_b: bool,
     ) -> Result<u32, JsError> {
-        let kind = parse_kind(kind).ok_or_else(|| JsError::new("unknown kind of mate"))?;
+        let kind = MateKind::deserialize(StrDeserializer::<serde_json::Error>::new(kind))?;
         let feature =
             |body, f: &[f32], facing| Feature { body, point: v3(f), direction: v3(&f[3..]), facing };
         let (a, b) = (feature(body_a, feature_a, facing_a), feature(body_b, feature_b, facing_b));
@@ -374,34 +350,12 @@ impl World {
 
     /// The complete state of a mate as JSON.
     pub fn mate(&self, id: u32) -> Result<Option<String>, JsError> {
-        let Some(m) = self.sim.mate(id) else { return Ok(None) };
-        let state = MateState {
-            kind: KINDS.iter().find(|(_, kind)| *kind == m.kind).map_or("", |(n, _)| n).into(),
-            bodies: m.bodies,
-            points: m.points.map(|p| p.to_array()),
-            axes: m.axes.map(|a| a.to_array()),
-            distance: m.distance,
-            normals: m.normals.map(|n| n.map(|n| n.to_array())),
-            lock: m.lock.to_array(),
-            settling: m.settling,
-        };
-        Ok(Some(serde_json::to_string(&state)?))
+        Ok(self.sim.mate(id).map(serde_json::to_string).transpose()?)
     }
 
     /// Adds a mate obtained from `mate`; the bodies are not moved.
     pub fn restore_mate(&mut self, state: &str) -> Result<u32, JsError> {
-        let m: MateState = serde_json::from_str(state)?;
-        let mate = Mate {
-            kind: parse_kind(&m.kind).ok_or_else(|| JsError::new("unknown kind of mate"))?,
-            bodies: m.bodies,
-            points: m.points.map(V3::from_array),
-            axes: m.axes.map(V3::from_array),
-            distance: m.distance,
-            normals: m.normals.map(|n| n.map(V3::from_array)),
-            lock: DQuat::from_array(m.lock),
-            settling: m.settling,
-        };
-        self.sim.restore_mate(mate).map_err(JsError::new)
+        self.sim.restore_mate(serde_json::from_str(state)?).map_err(JsError::new)
     }
 
     /// The contacts that have to be restored along with the bodies. For every pair of them, these are the

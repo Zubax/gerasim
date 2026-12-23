@@ -223,7 +223,7 @@ fn hinge_made_of_mates() {
     assert!(error < 0.05, "{error}");
     // Released horizontally, it swings through the bottom to the other side.
     assert!((lowest - (expected.z - 15.0)).abs() < 0.2, "{lowest}");
-    assert!(left < -14.0, "{left}");
+    assert!(left < -13.5, "{left}");
     // The mates disappear together with the body.
     sim.remove_body(arm);
     assert!(sim.mate(0).is_none() && sim.mate(1).is_none());
@@ -1457,4 +1457,88 @@ fn fine_mesh_reveals_interference() {
         run(&mut sim, 1.0);
         assert_eq!(position(&sim, pin).z < 20.0, passes, "{radius}: {}", position(&sim, pin));
     }
+}
+
+/// Whatever is held by a mate stops by itself, and does not start moving either.
+#[test]
+fn mated_parts_stop() {
+    // A shaft in a horizontal hole, a lid at a distance from the base, and a hinge that turns horizontally.
+    for (kind, axis_of_mate, velocity, spin) in [
+        (MateKind::Coaxial, V3::X, D3::X * 244.0, D3::X * 5.0),
+        (MateKind::Coplanar, V3::Z, D3::new(30.0, 20.0, 0.0), D3::Z * 1.5),
+        (MateKind::Coaxial, V3::Z, D3::ZERO, D3::Z * 10.0),
+    ] {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [0.0; 2], 50.0).unwrap();
+        sim.set_fixed(base, true);
+        let part = sim.drop_body(block(40.0, 10.0, 10.0), PLASTIC, [0.0, 0.0], 40.0).unwrap();
+        let (a, b) = (feature(base, V3::ZERO, axis_of_mate), feature(part, V3::ZERO, axis_of_mate));
+        let mate = match kind {
+            MateKind::Coplanar => sim.add_mate(kind, a, b).unwrap(),
+            _ => sim.add_mate(kind, Feature { facing: false, ..a }, Feature { facing: false, ..b }).unwrap(),
+        };
+        if kind == MateKind::Coplanar {
+            sim.set_mate_distance(mate, 50.0);
+        }
+        run(&mut sim, 0.5);
+        let mut state = sim.state(part).unwrap();
+        (state.velocity, state.spin) = (velocity, spin);
+        let start = state.pose.0;
+        sim.set_state(part, state);
+        run(&mut sim, 8.0);
+        assert!(sim.is_idle(), "{kind:?} {axis_of_mate}: {:?}", sim.state(part));
+        if axis_of_mate != V3::Z || kind == MateKind::Coplanar {
+            let distance = position(&sim, part).distance(start);
+            assert!(distance < 300.0, "{kind:?}: {distance}");
+        }
+    }
+}
+
+/// The parts that only touch each other do not overlap.
+#[test]
+fn touching_is_not_overlapping() {
+    use gerasim_core::contact::{Pose, intersect};
+    let plate = CollisionMesh::new(&block(100.0, 100.0, 5.0));
+    let rod = CollisionMesh::new(&[cylinder(3.0, -40.0, 40.0, 48)]);
+    for (depth, expected) in [(-0.001_f32, false), (0.0003, false), (0.001, false), (0.1, true)] {
+        for k in 0..200 {
+            // The rod leans on the edge of the plate.
+            let tilt = 0.01 + 0.004 * k as f32;
+            let rotation = glam::Quat::from_rotation_z(0.013 * k as f32)
+                * glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 + tilt);
+            let along = rotation * V3::Z;
+            // It has to go down outside of the plate.
+            if along.x < 0.3 {
+                continue;
+            }
+            // Perpendicular to both the rod and the edge.
+            let up = along.cross(V3::Y).normalize();
+            let up = up * up.z.signum();
+            let translation = V3::new(50.0, 0.0, 2.5) + up * (3.0 - depth) + along * 5.0;
+            let found = intersect(&plate, &rod, &Pose { rotation, translation });
+            assert_eq!(found, expected, "{depth}, {k}");
+        }
+    }
+}
+
+/// The direction of an axis is arbitrary, so it must not prevent the next mate from being satisfied.
+#[test]
+fn bolt_standing_on_its_head() {
+    let mut sim = Sim::default();
+    let plate =
+        sim.drop_body(vec![plate_with_hole(20.0, 2.6, 0.0, 6.0, 48)], PLASTIC, [0.0; 2], 30.0).unwrap();
+    sim.set_fixed(plate, true);
+    let bolt = vec![cylinder(4.5, 0.0, 4.0, 48), cylinder(2.5, 4.0, 20.0, 48)];
+    let bolt = sim.drop_body(bolt, PLASTIC, [50.0, 0.0], 0.0).unwrap();
+    run(&mut sim, 0.6);
+    let shank = axis(bolt, V3::Z * 3.0, V3::Z);
+    sim.add_mate(MateKind::Coaxial, axis(plate, V3::ZERO, V3::Z), shank).unwrap();
+    run(&mut sim, 0.5);
+    let (top, seat) = (V3::new(10.0, 0.0, 3.0), V3::new(3.5, 0.0, -6.0));
+    sim.add_mate(MateKind::Coplanar, feature(plate, top, V3::Z), feature(bolt, seat, V3::Z)).unwrap();
+    run(&mut sim, 1.0);
+    let p = position(&sim, bolt);
+    assert!(sim.unsatisfied_mates().is_empty(), "{:?} at {p}", sim.unsatisfied_mates());
+    // The head is on top of the plate.
+    assert!(p.truncate().length() < 0.01 && (p.z - 30.0).abs() < 0.05, "{p}");
 }

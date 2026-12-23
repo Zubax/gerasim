@@ -9,4 +9,5 @@ crate-type = ["rlib"]
 
 [dependencies]
 memchr = "2.8.4"
-glam = "0.33"
+glam = { version = "0.33", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }

@@ -192,7 +192,8 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
             const render = plan.render.map((mesh) => ({ mesh, detail: false }));
             addBody({ ...c, name, parts, items, render, tolerance, detailThickness, fixed: false, visible: true });
           });
-          const failed = data.failed + created.filter((c) => !c).length;
+          // The solids that have no mesh are counted already.
+          const failed = data.failed + data.bodies.filter((b, i) => b.parts.length && !created[i]).length;
           if (failed) toast(`${file.name}: ${failed} solids failed to import`);
           // They may be being updated right now, in which case the next frame gets them.
           if (!updatePoses()) for (let k = 0; k < 2; k++) await new Promise(requestAnimationFrame);
@@ -323,7 +324,11 @@ async function captureScene(): Promise<Scene> {
     for (const k of [i, i + 1]) contacts[k] = index.get(contacts[k]!)!;
   }
   return {
-    files: files.map((items) => ({ items: [...items] })),
+    files: files.map((items) => {
+      // Some of the parts may have been removed.
+      const used = new Set(saved.filter((b) => b.items === items).flatMap((b) => b.parts.map((p) => p.item)));
+      return { items: [...items].filter(([item]) => used.has(item)) };
+    }),
     bodies: saved.map(({ id, items, name, parts, render, tolerance, detailThickness, fixed, visible }) => {
       const common = { name, parts, render, tolerance, detailThickness, fixed, visible };
       return { ...common, file: files.indexOf(items), ...states.get(id)! };
@@ -426,7 +431,8 @@ function updateRow(body: Body): void {
       else updateRow(body);
     };
     const label = el("label", { className: "edit" }, "Mass ", input, " g");
-    label.onclick = (e) => e.stopPropagation(); // Selecting the row again would discard the input.
+    // Selecting the row again would discard the input.
+    label.onclick = label.ondblclick = (e) => e.stopPropagation();
     body.row.append(label);
   }
 }

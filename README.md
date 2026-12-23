@@ -56,7 +56,8 @@ application, and files saved by incompatible versions are rejected.
 | `crates/core/src/geom.rs` | Collision meshes with the convex edges and vertex cones, bounding volumes, mass properties. |
 | `crates/core/src/contact.rs` | Contacts between arbitrary polyhedra. |
 | `crates/core/src/solver.rs` | Implicit velocity solver. |
-| `crates/core/src/sim.rs` | Bodies, mates, the hand, islands, sleeping, time stepping. |
+| `crates/core/src/sim.rs` | Bodies, the hand, islands, sleeping, time stepping. |
+| `crates/core/src/sim/mates.rs` | Mates: placement of the bodies, and the constraints. |
 | `crates/core/src/shapes.rs` | Simple shapes for the tests. |
 | `crates/wasm` | JavaScript bindings. |
 | `web/src/workers/import.ts` | Import of one file, distributed over a pool of CAD kernels. |
@@ -88,7 +89,7 @@ Units are millimeters, grams, and seconds; Z is up.
 ## Limitations
 
 - Bodies are rigid. Curved surfaces are faceted within the chosen deviation.
-- Friction is the same for all parts (0.3), and collisions are inelastic. Coaxial mates have a little friction too.
+- Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
 - Nothing is saved automatically.
 

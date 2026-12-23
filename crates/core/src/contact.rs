@@ -809,8 +809,9 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
     const NEGLIGIBLE: f32 = 0.005;
     let rot = Mat3::from_quat(pos12.rotation);
     let abs = rot.abs();
-    // An edge of one triangle passes through the other one.
-    let pierces = |a: &[V3; 3], b: &[V3; 3], n: V3| {
+    let pos21 = pos12.inverse();
+    // An edge of one triangle passes through the other one. `is_deep` checks a point of the edge.
+    let pierces = |a: &[V3; 3], b: &[V3; 3], n: V3, is_deep: &dyn Fn(V3) -> bool| {
         let d = a.map(|p| (p - b[0]).dot(n));
         (0..3).any(|i| {
             let j = (i + 1) % 3;
@@ -818,11 +819,20 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
                 return false;
             }
             let p = a[i].lerp(a[j], d[i] / (d[i] - d[j]));
-            (0..3).all(|k| {
+            let within = (0..3).all(|k| {
                 let e = b[(k + 1) % 3] - b[k];
                 e.cross(p - b[k]).dot(n) > NEGLIGIBLE * e.length()
-            })
+            });
+            // The shapes may be barely touching each other, but it is not known where the edge comes out.
+            let end = if d[i] < d[j] { a[i] } else { a[j] };
+            let steps = (p.distance(end) / NEGLIGIBLE).log2().ceil().max(0.0) as i32;
+            within && (0..=steps).any(|k| is_deep(p.lerp(end, 0.5_f32.powi(k))))
         })
+    };
+    let deep1 = |p: V3| m1.contains(p) && !m1.is_near(p, NEGLIGIBLE);
+    let deep2 = |p: V3| {
+        let p = pos21.point(p);
+        m2.contains(p) && !m2.is_near(p, NEGLIGIBLE)
     };
     let mut found = false;
     descend(m1, m2, &mut vec![], |a, b| {
@@ -833,7 +843,8 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
         if a.count > 0 && b.count > 0 {
             for t2 in m2.leaf(b) {
                 let (v2, n2) = (t2.v.map(|v| rot * v + pos12.translation), rot * t2.n);
-                found |= m1.leaf(a).iter().any(|t1| pierces(&t1.v, &v2, n2) || pierces(&v2, &t1.v, t1.n));
+                let mut tris = m1.leaf(a).iter();
+                found |= tris.any(|t1| pierces(&t1.v, &v2, n2, &deep2) || pierces(&v2, &t1.v, t1.n, &deep1));
             }
         }
         true
@@ -850,7 +861,7 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
             outer.contains(pose.point(center - t.n * (2.0 * NEGLIGIBLE)))
         })
     };
-    inside(m1, m2, pos12) || inside(m2, m1, &pos12.inverse())
+    inside(m1, m2, pos12) || inside(m2, m1, &pos21)
 }
 
 /// The largest displacement during the next step among the parts of the meshes that may meet, but at
