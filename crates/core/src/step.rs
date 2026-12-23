@@ -472,6 +472,10 @@ pub struct Node {
     /// Placement in the root coordinate system, mm.
     pub placement: DMat4,
     pub items: Vec<u32>,
+    /// Colors of the items that are different in this occurrence.
+    pub colors: Vec<(u32, [f32; 4])>,
+    /// `NEXT_ASSEMBLY_USAGE_OCCURRENCE` that it has been made of.
+    occurrence: Option<Id>,
 }
 
 /// Possible default thicknesses of the details, mm. The first one is used unless the model is complex.
@@ -704,6 +708,7 @@ impl Model {
             product: Id,
             name: String,
             placement: DMat4,
+            occurrence: Id,
         }
         let mut children: HashMap<Id, Vec<Child>> = HashMap::new();
         let mut used = HashSet::new();
@@ -725,7 +730,7 @@ impl Model {
             }
             let placement = placement.unwrap_or(DMat4::IDENTITY);
             let name = e.first().get(1).map(Arg::text).unwrap_or_default().trim().to_string();
-            children.entry(parent).or_default().push(Child { product, name, placement });
+            children.entry(parent).or_default().push(Child { product, name, placement, occurrence: nauo });
         }
 
         // The root of an assembly does not necessarily have a shape of its own.
@@ -734,20 +739,39 @@ impl Model {
         roots.sort_unstable();
         roots.dedup();
         let mut seen_items: HashMap<Id, u32> = HashMap::new();
-        let mut stack: Vec<(Id, String, Option<u32>, DMat4, u32)> =
-            roots.iter().rev().map(|&r| (r, String::new(), None, DMat4::IDENTITY, 0)).collect();
-        while let Some((product, name, parent, placement, depth)) = stack.pop() {
+        let root = |product| {
+            let node = Node {
+                name: String::new(),
+                parent: None,
+                placement: DMat4::IDENTITY,
+                items: vec![],
+                colors: vec![],
+                occurrence: None,
+            };
+            (product, node, 0)
+        };
+        let mut stack: Vec<(Id, Node, u32)> = roots.iter().rev().map(|&r| root(r)).collect();
+        while let Some((product, mut node, depth)) = stack.pop() {
             if depth > 64 || self.nodes.len() > 1_000_000 {
                 return Err("the assembly structure is recursive".into());
             }
             let index = self.nodes.len() as u32;
             // OpenCASCADE writes internal labels in place of missing names.
-            let missing = name.is_empty() || name.starts_with("=>[");
-            let name = if missing { product_name(f, product) } else { name };
-            self.nodes.push(Node { name, parent, placement, items: vec![] });
-            for c in children.get(&product).into_iter().flatten().rev() {
-                stack.push((c.product, c.name.clone(), Some(index), placement * c.placement, depth + 1));
+            if node.name.is_empty() || node.name.starts_with("=>[") {
+                node.name = product_name(f, product);
             }
+            for c in children.get(&product).into_iter().flatten().rev() {
+                let child = Node {
+                    name: c.name.clone(),
+                    parent: Some(index),
+                    placement: node.placement * c.placement,
+                    items: vec![],
+                    colors: vec![],
+                    occurrence: Some(c.occurrence),
+                };
+                stack.push((c.product, child, depth + 1));
+            }
+            self.nodes.push(node);
 
             // Geometry; mapped items are placements of other representations. Every instance is a separate
             // component.
@@ -765,9 +789,15 @@ impl Model {
                                 let mut mapped = vec![rep];
                                 expand(&mut mapped);
                                 let instance = self.nodes.len() as u32;
-                                let Node { name, placement, .. } = &self.nodes[node as usize];
-                                let (name, placement) = (name.clone(), *placement * m);
-                                self.nodes.push(Node { name, parent: Some(node), placement, items: vec![] });
+                                let original = &self.nodes[node as usize];
+                                self.nodes.push(Node {
+                                    name: original.name.clone(),
+                                    parent: Some(node),
+                                    placement: original.placement * m,
+                                    items: vec![],
+                                    colors: vec![],
+                                    occurrence: None,
+                                });
                                 queue.extend(mapped.into_iter().map(|rep| (rep, instance, level + 1)));
                             }
                         }
@@ -880,6 +910,22 @@ impl Model {
         let items: HashMap<Id, usize> = self.items.iter().enumerate().map(|(i, x)| (x.id, i)).collect();
         let mut faces: Option<HashMap<Id, (usize, u32)>> = None;
         let mut cache: HashMap<Id, Option<[f32; 4]>> = HashMap::new();
+        // A style may be limited to one of the occurrences, which is specified by its own representation.
+        let mut contexts: HashMap<Id, Id> = HashMap::new();
+        for &sdr in f.all("SHAPE_DEFINITION_REPRESENTATION") {
+            let e = f.entity(sdr);
+            let (Some(shape), Some(rep)) = (arg_id(e.first(), 0), arg_id(e.first(), 1)) else { continue };
+            let definition = arg_id(f.entity(shape).first(), 2);
+            let is_occurrence = |d: &Id| f.type_name(*d) == b"NEXT_ASSEMBLY_USAGE_OCCURRENCE";
+            if let Some(occurrence) = definition.filter(is_occurrence) {
+                contexts.insert(rep, occurrence);
+            }
+        }
+        let context = |style: Id| {
+            let limited = f.type_name(style) == b"PRESENTATION_STYLE_BY_CONTEXT";
+            contexts.get(&arg_id(f.entity(style).first(), 1).filter(|_| limited)?).copied()
+        };
+        let mut special: HashMap<(Id, u32), [f32; 4]> = HashMap::new();
         for &id in f.all("STYLED_ITEM").iter().chain(f.all("OVER_RIDING_STYLED_ITEM")) {
             let e = f.entity(id);
             let (Some(styles), Some(target)) = (e.first().get(1), arg_id(e.first(), 2)) else { continue };
@@ -890,7 +936,10 @@ impl Model {
                 .find_map(|s| *cache.entry(s).or_insert_with(|| style_color(f, s)));
             let Some(color) = color else { continue };
             if let Some(&i) = items.get(&target) {
-                self.items[i].color = Some(color);
+                match styles.list().iter().filter_map(Arg::id).find_map(context) {
+                    Some(occurrence) => _ = special.insert((occurrence, i as u32), color),
+                    None => self.items[i].color = Some(color),
+                }
             } else if f.type_name(target) == b"ADVANCED_FACE" {
                 let faces = faces.get_or_insert_with(|| {
                     let mut map = HashMap::new();
@@ -905,6 +954,19 @@ impl Model {
                     self.items[i].face_colors.push((k, color));
                 }
             }
+        }
+        if special.is_empty() {
+            return;
+        }
+        for n in 0..self.nodes.len() {
+            let color = |&item: &u32| {
+                // The assembly overrides the colors of its parts.
+                let above = std::iter::successors(Some(n), |&n| self.nodes[n].parent.map(|p| p as usize));
+                let colors = above.filter_map(|n| special.get(&(self.nodes[n].occurrence?, item)));
+                Some((item, *colors.last()?))
+            };
+            let colors = self.nodes[n].items.iter().filter_map(color).collect();
+            self.nodes[n].colors = colors;
         }
     }
 
@@ -1234,6 +1296,12 @@ fn style_color(f: &File, style: Id) -> Option<[f32; 4]> {
         if name == b"SURFACE_STYLE_TRANSPARENT" {
             alpha = 1.0 - e.first().first().and_then(Arg::num).unwrap_or(0.0) as f32;
         }
+        if name == b"PRESENTATION_STYLE_BY_CONTEXT" {
+            // The context is not a style.
+            let styles = e.first().first().map(Arg::list).unwrap_or_default();
+            stack.extend(styles.iter().filter_map(Arg::id).map(|r| (r, on_surface)));
+            continue;
+        }
         let on_surface = on_surface || name == b"SURFACE_STYLE_USAGE";
         f.references(id, |r| stack.push((r, on_surface)));
     }
@@ -1310,6 +1378,21 @@ mod tests {
         // The piece for the kernel must be a valid file with the same geometry.
         let piece = Model::parse(m.extract(&[0])).unwrap();
         assert_eq!((piece.nodes.len(), piece.items[0].hi), (1, item.hi));
+    }
+
+    /// One of the instances has its own color.
+    #[test]
+    fn colors_of_occurrences() {
+        let text = ASSEMBLY.replace(
+            "#90=(",
+            "#75=OVER_RIDING_STYLED_ITEM('',(#76),#50,#80);#76=PRESENTATION_STYLE_BY_CONTEXT((#86),#78);
+             #77=SHAPE_DEFINITION_REPRESENTATION(#23,#78);#78=SHAPE_REPRESENTATION('',(#31),#90);
+             #90=(",
+        );
+        let m = Model::parse(text.into()).unwrap();
+        assert_eq!(m.items[0].color, Some([1.0, 0.5, 0.0, 1.0]));
+        let colors: Vec<_> = m.nodes.iter().map(|n| &n.colors[..]).collect();
+        assert_eq!(colors, [&[][..], &[], &[(0, [0.0, 0.0, 1.0, 1.0])]]);
     }
 
     /// A millimeter assembly that maps a part defined in inches, whose origin is off by one inch.

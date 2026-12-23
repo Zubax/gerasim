@@ -311,10 +311,44 @@ impl Sim {
         self.bodies.len()
     }
 
-    /// Has to be called whenever something has been changed from the outside.
     fn wake_all(&mut self) {
         self.bodies.iter_mut().flatten().for_each(Body::wake);
-        self.mates.iter_mut().flatten().for_each(|m| m.elapsed = 0.0);
+    }
+
+    /// Has to be called whenever some of the bodies have been changed from the outside. The mates that have given
+    /// up because of them try again.
+    fn touch(&mut self, ids: &[BodyId]) {
+        self.wake_all();
+        for mate in self.mates.iter_mut().flatten() {
+            if mate.is_active() || mate.bodies.iter().chain(&mate.obstacles).any(|b| ids.contains(b)) {
+                mate.elapsed = 0.0;
+                mate.obstacles.clear();
+            }
+        }
+    }
+
+    /// The bodies that affect the given ones through contacts and mates.
+    fn connected(&self, ids: [BodyId; 2]) -> Vec<BodyId> {
+        let touching = self.pairs.iter().filter(|(k, p)| k[1] != GROUND && !p.contacts.is_empty());
+        let mut links: Vec<[BodyId; 2]> = touching.map(|(k, _)| *k).collect();
+        links.extend(self.mates.iter().flatten().map(|m| m.bodies));
+        let mut found = ids.to_vec();
+        let mut i = 0;
+        while i < found.len() {
+            let id = found[i];
+            i += 1;
+            // Nothing is transferred through a fixed body.
+            if i > ids.len() && self.body(id).is_none_or(|b| b.fixed) {
+                continue;
+            }
+            for [a, b] in links.iter().filter(|l| l.contains(&id)) {
+                let other = if *a == id { *b } else { *a };
+                if !found.contains(&other) {
+                    found.push(other);
+                }
+            }
+        }
+        found
     }
 
     pub fn remove_body(&mut self, id: BodyId) {
@@ -330,13 +364,13 @@ impl Sim {
             *slot = None;
         }
         self.pairs.retain(|k, _| !k.contains(&id));
-        self.wake_all();
+        self.touch(&[id]);
     }
 
     pub fn set_mass(&mut self, id: BodyId, mass: Mass) {
         if let Some(body) = self.body_mut(id) {
             body.mass = mass.total(&body.moments);
-            self.wake_all();
+            self.touch(&[id]);
         }
     }
 
@@ -350,7 +384,7 @@ impl Sim {
             body.velocity = D3::ZERO;
             body.spin = D3::ZERO;
             body.past = (body.position, body.rotation);
-            self.wake_all();
+            self.touch(&[id]);
         }
     }
 
@@ -373,7 +407,7 @@ impl Sim {
             if displacement > 1.0e-3 {
                 self.pairs.retain(|k, _| !k.contains(&id));
             }
-            self.wake_all();
+            self.touch(&[id]);
         }
     }
 
@@ -416,7 +450,7 @@ impl Sim {
         let target = body.point(anchor);
         self.grab =
             Some(Grab { body: id, anchor, target, setpoint: target, orientation: None, bias: D3::ZERO });
-        self.wake_all();
+        self.touch(&[id]);
         true
     }
 
@@ -644,7 +678,15 @@ impl Sim {
     /// Puts the bodies that have been at rest for a while to sleep. The rest of the world perceives them
     /// as fixed until something disturbs them, see `support` and `disturb`.
     fn settle(&mut self) {
-        self.mates.iter_mut().flatten().filter(|m| m.settling).for_each(|m| m.elapsed += 1.0 / RATE);
+        for i in 0..self.mates.len() {
+            let Some(mate) = self.mates[i].as_mut().filter(|m| m.settling && m.is_active()) else { continue };
+            mate.elapsed += 1.0 / RATE;
+            if !mate.is_active() {
+                let bodies = mate.bodies;
+                let obstacles = self.connected(bodies);
+                self.mates[i].iter_mut().for_each(|m| m.obstacles.clone_from(&obstacles));
+            }
+        }
         let grabbed = self.grab.as_ref().map(|g| g.body);
         for (id, body) in self.bodies.iter_mut().enumerate() {
             let Some(body) = body.as_mut().filter(|b| b.awake()) else { continue };
@@ -715,7 +757,7 @@ impl Sim {
             }
         }
         for pair in self.pairs.values_mut() {
-            pair.rest_force = pair.force;
+            (pair.rest_force, pair.rest_torque) = (pair.force, pair.torque);
         }
     }
 
@@ -743,13 +785,17 @@ impl Sim {
             self.mates.iter().flatten().filter(|m| m.kind != MateKind::Lock).flat_map(|m| m.bodies).collect();
         for (key, pair) in &self.pairs {
             let [Some(a), Some(b)] = key.map(|id| self.body(id)) else { continue };
-            for (id, sleeper, other) in [(key[0], a, b), (key[1], b, a)] {
+            let force = pair.force - pair.rest_force;
+            let torque = pair.torque - pair.rest_torque;
+            // The torque acting on the first body is taken about its own center.
+            let torques = [torque + (b.com() - a.com()).cross(force), torque];
+            for (id, sleeper, other, torque) in [(key[0], a, b, torques[0]), (key[1], b, a, torques[1])] {
                 let limit = if mechanism.contains(&id) { WAKE_FORCE_MECHANISM } else { WAKE_FORCE };
                 let limit = limit * sleeper.mass * GRAVITY;
                 if sleeper.asleep
                     && !sleeper.fixed
                     && other.awake()
-                    && pair.force.distance(pair.rest_force) > limit
+                    && (force.length() > limit || torque.length() > limit * sleeper.radius)
                 {
                     groups.push(sleeper.group);
                 }
@@ -1062,10 +1108,11 @@ impl Sim {
         let mut solved = contacts.iter();
         for key in keys {
             let pair = self.pairs.get_mut(key).unwrap();
-            pair.force = D3::ZERO;
+            (pair.force, pair.torque) = Default::default();
             for (c, s) in pair.contacts.iter_mut().zip(&mut solved) {
                 c.impulse = s.impulse;
                 pair.force += s.total / dt;
+                pair.torque += s.arms[1].cross(s.total) / dt;
             }
         }
         for (&id, f) in ids.iter().zip(&free) {

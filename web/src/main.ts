@@ -442,9 +442,10 @@ function updateRow(body: Body): void {
     input.onchange = async () => {
       if (!(input.valueAsNumber > 0)) return updateRow(body);
       body.mass = await physics.call.setMass(body.id, { value: input.valueAsNumber, total: true });
-      // Leave the buttons alone, because one of them may be being clicked.
-      if (mass.isConnected) mass.textContent = formatMass(body.mass);
-      else updateRow(body);
+      // Do not replace the row, because it may be in use already.
+      body.row.querySelector(".mass")!.textContent = formatMass(body.mass);
+      const current = body.row.querySelector("input");
+      if (current && current !== document.activeElement) current.valueAsNumber = Number(body.mass.toPrecision(4));
     };
     const label = el("label", { className: "edit" }, "Mass ", input, " g");
     // Selecting the row again would discard the input.

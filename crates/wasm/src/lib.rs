@@ -16,6 +16,7 @@ struct NodeInfo<'a> {
     /// Column-major 4x4 matrix, mm.
     placement: [f64; 16],
     items: &'a [u32],
+    colors: &'a [(u32, [f32; 4])],
 }
 
 #[derive(Serialize)]
@@ -105,6 +106,7 @@ impl StepFile {
                     parent: n.parent,
                     placement: n.placement.to_cols_array(),
                     items: &n.items,
+                    colors: &n.colors,
                 })
                 .collect(),
             items: m

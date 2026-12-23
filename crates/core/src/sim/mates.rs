@@ -62,8 +62,11 @@ pub struct Mate {
     #[serde(default)]
     pub settling: bool,
     /// For how long it has been pulling them, s.
-    #[serde(skip)]
+    #[serde(default)]
     pub elapsed: f64,
+    /// The bodies that were connected to these ones when it gave up.
+    #[serde(skip)]
+    pub obstacles: Vec<BodyId>,
 }
 
 /// Displacement of some bodies as a whole in order to satisfy a mate.
@@ -112,6 +115,7 @@ impl Sim {
             lock: ba.rotation.conjugate() * bb.rotation,
             settling: true,
             elapsed: 0.0,
+            obstacles: vec![],
         };
         self.attach(&mut mate, true);
         self.mates.push(Some(mate));
@@ -406,7 +410,7 @@ impl Sim {
         if let Some(pair) = self.pairs.get_mut(&[a.min(b), a.max(b)]) {
             pair.invalidate();
         }
-        self.wake_all();
+        self.touch(&[a, b]);
     }
 
     /// Everything that is attached to the body if it can be moved as a whole without moving the other one.
@@ -430,7 +434,8 @@ impl Sim {
     /// Adds a mate obtained from `mate` earlier. The bodies are not moved.
     pub fn restore_mate(&mut self, mate: Mate) -> Result<MateId, &'static str> {
         self.place(&mate).ok_or("no such body")?;
-        self.reconsider(mate.bodies);
+        // The other restored mates may have given up already.
+        self.wake_all();
         self.mates.push(Some(mate));
         Ok(self.mates.len() as MateId - 1)
     }

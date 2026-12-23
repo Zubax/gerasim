@@ -1776,3 +1776,118 @@ fn board_with_loose_chips() {
     }
     assert!(iterations < 20_000, "{iterations}");
 }
+
+/// A pin that is too wide must stay out of the hole however coarse the meshes are, wherever it comes from.
+#[test]
+fn coarse_mesh_reveals_interference() {
+    for (radius, excess, deviation) in
+        [(0.5_f32, 0.01, 0.005), (0.5, 0.01, 0.002), (2.0, 0.02, 0.01), (5.0, 0.06, 0.05), (5.0, 0.12, 0.1)]
+    {
+        for extra in [0, 1, 7] {
+            for start in [0.0, 30.0] {
+                let mut sim = Sim::default();
+                let n = segments(radius, deviation);
+                let h = 10.0;
+                let part = |p: Part| vec![Part { deviation, ..p }];
+                let plate = part(plate_with_hole(2.0 * radius + 5.0, radius, 0.0, h, n));
+                let plate = sim.drop_body(plate, PLASTIC, [0.0; 2], 0.0).unwrap();
+                sim.set_fixed(plate, true);
+                let pin = part(cylinder(radius + excess, 0.0, h, n + extra));
+                let pin = sim.drop_body(pin, PLASTIC, [40.0, 0.0], start).unwrap();
+                let (hole, pin_axis) = (axis(plate, V3::ZERO, V3::Z), axis(pin, V3::ZERO, V3::Z));
+                sim.add_mate(MateKind::Coaxial, hole, pin_axis).unwrap();
+                run(&mut sim, 1.5);
+                let height = position(&sim, pin).z;
+                let case = format!("{radius} + {excess}, {deviation}, +{extra}, from {start}");
+                assert!((height - 1.5 * h as f64).abs() < 0.05, "{case}: {height}");
+            }
+        }
+    }
+}
+
+/// A pin enters a hole of the same size regardless of the accuracy of the meshes.
+#[test]
+fn fine_mesh_lets_pin_in() {
+    for deviation in [0.002_f32, 0.001, 0.0005, 0.0002] {
+        let mut sim = Sim::default();
+        let n = segments(2.0, deviation);
+        let part = |p: Part| vec![Part { deviation, ..p }];
+        let plate = part(plate_with_hole(5.0, 2.0, 0.0, 3.0, n));
+        let plate = sim.drop_body(plate, PLASTIC, [0.0; 2], 20.0).unwrap();
+        sim.set_fixed(plate, true);
+        let pin = sim.drop_body(part(cylinder(2.0, 0.0, 10.0, n)), PLASTIC, [0.0; 2], 0.5).unwrap();
+        run(&mut sim, 1.0);
+        assert!(position(&sim, pin).z < 20.0, "{deviation}: {}", position(&sim, pin));
+    }
+}
+
+/// A mate that has given up does not try again because of something that is not related to it.
+#[test]
+fn unrelated_changes_do_not_restart_mates() {
+    let mut sim = Sim::default();
+    let ceiling = sim.drop_body(block(40.0, 40.0, 5.0), PLASTIC, [0.0; 2], 40.0).unwrap();
+    // There is no room for the part between this one and the ceiling.
+    let obstacle = sim.drop_body(block(30.0, 5.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_pose(obstacle, D3::Z * 35.0, DQuat::IDENTITY);
+    let other = sim.drop_body(block(5.0, 5.0, 5.0), PLASTIC, [60.0, 0.0], 0.0).unwrap();
+    for id in [ceiling, obstacle] {
+        sim.set_fixed(id, true);
+    }
+    let part = sim.drop_body(block(20.0, 20.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_pose(part, D3::new(0.0, 0.0, 5.0), DQuat::IDENTITY);
+    let faces = (feature(ceiling, -V3::Z * 2.5, -V3::Z), feature(part, V3::Z * 5.0, V3::Z));
+    let mate = sim.add_mate(MateKind::Coplanar, faces.0, faces.1).unwrap();
+    sim.set_pose(part, D3::new(0.0, 0.0, 5.0), DQuat::IDENTITY);
+    sim.set_mate_distance(mate, 0.0);
+    run(&mut sim, 1.0);
+    assert!(position(&sim, part).z > 15.0, "{}", position(&sim, part));
+    run(&mut sim, 6.0);
+    let on_floor = |sim: &Sim| (position(sim, part).z - 5.0).abs() < 0.05;
+    assert!(on_floor(&sim) && sim.is_idle(), "{}", position(&sim, part));
+
+    // The state survives saving and loading.
+    let saved = sim.mate(mate).unwrap().clone();
+    sim.remove_mate(mate);
+    let mate = sim.restore_mate(saved).unwrap();
+    run(&mut sim, 0.5);
+    assert!(on_floor(&sim), "{}", position(&sim, part));
+
+    sim.set_mass(other, Mass::Total(5.0));
+    assert!(sim.grab(other, V3::ZERO));
+    run(&mut sim, 0.5);
+    sim.release();
+    assert!(on_floor(&sim), "{}", position(&sim, part));
+
+    // It tries again if it is changed itself, gives up again, and notices that the obstacle has gone.
+    sim.set_mate_distance(mate, 0.5);
+    run(&mut sim, 7.0);
+    assert!(on_floor(&sim) && sim.is_idle(), "{}", position(&sim, part));
+    sim.remove_body(obstacle);
+    run(&mut sim, 2.0);
+    assert!(sim.unsatisfied_mates().is_empty(), "{}", position(&sim, part));
+}
+
+/// Friction forces that make a pure torque wake up a sleeping mechanism.
+#[test]
+fn torque_wakes_up_platform() {
+    for wait in [0.1, 3.0] {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(block(2.0, 2.0, 20.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let platform = sim.drop_body(block(60.0, 60.0, 5.0), PLASTIC, [0.0; 2], 10.0).unwrap();
+        let hinge = |id| axis(id, V3::ZERO, V3::Z);
+        sim.add_mate(MateKind::Coaxial, hinge(base), hinge(platform)).unwrap();
+        let load = sim.drop_body(block(20.0, 20.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        run(&mut sim, 1.0);
+        assert!(sim.grab(load, V3::ZERO));
+        sim.grip(true);
+        sim.move_grab(position(&sim, load) - D3::Z * 20.0);
+        run(&mut sim, wait);
+        turn(&mut sim, D3::Z * 0.5);
+        run(&mut sim, 1.0);
+        let angle = |id| sim.body(id).unwrap().rotation.to_scaled_axis().z;
+        let [platform, load] = [platform, load].map(angle);
+        // The pivot has some friction, so they do not get all the way.
+        assert!(platform > 0.2 && (platform - load).abs() < 0.01, "{wait}: {platform}, {load}");
+    }
+}

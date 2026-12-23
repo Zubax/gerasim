@@ -66,6 +66,7 @@ export class Navigation {
 
   /** Places the camera and the center of rotation, which gets to the middle of the view. */
   look(position: Vector3, center: Vector3): void {
+    if (this.drag) this.drag.point = null; // It would bring the camera back.
     this.camera.position.copy(position);
     this.camera.lookAt(center);
     this.setCenter(center);
@@ -78,6 +79,7 @@ export class Navigation {
   }
 
   set state({ position, rotation, center }: { position: Vec3; rotation: number[]; center: Vec3 }) {
+    if (this.drag) this.drag.point = null;
     this.camera.position.fromArray(position);
     this.camera.quaternion.fromArray(rotation);
     this.setCenter(new Vector3(...center));
@@ -133,6 +135,14 @@ export class Navigation {
     return candidates[0] ?? origin.clone().addScaledVector(direction, origin.distanceTo(this.center));
   }
 
+  /** Same, but nothing is returned if the camera has moved before the answer was found, so it is out of date. */
+  private async locateNow(x: number, y: number): Promise<Vector3 | null> {
+    const { position, quaternion } = this.camera;
+    const [p, q] = [position.clone(), quaternion.clone()];
+    const point = await this.locate(x, y);
+    return p.equals(position) && q.equals(quaternion) ? point : null;
+  }
+
   private onDown(e: PointerEvent): void {
     if (this.drag) return;
     const at = new Vector2(e.clientX, e.clientY);
@@ -140,10 +150,10 @@ export class Navigation {
     this.drag = drag;
     this.canvas.setPointerCapture(e.pointerId);
     if (e.button === 0) return;
-    void this.locate(e.clientX, e.clientY).then((point) => {
+    void this.locateNow(e.clientX, e.clientY).then((point) => {
       drag.point = point;
       // The drag may have ended already.
-      if (drag.moved) this.pan(point, drag.last);
+      if (point && drag.moved) this.pan(point, drag.last);
     });
   }
 
@@ -164,7 +174,7 @@ export class Navigation {
     this.drag = null;
     if (!drag || drag.moved) return;
     if (drag.button === 0) this.onClick(e.clientX, e.clientY);
-    if (drag.button === 1) void this.locate(e.clientX, e.clientY).then((p) => this.setCenter(p));
+    if (drag.button === 1) void this.locateNow(e.clientX, e.clientY).then((p) => p && this.setCenter(p));
   }
 
   private orbit(shift: Vector2): void {
@@ -206,13 +216,12 @@ export class Navigation {
     // The point stays under the cursor, so there is no need to look for it at every step.
     let { focus } = this;
     if (!focus || focus.x !== x || focus.y !== y || performance.now() - focus.time > 400) {
-      const before = this.camera.position.clone();
-      focus = { x, y, time: 0, point: await this.locate(x, y) };
-      if (!before.equals(this.camera.position)) {
-        // Something else has moved the camera in the meantime.
+      const point = await this.locateNow(x, y);
+      if (!point) {
         this.wheel = 0;
         return;
       }
+      focus = { x, y, time: 0, point };
     }
     this.focus = { ...focus, time: performance.now() };
     const offset = focus.point.clone().sub(this.camera.position);

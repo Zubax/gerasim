@@ -33,6 +33,8 @@ import { POSE_SIZE, type RenderMesh } from "./protocol.ts";
 
 export interface BodyView {
   group: Group;
+  /** What the body consists of; the group also contains the marks that are shown on it. */
+  meshes: Mesh[];
   materials: MeshStandardMaterial[];
   /** Radius of the bounding sphere about the origin of the group. */
   radius: number;
@@ -128,7 +130,7 @@ export class Viewer {
   addBody(id: number, origin: Vec3): void {
     const group = new Group();
     this.scene.add(group);
-    this.bodies.set(id, { group, materials: [], radius: 0, origin });
+    this.bodies.set(id, { group, meshes: [], materials: [], radius: 0, origin });
   }
 
   addMesh(id: number, mesh: RenderMesh, detail: boolean): void {
@@ -152,6 +154,7 @@ export class Viewer {
     material.emissive.copy(body.materials[0]?.emissive ?? new Color(0));
     body.materials.push(material);
     body.group.add(object);
+    body.meshes.push(object);
     this.needsShadows = true;
     this.invalidate();
   }
@@ -276,10 +279,11 @@ export class Viewer {
     const box = new Box3();
     const boxes: Box3[] = [];
     for (const id of ids) {
-      const group = this.bodies.get(id)?.group;
-      if (!group) continue;
-      boxes.push(new Box3().setFromObject(group));
-      box.union(boxes.at(-1)!);
+      const own = new Box3();
+      this.bodies.get(id)?.meshes.forEach((m) => own.expandByObject(m));
+      if (own.isEmpty()) continue;
+      boxes.push(own);
+      box.union(own);
     }
     if (box.isEmpty()) return;
     const drop = falling ? Math.max(box.min.z, 0) : 0;

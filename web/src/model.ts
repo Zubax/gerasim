@@ -26,6 +26,8 @@ export interface NodeInfo {
   /** Column-major 4x4 matrix in the root coordinate system. */
   placement: number[];
   items: number[];
+  /** Colors of the items that are different in this occurrence. */
+  colors: [number, Color][];
 }
 
 /** A solid or a surface model in the coordinate system of its product. */

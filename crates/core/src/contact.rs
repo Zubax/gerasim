@@ -34,8 +34,10 @@ const REUSE_DRIFT: f32 = 0.002;
 const REUSE_MOTION: f32 = 0.01;
 /// If there are more candidates than this, the limits above are relaxed.
 const MANY_CANDIDATES: usize = 3000;
-/// Features are extended by this distance to avoid gaps between them, mm.
+/// Features are extended by this distance to avoid gaps between them, mm. It is less if the meshes are so accurate
+/// that the clearance of the holes is comparable to it, otherwise the rims would catch the pins.
 const REACH: f32 = 1.0e-3;
+const MIN_REACH: f32 = 2.0e-5;
 /// How far behind a concave edge a vertex may be to be supported by the face, mm.
 const CORNER: f32 = 0.05;
 /// How far a contact may move between steps, in addition to the motion of the bodies, mm.
@@ -142,8 +144,11 @@ pub struct Pair {
     pub contacts: Vec<Contact>,
     /// Force acting on the second body, in the world frame.
     pub force: glam::DVec3,
+    /// Its torque about the center of mass of that body.
+    pub torque: glam::DVec3,
     /// The same at the time when one of the bodies fell asleep.
     pub rest_force: glam::DVec3,
+    pub rest_torque: glam::DVec3,
     candidates: Vec<Candidate>,
     past: Vec<Past>,
     /// Penetration at the previous step.
@@ -203,6 +208,8 @@ struct Query<'a> {
     past: Field,
     /// See `CONE_TOLERANCE`.
     tolerance: f32,
+    /// See `REACH`.
+    reach: f32,
     joints: &'a [Joint],
     /// The shapes along with the pose of the first one relative to the second one, if any overlap between
     /// them is a contact.
@@ -343,7 +350,7 @@ impl Query<'_> {
                 && d1[i] < hi
                 && d1[i] > lo
                 && supports(m1.cone(v), n2)
-                && let Some(extended) = inside(t1.v[i], &v2, n2, &t2.edge_kind, d1[i])
+                && let Some(extended) = inside(t1.v[i], &v2, n2, &t2.edge_kind, d1[i], self.reach)
             {
                 let fid = [FID_VERTEX | v, FID_FACE | t2.patch];
                 let (p1, n, dist) = (t1.v[i], -n2, d1[i]);
@@ -361,7 +368,7 @@ impl Query<'_> {
                 && d2[i] < hi
                 && d2[i] > lo
                 && supports(m2.cone(v), n1_in2)
-                && let Some(extended) = inside(v2[i], &t1.v, t1.n, &t1.edge_kind, d2[i])
+                && let Some(extended) = inside(v2[i], &t1.v, t1.n, &t1.edge_kind, d2[i], self.reach)
             {
                 let fid = [FID_FACE | t1.patch, FID_VERTEX | v];
                 let p1 = v2[i] - t1.n * d2[i];
@@ -387,7 +394,7 @@ impl Query<'_> {
                 }
                 let f = &m1.edges[e1 as usize];
                 if let Some((p1, n, dist, extended)) =
-                    edge_edge(f.a, f.b, f.n0, f.n1, c, d, g0, g1, tolerance)
+                    edge_edge(f.a, f.b, f.n0, f.n1, c, d, g0, g1, tolerance, self.reach)
                     && dist < hi
                     && dist > lo
                 {
@@ -582,16 +589,16 @@ fn extremes(all: &[Candidate], members: &[u32], normal: V3, is_old: impl Fn(&Can
 /// How far beyond their boundaries the features at the given distance from each other may be in contact, mm.
 /// The places where the adjacent features take over are farther apart if they penetrate each other. This only
 /// applies to the existing contacts, otherwise a pin could not enter a tight hole.
-fn reach(dist: f32) -> f32 {
-    REACH + (-dist).clamp(0.0, HISTORY_DEPTH)
+fn extended_reach(reach: f32, dist: f32) -> f32 {
+    reach + (-dist).clamp(0.0, HISTORY_DEPTH)
 }
 
 /// Tests if the projection of a point on the plane of a triangle falls inside of it. It is also accepted slightly
 /// behind a concave edge, because a vertex in a corner is supported by all of its faces even though it sinks
 /// a little into them. The result tells whether the triangle had to be extended, see `Candidate::extended`.
 #[inline]
-fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Option<bool> {
-    let reach = reach(dist);
+fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32, reach: f32) -> Option<bool> {
+    let limit = extended_reach(reach, dist);
     // Distance to the nearest of the edges that the point is beyond.
     let mut nearest = f32::INFINITY;
     for i in 0..3 {
@@ -606,7 +613,7 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Optio
         if kind[i] == EdgeKind::Concave && d < CORNER {
             continue;
         }
-        if d > reach {
+        if d > limit {
             return None;
         }
         // Next to a sharp corner, the point may be far from the edge while being close to its line.
@@ -617,7 +624,7 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Optio
     if nearest == f32::INFINITY {
         return Some(false);
     }
-    (nearest <= reach).then_some(nearest > REACH)
+    (nearest <= limit).then_some(nearest > reach)
 }
 
 /// Contact between two convex edges with the given adjacent face normals.
@@ -635,6 +642,7 @@ fn edge_edge(
     m0: V3,
     m1: V3,
     tolerance: f32,
+    reach: f32,
 ) -> Option<(V3, V3, f32, bool)> {
     let (u, v, w) = (b - a, d - c, c - a);
     let cross = u.cross(v);
@@ -666,7 +674,7 @@ fn edge_edge(
     // almost parallel, as the rims of a pin and its hole are.
     let beyond = |x: f32| (x - 1.0).max(-x);
     let beyond = (beyond(s) * u.length()).max(beyond(t) * v.length()) * sq.sqrt() / (u.length() * v.length());
-    (beyond <= reach(dist)).then(|| (a + u * s.clamp(0.0, 1.0), n, dist, beyond > REACH))
+    (beyond <= extended_reach(reach, dist)).then(|| (a + u * s.clamp(0.0, 1.0), n, dist, beyond > reach))
 }
 
 impl Pair {
@@ -687,7 +695,7 @@ impl Pair {
         self.contacts.clear();
         self.candidates.clear();
         self.clusters.clear();
-        self.force = glam::DVec3::ZERO;
+        (self.force, self.torque) = Default::default();
         self.invalidate();
     }
 
@@ -736,7 +744,9 @@ impl Pair {
         let tolerance = CONE_TOLERANCE + motion1.turn.length() + motion2.turn.length();
         let separate = (self.separate == Some(true)).then(|| (m1, m2, pos12.inverse()));
         let next = Field::next(motion1, motion2);
-        let mut query = Query { next, past, tolerance, joints, separate, ws: self };
+        let clearances = [m1.deviation, m2.deviation].into_iter().filter(|d| *d > 0.0);
+        let reach = clearances.fold(REACH, |r, d| r.min(d * 0.5)).max(MIN_REACH);
+        let mut query = Query { next, past, tolerance, reach, joints, separate, ws: self };
         query.mesh_mesh(pos12, m1, m2);
         query.reduce(again);
     }
@@ -806,16 +816,18 @@ impl Pair {
         self.prepare(ground, again);
         let n = ground.rotation * V3::Z;
         let past = Field::default();
-        let mut query = Query { next, past, tolerance: 0.0, joints: &[], separate: None, ws: self };
+        let mut query =
+            Query { next, past, tolerance: 0.0, reach: REACH, joints: &[], separate: None, ws: self };
         query.plane_mesh(mesh, n, ground.translation.dot(n));
         query.reduce(again);
     }
 }
 
-/// Whether the solids overlap by more than a negligible amount, which depends on the accuracy of the meshes.
+/// Whether the solids overlap by more than a negligible amount.
 pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
-    // Contacts are a little deep too, so it cannot be arbitrarily small.
-    let negligible = (2.0 * m1.deviation.max(m2.deviation)).clamp(0.0015, 0.005);
+    // Contacts are a little deep too, so it cannot be arbitrarily small. The accuracy of the meshes does not matter,
+    // because the chords of a pin are inside of it, and those of a hole are outside.
+    let negligible = 0.0015;
     let rot = Mat3::from_quat(pos12.rotation);
     let abs = rot.abs();
     let pos21 = pos12.inverse();

@@ -282,7 +282,8 @@ function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
       .filter(({ item }) => !model.items[item]!.solid === surface)
       .map(({ node, item }) => {
         const mesh = meshes.get(item)!;
-        const colors = faceColors(model.items[item]!, mesh);
+        const own = model.nodes[node]!.colors.find(([i]) => i === item)?.[1];
+        const colors = faceColors(model.items[item]!, mesh, own);
         const faces = [...colors.keys()].filter((f) => colors[f]![3] < 0.99 === transparent);
         const size = (f: number) => (mesh.faceStarts[f + 1]! - mesh.faceStarts[f]!) * 3;
         return { node, mesh, colors, faces, indices: faces.reduce((n, f) => n + size(f), 0) };
@@ -326,12 +327,12 @@ function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
   return out;
 }
 
-/** Colors of the faces in the order of the mesh. */
-function faceColors(item: ItemInfo, mesh: ItemMesh): Color[] {
+/** Colors of the faces in the order of the mesh, given the color of this occurrence if it has its own. */
+function faceColors(item: ItemInfo, mesh: ItemMesh, own?: Color): Color[] {
   // If the kernel has dropped or divided some of the faces, it is not known which of them is which.
   const exact = mesh.faceIds.at(-1)! + 1 === item.faces;
   const special = new Map(exact ? item.faceColors : []);
-  const common = item.color ?? (exact ? undefined : item.faceColors[0]?.[1]) ?? DEFAULT_COLOR;
+  const common = own ?? item.color ?? (exact ? undefined : item.faceColors[0]?.[1]) ?? DEFAULT_COLOR;
   return [...mesh.faceIds].map((id) => special.get(id) ?? common);
 }
 

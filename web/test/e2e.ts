@@ -417,20 +417,37 @@ try {
   await page.waitForTimeout(100);
   check(String(await camera2()) === String(released), "the camera stops when the buttons are released");
   // A drag that ends before the simulation tells what is being dragged.
-  await page.evaluate(() => {
-    const { canvas } = (window as unknown as Exposed).gerasim.viewer;
-    const send = (type: string, x: number) => {
-      const buttons = type === "pointerup" ? 0 : 2;
-      canvas.dispatchEvent(new PointerEvent(type, { button: 2, buttons, clientX: x, clientY: 450, pointerId: 1 }));
-    };
-    canvas.setPointerCapture = () => {};
-    send("pointerdown", 700);
-    send("pointermove", 800);
-    send("pointerup", 800);
-    delete (canvas as Partial<HTMLElement>).setPointerCapture;
-  });
+  const quickDrag = () =>
+    page.evaluate(() => {
+      const { canvas } = (window as unknown as Exposed).gerasim.viewer;
+      const send = (type: string, x: number) => {
+        const buttons = type === "pointerup" ? 0 : 2;
+        canvas.dispatchEvent(new PointerEvent(type, { button: 2, buttons, clientX: x, clientY: 450, pointerId: 1 }));
+      };
+      canvas.setPointerCapture = () => {};
+      send("pointerdown", 700);
+      send("pointermove", 800);
+      send("pointerup", 800);
+      delete (canvas as Partial<HTMLElement>).setPointerCapture;
+    });
+  await quickDrag();
   await page.waitForTimeout(200);
   check(String(await camera2()) !== String(released), "a quick drag is not lost");
+  // The answer comes after the camera has been moved elsewhere.
+  await page.evaluate(() => {
+    const { navigation } = (window as unknown as Exposed).gerasim.viewer;
+    const { probe } = navigation;
+    navigation.probe = async (x, y) => {
+      navigation.probe = probe;
+      await new Promise((r) => setTimeout(r, 300));
+      return probe(x, y);
+    };
+  });
+  await quickDrag();
+  await look(0);
+  const looked = await camera2();
+  await page.waitForTimeout(600);
+  check(String(await camera2()) === String(looked), "a late answer does not move the camera");
 
   // The parts are too far from each other to be picked in one view, so look at each of them.
   await look(0);
@@ -440,6 +457,20 @@ try {
   const away = Math.atan2(center[1]! - camera[1]!, center[0]! - camera[0]!);
   const wall = await place(socket!, [0.5 * Math.cos(away), 0.5 * Math.sin(away), 5.8]);
   await page.click("#coaxial");
+  // The marks of the features are not a part of the body.
+  const fitted = (id: number) =>
+    page.evaluate((id) => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      viewer.fit([id]);
+      return [viewer.bodies.get(id)!.group.children.length, viewer.camera.position.distanceTo(viewer.navigation.center)] as const;
+    }, id);
+  const unmarked = await fitted(socket!);
+  await look(0);
+  await page.mouse.move(wall.x, wall.y);
+  await page.waitForTimeout(300);
+  const marked = await fitted(socket!);
+  check(marked[0] > unmarked[0] && Math.abs(marked[1] - unmarked[1]) < 1e-6, `the marks do not affect the view: ${marked}; ${unmarked}`);
+  await look(0);
   await page.mouse.click(wall.x, wall.y);
   await page.waitForFunction(() => document.querySelector("#prompt")!.textContent!.includes("moving"), null, { timeout: 3000 });
   await look(400);
