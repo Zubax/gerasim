@@ -408,12 +408,19 @@ impl CollisionMesh {
         &self.cone_dirs[self.cone_start[i] as usize..self.cone_start[i + 1] as usize]
     }
 
-    /// Whether the point is inside of a solid. The mesh has to be closed.
+    /// Whether the point is inside of any of the solids, which may overlap. They have to be closed.
     pub fn contains(&self, p: V3) -> bool {
         // The direction is arbitrary; it is unlikely to pass through an edge.
         let direction = V3::new(0.4319, 0.2713, 0.8602).normalize();
-        let hit = self.raycast(p, direction, f32::MAX);
-        hit.is_some_and(|(_, t)| self.tris[t as usize].n.dot(direction) > 0.0)
+        // Every solid that contains the point is left by the ray one more time than it is entered.
+        let mut balance = 0;
+        self.cast(p, direction, f32::MAX, |distance, t| {
+            if distance > 0.0 {
+                balance += if self.tris[t as usize].n.dot(direction) > 0.0 { 1 } else { -1 };
+            }
+            f32::MAX
+        });
+        balance > 0
     }
 
     /// Whether the surface is within the given distance from the point.
@@ -438,7 +445,16 @@ impl CollisionMesh {
     /// First intersection of a ray with the mesh: distance and triangle.
     pub fn raycast(&self, origin: V3, dir: V3, max: f32) -> Option<(f32, u32)> {
         let mut best = None;
-        let mut limit = max;
+        self.cast(origin, dir, max, |distance, t| {
+            best = Some((distance, t));
+            distance
+        });
+        best
+    }
+
+    /// Reports the intersections of a ray with the triangles. `hit` returns the distance beyond which they
+    /// are not needed anymore.
+    fn cast(&self, origin: V3, dir: V3, mut limit: f32, mut hit: impl FnMut(f32, u32) -> f32) {
         let inv = V3::ONE / dir;
         let mut stack = vec![0_u32];
         while let Some(i) = stack.pop() {
@@ -465,12 +481,10 @@ impl CollisionMesh {
                 let v = dir.dot(q);
                 let d = e2.dot(q);
                 if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && d >= 0.0 && d < limit {
-                    limit = d;
-                    best = Some((d, t));
+                    limit = hit(d, t);
                 }
             }
         }
-        best
     }
 }
 

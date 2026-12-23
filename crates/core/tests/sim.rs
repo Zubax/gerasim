@@ -618,8 +618,8 @@ fn copy(sim: &Sim, bodies: usize, build: impl Fn() -> Sim) -> Sim {
         copy.set_state(id, sim.state(id).unwrap());
         copy.set_fixed(id, sim.body(id).unwrap().fixed);
     }
-    for mate in (0..).map_while(|id| sim.mate(id)) {
-        copy.restore_mate(mate.clone()).unwrap();
+    for id in sim.mates() {
+        copy.restore_mate(sim.mate(id).unwrap().clone()).unwrap();
     }
     for (key, history) in sim.contact_history() {
         copy.restore_contacts(key, history.into_iter());
@@ -1158,4 +1158,95 @@ fn balanced_beam_tips() {
     run(&mut sim, 5.0);
     let x = sim.body(beam).unwrap().rotation * D3::X;
     assert!(x.z.abs() > 0.1, "{x}");
+}
+
+/// A heavy load on a small lock bends it more than what a new mate is considered to hold with.
+#[test]
+fn restores_loaded_lock() {
+    let build = || {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [0.0; 2], 100.0).unwrap();
+        sim.set_fixed(base, true);
+        let bracket = sim.drop_body(block(10.0, 10.0, 2.0), PLASTIC, [15.0, 0.0], 0.0).unwrap();
+        let load = sim.drop_body(block(20.0, 20.0, 20.0), Mass::Total(62.0), [120.0, 0.0], 0.0).unwrap();
+        sim.set_pose(bracket, D3::new(15.0, 0.0, 110.0), DQuat::IDENTITY);
+        sim.set_pose(load, D3::new(115.0, 0.0, 110.0), DQuat::IDENTITY);
+        sim
+    };
+    let mut sim = build();
+    let any = |id| feature(id, V3::ZERO, V3::Z);
+    sim.add_mate(MateKind::Lock, any(0), any(1)).unwrap();
+    sim.add_mate(MateKind::Lock, any(1), any(2)).unwrap();
+    run(&mut sim, 1.0);
+    let mut copy = copy(&sim, 3, build);
+    run(&mut copy, 2.0);
+    assert!((position(&copy, 2).z - position(&sim, 2).z).abs() < 0.01, "{}", position(&copy, 2));
+}
+
+/// Mates that do not define the height must not leave anything under the ground.
+#[test]
+fn parallel_stays_above_ground() {
+    let mut sim = Sim::default();
+    let plate =
+        sim.drop_body(vec![plate_with_hole(20.0, 3.0, 0.0, 10.0, 48)], PLASTIC, [0.0; 2], 0.0).unwrap();
+    let rod = sim.drop_body(vec![cylinder(5.0, -100.0, 100.0, 48)], PLASTIC, [80.0, 0.0], 0.0).unwrap();
+    sim.set_pose(rod, D3::new(80.0, 0.0, 5.0), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2));
+    for point in [0.0, 100.0] {
+        let shaft = axis(rod, V3::Z * point, V3::Z);
+        let mate = sim.add_mate(MateKind::Parallel, axis(plate, V3::ZERO, V3::Z), shaft).unwrap();
+        assert!((position(&sim, rod).z - 100.0).abs() < 0.1, "{point}: {}", position(&sim, rod));
+        sim.remove_mate(mate);
+        sim.set_pose(rod, D3::new(80.0, 0.0, 5.0), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2));
+    }
+}
+
+/// The deepest overlap of the vertices of one of the bodies with the other one, mm.
+fn overlap(sim: &Sim, a: BodyId, b: BodyId) -> f32 {
+    let (a, b) = (sim.body(a).unwrap(), sim.body(b).unwrap());
+    let inside = |v: &V3| {
+        let p = (b.rotation.conjugate() * (a.point(*v) - b.position)).as_vec3();
+        let depth = (0..60).map(|k| 0.001 * 1.2_f32.powi(k)).find(|&d| b.mesh.is_near(p, d));
+        // The ray used by this test may pass through an edge, so check twice.
+        let inside = [V3::ZERO, V3::new(1.0e-3, -2.0e-3, 1.5e-3)].iter().all(|&d| b.mesh.contains(p + d));
+        depth.filter(|_| inside).unwrap_or(0.0)
+    };
+    a.mesh.verts.iter().map(inside).fold(0.0, f32::max)
+}
+
+/// The rims of a pin and its hole cross each other at many places while the user is looking for the hole. The
+/// contacts pass from one edge to another all the time, and none of them may be lost.
+#[test]
+fn hunting_for_a_hole() {
+    for (washer, clearance) in [(false, 0.1), (true, 0.1), (false, -0.05), (true, -0.05)] {
+        for k in 0..15 {
+            let mut seed = 1000 + k as u64;
+            let mut random = |range: f64| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                range * ((seed >> 33) as f64 / (1_u64 << 30) as f64 - 1.0)
+            };
+            let (r, n) = (8.0, segments(8.0, 0.01));
+            let hole = |h: f32| vec![plate_with_hole(1.5 * r, r + clearance, 0.0, h, n)];
+            let pin = || vec![cylinder(r, 0.0, 40.0, n)];
+            let mut sim = Sim::default();
+            let (base, tool) = if washer { (pin(), hole(4.0)) } else { (hole(16.0), pin()) };
+            let base = sim.drop_body(base, Mass::Density(7800.0), [0.0; 2], 0.0).unwrap();
+            sim.set_fixed(base, true);
+            let tool = sim.drop_body(tool, Mass::Density(7800.0), [0.0; 2], 3.0).unwrap();
+            let start = position(&sim, tool);
+            let tilt = DQuat::from_scaled_axis(D3::new(random(0.08), random(0.08), random(3.0)));
+            sim.set_pose(tool, start + D3::Z, tilt);
+            sim.grab(tool, V3::ZERO);
+            sim.grip(k % 3 > 0);
+            for step in 0..600 {
+                if step % 60 == 0 {
+                    sim.move_grab(start + D3::new(random(2.4), random(2.4), -6.0 + random(4.0)));
+                }
+                sim.step();
+                if step % 4 == 0 {
+                    let depth = overlap(&sim, base, tool).max(overlap(&sim, tool, base));
+                    assert!(depth < 0.1, "washer {washer}, {clearance}, {k}, step {step}: {depth}");
+                }
+            }
+        }
+    }
 }

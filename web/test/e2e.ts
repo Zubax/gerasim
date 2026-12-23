@@ -47,7 +47,9 @@ function makePanelAndKnob(): string[] {
   return save({ panel: kernel.makeCompound(parts), knob });
 }
 
-/** An assembly of two components that has a solid of its own; the shapes are not real. */
+/**
+ * An assembly of two components that has a solid of its own, next to an empty component. The shapes are not real.
+ */
 const ASSEMBLY = `ISO-10303-21;HEADER;ENDSEC;DATA;
   #1=PRODUCT('asm','asm','',());#2=PRODUCT_DEFINITION_FORMATION('','',#1);#3=PRODUCT_DEFINITION('','',#2,$);
   #4=PRODUCT_DEFINITION_SHAPE('','',#3);#5=SHAPE_DEFINITION_REPRESENTATION(#4,#6);
@@ -55,6 +57,10 @@ const ASSEMBLY = `ISO-10303-21;HEADER;ENDSEC;DATA;
   #11=PRODUCT('part','part','',());#12=PRODUCT_DEFINITION_FORMATION('','',#11);#13=PRODUCT_DEFINITION('','',#12,$);
   #14=PRODUCT_DEFINITION_SHAPE('','',#13);#15=SHAPE_DEFINITION_REPRESENTATION(#14,#16);
   #16=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#30,#50),#90);
+  #17=PRODUCT('sketch','sketch','',());#18=PRODUCT_DEFINITION_FORMATION('','',#17);
+  #19=PRODUCT_DEFINITION('','',#18,$);#20=NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','sketch','',#73,#19,$);
+  #70=PRODUCT('top','top','',());#71=PRODUCT_DEFINITION_FORMATION('','',#70);#73=PRODUCT_DEFINITION('','',#71,$);
+  #74=NEXT_ASSEMBLY_USAGE_OCCURRENCE('4','asm','',#73,#3,$);
   #21=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','left','',#3,#13,$);
   #22=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','right','',#3,#13,$);
   #30=AXIS2_PLACEMENT_3D('',#60,$,$);#40=MANIFOLD_SOLID_BREP('',#51);#50=MANIFOLD_SOLID_BREP('',#51);

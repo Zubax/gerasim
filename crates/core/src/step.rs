@@ -446,6 +446,8 @@ pub struct Item {
     bulging: bool,
     /// Several outermost vertices.
     pub samples: Vec<DVec3>,
+    /// One of the vertices, if there are any.
+    pub probe: Option<DVec3>,
     /// Red, green, blue, and opacity.
     pub color: Option<[f32; 4]>,
     /// Colors of the individual faces by their index.
@@ -767,12 +769,20 @@ impl Model {
                 let Some(start) = f.body(id) else { continue };
                 item.bytes += statement_end(&f.text, start).map_or(0, |e| e - start) + 12;
                 match word(&f.text, start) {
-                    b"VERTEX_POINT" => f.vertex(id).into_iter().for_each(|p| add(p, &mut outermost)),
+                    b"VERTEX_POINT" => {
+                        if let Some(p) = f.vertex(id) {
+                            item.probe = Some(p * item.scale);
+                            add(p, &mut outermost);
+                        }
+                    }
                     // Faceted models have no edges.
                     b"POLY_LOOP" => {
                         let e = f.entity(id);
                         let points = e.first().get(1).map_or(&[][..], |a| a.list());
-                        points.iter().filter_map(|p| f.point(p.id()?)).for_each(|p| add(p, &mut outermost));
+                        for p in points.iter().filter_map(|p| f.point(p.id()?)) {
+                            item.probe = Some(p * item.scale);
+                            add(p, &mut outermost);
+                        }
                     }
                     b"EDGE_CURVE" => {
                         let mut extremes = vec![];
@@ -1001,6 +1011,7 @@ fn new_item(f: &File, id: Id, context: Id, scale: f64) -> Item {
         hi: DVec3::ZERO,
         bulging: false,
         samples: vec![],
+        probe: None,
         color: None,
         face_colors: vec![],
         detail: false,

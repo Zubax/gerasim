@@ -63,9 +63,19 @@ const MOVE_KEYS: Record<string, [number, number]> = {
   ArrowRight: [1, 0],
 };
 
-/** The CAD kernel is large, so it is prepared in advance. */
-const kernel = loadKernel();
-kernel.catch(() => {}); // Reported when it is needed.
+let kernel: Promise<WebAssembly.Module> | null = null;
+
+/** The next call tries again after a failure. */
+function getKernel(): Promise<WebAssembly.Module> {
+  kernel ??= loadKernel().catch((error: unknown) => {
+    kernel = null;
+    throw error;
+  });
+  return kernel;
+}
+
+// The CAD kernel is large, so it is prepared in advance. Failures are reported when it is needed.
+getKernel().catch(() => {});
 
 // Without this, there is no shared memory and nothing would work.
 if (!crossOriginIsolated) {
@@ -203,7 +213,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
     }
   };
   request({ type: "open", file });
-  kernel.then(
+  getKernel().then(
     (module) => request({ type: "kernel", module }),
     () => fail("cannot load the CAD kernel"),
   );

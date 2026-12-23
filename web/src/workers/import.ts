@@ -186,7 +186,11 @@ function groups(split: Split): Group[] {
     return all.flatMap((n) => members(n).map((m) => ({ name: model.nodes[n]!.name, members: [m] })));
   }
   const children = new Map<number | null, number[]>();
+  // The parents come first. The components without solids, such as sketches, do not count.
+  const filled = model.nodes.map((node) => node.items.length > 0);
+  for (let i = filled.length - 1; i > 0; i--) if (filled[i]) filled[model.nodes[i]!.parent ?? 0] = true;
   model.nodes.forEach((node, i) => {
+    if (!filled[i]) return;
     const list = children.get(node.parent) ?? [];
     list.push(i);
     children.set(node.parent, list);

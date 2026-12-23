@@ -18,6 +18,7 @@ export async function importStep(path: string, details: boolean, workers = 10) {
   const chunks = info.chunks.filter((c) => details || !info.items[c[0]!]!.detail);
   const meshes: (ItemMesh | null)[] = new Array(info.items.length).fill(null);
   let next = 0;
+  let retries = 0;
   await Promise.all(
     Array.from({ length: Math.min(workers, chunks.length) }, async () => {
       const worker = new Worker(new URL("./kernel-worker.js", import.meta.url));
@@ -31,15 +32,22 @@ export async function importStep(path: string, details: boolean, workers = 10) {
         });
         const reply = await new Promise<(ItemMesh | null)[]>((ok, fail) => {
           worker.once("error", fail);
-          worker.once("message", (reply) => {
+          const receive = (reply: { retry: number } | { meshes: (ItemMesh | null)[] }) => {
+            if ("retry" in reply) {
+              retries++;
+              worker.postMessage(file.extract(new Uint32Array([chunk[reply.retry]!])));
+              return;
+            }
             worker.off("error", fail);
-            ok(reply);
-          });
+            worker.off("message", receive);
+            ok(reply.meshes);
+          };
+          worker.on("message", receive);
         });
         chunk.forEach((item, k) => (meshes[item] = reply[k]!));
       }
       await worker.terminate();
     }),
   );
-  return { file, info, meshes, parsed, total: performance.now() - t0 };
+  return { file, info, meshes, parsed, retries, total: performance.now() - t0 };
 }

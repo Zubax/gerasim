@@ -21,8 +21,8 @@ const CONTACTS_PERIOD = 30;
 let world: World;
 let stepTime: number;
 let shared: ReturnType<typeof sharedPoses>;
+/** Including the removed ones. */
 let numBodies = 0;
-let numMates = 0;
 let paused = false;
 let showContacts = false;
 /** The next `tick` is going to be called by the timer or by the message channel. */
@@ -132,13 +132,9 @@ const api: PhysicsApi = {
   },
   removeBody: (id) => world.remove_body(id),
   snapshot() {
-    const ids = Array.from({ length: numBodies }, (_, id) => id).filter((id) => world.state(id).length);
-    const mates = new Map<number, SavedMate>();
-    for (let id = 0; id < numMates; id++) {
-      const state = world.mate(id);
-      if (state) mates.set(id, JSON.parse(state));
-    }
-    return { states: new Map(ids.map((id) => [id, [...world.state(id)]])), mates, contacts: world.contact_history() };
+    const states = new Map([...world.bodies()].map((id) => [id, [...world.state(id)]]));
+    const mates = new Map([...world.mates()].map((id): [number, SavedMate] => [id, JSON.parse(world.mate(id)!)]));
+    return { states, mates, contacts: world.contact_history() };
   },
   restore({ files, bodies, mates, contacts }, replaced) {
     reserve(bodies.length);
@@ -153,11 +149,9 @@ const api: PhysicsApi = {
         world.set_fixed(id, fixed);
         world.set_pickable(id, visible);
       }
-      const mateIds = mates.map((m) => {
-        const id = world.restore_mate(JSON.stringify({ ...m, bodies: m.bodies.map((i) => ids[i]) }));
-        numMates = id + 1;
-        return id;
-      });
+      const mateIds = mates.map((m) =>
+        world.restore_mate(JSON.stringify({ ...m, bodies: m.bodies.map((i) => ids[i]) })),
+      );
       for (let i = 0; i < contacts.length; ) {
         const [a, b, count] = contacts.subarray(i, i + 3) as unknown as [number, number, number];
         world.restore_contacts(ids[a]!, ids[b]!, contacts.subarray(i + 3, i + 3 + 7 * count));
@@ -191,9 +185,7 @@ const api: PhysicsApi = {
   release: () => world.release(),
   addMate({ kind, a, b }) {
     const feature = (f: typeof a) => new Float32Array([...f.point, ...f.direction]);
-    const id = world.add_mate(kind, a.body, feature(a), a.facing, b.body, feature(b), b.facing);
-    numMates = id + 1;
-    return id;
+    return world.add_mate(kind, a.body, feature(a), a.facing, b.body, feature(b), b.facing);
   },
   flipMate: (id) => world.flip_mate(id),
   setMateDistance: (id, distance) => world.set_mate_distance(id, distance),

@@ -93,7 +93,7 @@ impl StepFile {
                     faces: i.faces,
                     color: i.color,
                     face_colors: &i.face_colors,
-                    probe: i.samples.first().map(|p| p.to_array()),
+                    probe: i.probe.map(|p| p.to_array()),
                     detail: i.detail,
                 })
                 .collect(),
@@ -152,6 +152,7 @@ struct MateState {
     distance: f64,
     normals: [Option<[f32; 3]>; 2],
     lock: [f64; 4],
+    settling: bool,
 }
 
 fn v3(v: &[f32]) -> V3 {
@@ -241,6 +242,16 @@ impl World {
 
     pub fn set_fixed(&mut self, id: u32, fixed: bool) {
         self.sim.set_fixed(id, fixed);
+    }
+
+    /// Identifiers of all bodies.
+    pub fn bodies(&self) -> Vec<u32> {
+        self.sim.bodies().collect()
+    }
+
+    /// Identifiers of all mates.
+    pub fn mates(&self) -> Vec<u32> {
+        self.sim.mates().collect()
     }
 
     /// Position and rotation of the body, the same at the previous step, linear and angular velocity.
@@ -350,6 +361,7 @@ impl World {
             distance: m.distance,
             normals: m.normals.map(|n| n.map(|n| n.to_array())),
             lock: m.lock.to_array(),
+            settling: m.settling,
         };
         Ok(Some(serde_json::to_string(&state)?))
     }
@@ -365,7 +377,7 @@ impl World {
             distance: m.distance,
             normals: m.normals.map(|n| n.map(V3::from_array)),
             lock: DQuat::from_array(m.lock),
-            settling: true,
+            settling: m.settling,
         };
         self.sim.restore_mate(mate).map_err(JsError::new)
     }

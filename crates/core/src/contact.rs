@@ -6,10 +6,10 @@
 //! known from the separating axis method). No convex decomposition or voxelization is involved, so the
 //! accuracy is that of the tessellation.
 //!
-//! A penetrating pair is ambiguous when seen locally, so deep penetration is accepted only if the
-//! features were not penetrating at the previous step, or if a similar contact already existed. This
-//! doubles as continuous collision detection, and it lets the parts that are modeled overlapping pass
-//! through each other instead of exploding.
+//! A penetrating pair is ambiguous when seen locally, so it is accepted only if the features were not
+//! penetrating at the previous step, or if a similar contact already existed, or if the shapes really overlap
+//! there although they were separate initially. This doubles as continuous collision detection, and it lets
+//! the parts that are modeled overlapping pass through each other instead of exploding.
 
 use crate::geom::{CollisionMesh, EdgeKind, NONE, Node, Tri, V3};
 use glam::{Mat3, Quat};
@@ -42,6 +42,10 @@ const HISTORY_RADIUS: f32 = 1.0;
 const HISTORY_DEPTH: f32 = 0.02;
 /// Deepest penetration that the bodies are pushed out of, mm. Normally it is a few micrometers.
 const MAX_DEPTH: f32 = 2.0;
+/// Deepest penetration at which a contact that has not been noticed in time may appear, mm.
+const MAX_LOST_DEPTH: f32 = 0.5;
+/// How often to check if the shapes that used to overlap have been separated, steps.
+const RECHECK_PERIOD: u32 = 60;
 
 /// Transform from the frame of the second shape to that of the first one.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -119,6 +123,8 @@ struct Candidate {
     fid: [u32; 2],
     /// The contact is implied by the vertex being next to a concave corner.
     corner: bool,
+    /// The features are only in contact if they are extended more than usually, see `reach`.
+    extended: bool,
     /// See `Tri::half_width`.
     half_width: f32,
 }
@@ -142,9 +148,12 @@ pub struct Pair {
     past: Vec<Past>,
     /// Penetration at the previous step.
     past_depth: f32,
-    /// Relative pose for which the candidates were found, and their original distances.
+    /// The shapes have been seen not overlapping, so any overlap is a contact. Unknown at first.
+    separate: Option<bool>,
+    /// Number of steps until the overlap is checked for again.
+    recheck: u32,
+    /// Relative pose for which the candidates were found.
     anchor: Option<Pose>,
-    anchor_dist: Vec<f32>,
     stack: Vec<(u32, u32)>,
     clusters: Vec<(V3, Vec<u32>)>,
 }
@@ -195,6 +204,9 @@ struct Query<'a> {
     /// See `CONE_TOLERANCE`.
     tolerance: f32,
     joints: &'a [Joint],
+    /// The shapes along with the pose of the first one relative to the second one, if any overlap between
+    /// them is a contact.
+    separate: Option<(&'a CollisionMesh, &'a CollisionMesh, Pose)>,
     ws: &'a mut Pair,
 }
 
@@ -205,8 +217,9 @@ impl Query<'_> {
         {
             return;
         }
-        if c.dist < -BIRTH_DEPTH && c.past_dist < -BIRTH_DEPTH {
-            if c.dist < -MAX_DEPTH {
+        let deep = c.dist < -BIRTH_DEPTH && c.past_dist < -BIRTH_DEPTH;
+        if deep || c.extended {
+            if deep && c.dist < -MAX_DEPTH {
                 return;
             }
             let r = HISTORY_RADIUS + self.past.at(c.p1).length();
@@ -220,11 +233,18 @@ impl Query<'_> {
                 d.length_squared() < r * r || d.dot(c.n).abs() < HISTORY_DEPTH
             };
             let known = |p: &Past| p.n.dot(c.n) > 0.98 && near(p) && same_depth(p);
-            if !self.ws.past.iter().any(known) {
+            if !self.ws.past.iter().any(known) && !self.is_overlap(&c) {
                 return;
             }
         }
         self.ws.candidates.push(c);
+    }
+
+    /// Whether there is an actual overlap between the features that could not have been there initially.
+    fn is_overlap(&self, c: &Candidate) -> bool {
+        let Some((m1, m2, pos21)) = self.separate.filter(|_| c.dist > -MAX_LOST_DEPTH) else { return false };
+        let middle = c.p1 + c.n * (c.dist / 2.0);
+        m1.contains(middle) && m2.contains(pos21.point(middle))
     }
 
     fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh) {
@@ -315,7 +335,7 @@ impl Query<'_> {
                 && d1[i] < hi
                 && d1[i] > lo
                 && supports(m1.cone(v), n2)
-                && let Some(corner) = inside(t1.v[i], &v2, n2, &t2.edge_kind, d1[i])
+                && let Some(Location { corner, extended }) = inside(t1.v[i], &v2, n2, &t2.edge_kind, d1[i])
             {
                 let fid = [FID_VERTEX | v, FID_FACE | t2.patch];
                 let (p1, n, dist) = (t1.v[i], -n2, d1[i]);
@@ -323,7 +343,7 @@ impl Query<'_> {
                 let base = v2[0] + self.past.at(v2[0]);
                 let past_dist = (p1 - base).dot(n2 + self.past.linear * n2);
                 let half_width = t2.half_width;
-                self.push(Candidate { p1, n, dist, past_dist, fid, corner, half_width });
+                self.push(Candidate { p1, n, dist, past_dist, fid, corner, extended, half_width });
             }
         }
         let n1_in2 = *inv * t1.n;
@@ -333,14 +353,14 @@ impl Query<'_> {
                 && d2[i] < hi
                 && d2[i] > lo
                 && supports(m2.cone(v), n1_in2)
-                && let Some(corner) = inside(v2[i], &t1.v, t1.n, &t1.edge_kind, d2[i])
+                && let Some(Location { corner, extended }) = inside(v2[i], &t1.v, t1.n, &t1.edge_kind, d2[i])
             {
                 let fid = [FID_FACE | t1.patch, FID_VERTEX | v];
                 let p1 = v2[i] - t1.n * d2[i];
                 let dist = d2[i];
                 let past_dist = dist + self.past.at(v2[i]).dot(t1.n);
                 let half_width = t1.half_width;
-                self.push(Candidate { p1, n: t1.n, dist, past_dist, fid, corner, half_width });
+                self.push(Candidate { p1, n: t1.n, dist, past_dist, fid, corner, extended, half_width });
             }
         }
         if t1.own_e == [NONE; 3] || t2.own_e == [NONE; 3] {
@@ -358,14 +378,15 @@ impl Query<'_> {
                     continue;
                 }
                 let f = &m1.edges[e1 as usize];
-                if let Some((p1, n, dist)) = edge_edge(f.a, f.b, f.n0, f.n1, c, d, g0, g1, tolerance)
+                if let Some((p1, n, dist, extended)) =
+                    edge_edge(f.a, f.b, f.n0, f.n1, c, d, g0, g1, tolerance)
                     && dist < hi
                     && dist > lo
                 {
                     let fid = [FID_EDGE | e1, FID_EDGE | e2];
                     let past_dist = dist + self.past.at(p1).dot(n);
                     let half_width = f.half_width.max(g.half_width);
-                    self.push(Candidate { p1, n, dist, past_dist, fid, corner: false, half_width });
+                    self.push(Candidate { p1, n, dist, past_dist, fid, corner: false, extended, half_width });
                 }
             }
         }
@@ -427,6 +448,7 @@ impl Query<'_> {
                             past_dist,
                             fid,
                             corner: false,
+                            extended: false,
                             half_width: 0.0,
                         });
                     }
@@ -492,8 +514,6 @@ impl Query<'_> {
         ws.past.clear();
         ws.past.extend(ws.candidates.iter().map(|c| Past { p1: c.p1, n: c.n, dist: c.dist }));
         ws.past_depth = ws.candidates.iter().map(|c| -c.dist).fold(0.0, f32::max);
-        ws.anchor_dist.clear();
-        ws.anchor_dist.extend(ws.candidates.iter().map(|c| c.dist));
     }
 }
 
@@ -542,12 +562,29 @@ fn extremes(all: &[Candidate], members: &[u32], normal: V3, is_old: impl Fn(&Can
     picked
 }
 
+/// How far beyond their boundaries the features at the given distance from each other may be in contact, mm.
+/// The places where the adjacent features take over are farther apart if they penetrate each other. This only
+/// applies to the existing contacts, otherwise a pin could not enter a tight hole.
+fn reach(dist: f32) -> f32 {
+    REACH + (-dist).clamp(0.0, HISTORY_DEPTH)
+}
+
+/// How a point is located relative to a face.
+#[derive(Copy, Clone, Debug, Default)]
+struct Location {
+    /// See `Candidate::corner`.
+    corner: bool,
+    /// See `Candidate::extended`.
+    extended: bool,
+}
+
 /// Tests if the projection of a point on the plane of a triangle falls inside of it.
 /// If the point is below the triangle, it is also accepted slightly behind a concave edge, where it is
-/// necessarily inside of the solid; the result is then `Some(true)`.
+/// necessarily inside of the solid.
 #[inline]
-fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Option<bool> {
+fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Option<Location> {
     let mut corner = false;
+    let reach = reach(dist);
     // Distance to the nearest of the edges that the point is beyond.
     let mut nearest = f32::INFINITY;
     for i in 0..3 {
@@ -559,7 +596,7 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Optio
             continue;
         }
         let d = d / out.length();
-        if d <= REACH {
+        if d <= reach {
             // Next to a sharp corner, the point may be far from the edge while being close to its line.
             let length = e.length();
             let along = r.dot(e) / length;
@@ -570,11 +607,15 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32) -> Optio
             return None;
         }
     }
-    (nearest <= REACH || nearest == f32::INFINITY).then_some(corner)
+    if nearest == f32::INFINITY {
+        return Some(Location { corner, extended: false });
+    }
+    (nearest <= reach).then_some(Location { corner, extended: nearest > REACH })
 }
 
 /// Contact between two convex edges with the given adjacent face normals.
-/// Returns the point on the first edge, the normal from the first to the second, and the distance.
+/// Returns the point on the first edge, the normal from the first to the second, the distance, and whether
+/// the edges are extended, see `Candidate::extended`.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn edge_edge(
@@ -587,7 +628,7 @@ fn edge_edge(
     m0: V3,
     m1: V3,
     tolerance: f32,
-) -> Option<(V3, V3, f32)> {
+) -> Option<(V3, V3, f32, bool)> {
     let (u, v, w) = (b - a, d - c, c - a);
     let cross = u.cross(v);
     let sq = cross.length_squared();
@@ -597,11 +638,6 @@ fn edge_edge(
     }
     let s = w.cross(v).dot(cross) / sq;
     let t = w.cross(u).dot(cross) / sq;
-    // The edges may meet exactly at their ends, where the rounding errors must not separate them.
-    let beyond = |x: f32| (x - 1.0).max(-x);
-    if beyond(s) * u.length() > REACH || beyond(t) * v.length() > REACH {
-        return None;
-    }
     let mut n = cross / sq.sqrt();
     if n.dot(n0 + n1) < 0.0 {
         n = -n;
@@ -617,9 +653,13 @@ fn edge_edge(
     if !within(n, n0, n1, u) || !within(-n, m0, m1, v) {
         return None;
     }
-    let p1 = a + u * s;
-    let p2 = c + v * t;
-    Some((p1, n, (p2 - p1).dot(n)))
+    let dist = w.dot(n);
+    // The contact must not be lost when it passes from one edge to the next one, so consider the distance from
+    // the end of one edge to the line of the other one. It is much shorter than along the edge if they are
+    // almost parallel, as the rims of a pin and its hole are.
+    let beyond = |x: f32| (x - 1.0).max(-x);
+    let beyond = (beyond(s) * u.length()).max(beyond(t) * v.length()) * sq.sqrt() / (u.length() * v.length());
+    (beyond <= reach(dist)).then(|| (a + u * s.clamp(0.0, 1.0), n, dist, beyond > REACH))
 }
 
 impl Pair {
@@ -678,9 +718,18 @@ impl Pair {
             return;
         }
         self.prepare(pos12, again);
+        if self.separate != Some(true) {
+            if self.recheck == 0 {
+                self.separate = Some(!intersect(m1, m2, pos12));
+                self.recheck = RECHECK_PERIOD;
+            }
+            self.recheck -= 1;
+        }
         let past = Field::past(past12, pos12);
         let tolerance = CONE_TOLERANCE + motion1.turn.length() + motion2.turn.length();
-        let mut query = Query { next: Field::next(motion1, motion2), past, tolerance, joints, ws: self };
+        let separate = (self.separate == Some(true)).then(|| (m1, m2, pos12.inverse()));
+        let next = Field::next(motion1, motion2);
+        let mut query = Query { next, past, tolerance, joints, separate, ws: self };
         query.mesh_mesh(pos12, m1, m2);
         query.reduce(again);
     }
@@ -703,8 +752,9 @@ impl Pair {
         if bound(&moved) > REUSE_DRIFT || bound(next) > REUSE_MOTION {
             return false;
         }
-        for (c, dist) in self.candidates.iter_mut().zip(&self.anchor_dist) {
-            c.dist = dist + moved.at(c.p1).dot(c.n);
+        // The original distances are still there.
+        for (c, past) in self.candidates.iter_mut().zip(&self.past) {
+            c.dist = past.dist + moved.at(c.p1).dot(c.n);
         }
         for c in &mut self.contacts {
             if let Ok(i) = self.candidates.binary_search_by_key(&c.fid, |c| c.fid) {
@@ -746,7 +796,8 @@ impl Pair {
         }
         self.prepare(ground, again);
         let n = ground.rotation * V3::Z;
-        let mut query = Query { next, past: Field::default(), tolerance: 0.0, joints: &[], ws: self };
+        let past = Field::default();
+        let mut query = Query { next, past, tolerance: 0.0, joints: &[], separate: None, ws: self };
         query.plane_mesh(mesh, n, ground.translation.dot(n));
         query.reduce(again);
     }

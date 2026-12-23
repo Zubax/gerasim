@@ -623,7 +623,20 @@ impl Sim {
 
     /// Finds how to move the bodies such that the faces meet.
     fn place_face(&self, mate: &Mate, new: bool) -> Option<(Mate, Placement)> {
-        let nearest = self.bring(mate)?;
+        let mut nearest = self.bring(mate)?;
+        // Raise it above the ground along whatever direction is available.
+        let depth = -self.lowest(&nearest);
+        if depth > 0.01 {
+            let normal = self.placed(mate.bodies[0], &nearest)?.1 * mate.axes[0].as_dvec3();
+            let up =
+                if mate.kind == MateKind::Parallel { D3::Z } else { D3::Z.reject_from_normalized(normal) };
+            if up.z > 0.1 {
+                nearest.shift += up * (depth / up.z);
+            }
+            if !self.permits(&nearest) {
+                return None;
+            }
+        }
         if self.obstacles(&nearest).is_empty() {
             return Some((Mate { settling: false, ..mate.clone() }, nearest));
         }
@@ -836,16 +849,23 @@ impl Sim {
             })
     }
 
+    pub fn bodies(&self) -> impl Iterator<Item = BodyId> {
+        self.bodies.iter().enumerate().filter(|(_, b)| b.is_some()).map(|(id, _)| id as BodyId)
+    }
+
+    pub fn mates(&self) -> impl Iterator<Item = MateId> {
+        self.mates.iter().enumerate().filter(|(_, m)| m.is_some()).map(|(id, _)| id as MateId)
+    }
+
     pub fn mate(&self, id: MateId) -> Option<&Mate> {
         self.mates.get(id as usize)?.as_ref()
     }
 
     /// Adds a mate obtained from `mate` earlier. The bodies are not moved.
     pub fn restore_mate(&mut self, mate: Mate) -> Result<MateId, &'static str> {
-        let place = self.place(&mate).ok_or("no such body")?;
-        let settling = !mate.holds(place);
+        self.place(&mate).ok_or("no such body")?;
         self.reconsider(mate.bodies);
-        self.mates.push(Some(Mate { settling, ..mate }));
+        self.mates.push(Some(mate));
         Ok(self.mates.len() as MateId - 1)
     }
 
