@@ -96,7 +96,7 @@ function report(idle: boolean, now: number): void {
 }
 
 function reserve(count: number): void {
-  if (numBodies + count > MAX_BODIES) throw new Error("there are too many bodies, reload the page");
+  if (numBodies + count > MAX_BODIES) throw new Error("too many bodies, reload the page");
 }
 
 function addBody(

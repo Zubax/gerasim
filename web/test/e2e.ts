@@ -194,13 +194,13 @@ try {
     }
     await page.keyboard.up("Shift");
     const hint = await page.textContent("#prompt");
-    check(hint!.includes("the part that stays"), "a modified click does nothing while mating");
+    check(hint!.includes("stationary"), "a modified click does nothing while mating");
     for (let k = 0; k < 400 && picks < 2; k++) {
       const [r, a] = [5 * Math.sqrt(k), k * 2.4];
       await page.mouse.click(view.width / 2 + 3.5 * r * Math.cos(a), view.height / 2 + 1.5 * r * Math.sin(a));
       await page.waitForTimeout(25);
       if (await page.locator("#mates li").count()) picks = 2;
-      else if ((await page.textContent("#prompt"))!.includes("the part that moves")) picks = 1;
+      else if ((await page.textContent("#prompt"))!.includes("moving")) picks = 1;
     }
     check(picks === 2, "two parts can be locked");
     await atRest();
@@ -224,7 +224,7 @@ try {
   }
   await page.keyboard.up("Shift");
   await page.waitForSelector("#prompt:not([hidden])", { timeout: 3000 });
-  check((await page.textContent("#prompt"))!.startsWith("Shift + click to release"), "the part is held");
+  check((await page.textContent("#prompt"))!.startsWith("Shift+click: release"), "the part is held");
   for (let k = 1; k <= 20; k++) await page.mouse.move(cx + k * 8, cy - k * 9);
   await page.waitForTimeout(900);
   await shot("hanging");
@@ -426,7 +426,7 @@ try {
   const wall = await place(socket!, [0.5 * Math.cos(away), 0.5 * Math.sin(away), 5.8]);
   await page.click("#coaxial");
   await page.mouse.click(wall.x, wall.y);
-  await page.waitForFunction(() => document.querySelector("#prompt")!.textContent!.includes("the part that moves"), null, { timeout: 3000 });
+  await page.waitForFunction(() => document.querySelector("#prompt")!.textContent!.includes("moving"), null, { timeout: 3000 });
   await look(400);
   await page.waitForTimeout(50);
   const end = await place(pin!, [0, 0, 5]);
@@ -555,7 +555,7 @@ try {
   await page.setInputFiles("#files", assembly);
   await page.waitForSelector("dialog.import button.primary:enabled", { timeout: 20000 });
   const options = await page.locator("dialog.import .option").allTextContents();
-  check(options.includes("One body per component (3)"), `components are counted: ${options.slice(-2).join(", ")}`);
+  check(options.includes("Per component (3)"), `components are counted: ${options.slice(-2).join(", ")}`);
   await page.locator("dialog.import").getByText("Cancel").click();
 
   // A scene that cannot be restored leaves the current one alone.
@@ -578,7 +578,7 @@ try {
   writeFileSync(wrong, "ISO-10303-21;");
   await page.setInputFiles("#scene-file", wrong);
   const complaint = await page.textContent(".toast.error", { timeout: 5000 });
-  check(complaint!.includes("this is not a scene") && (await parts()) === 2, `a wrong file is rejected: ${complaint}`);
+  check(complaint!.includes("not a valid scene") && (await parts()) === 2, `a wrong file is rejected: ${complaint}`);
 
   // A server that does not send the headers.
   const plain = createServer((request, response) => {

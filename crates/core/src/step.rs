@@ -80,7 +80,7 @@ impl File {
         let header = find(b"HEADER;", 0).ok_or("not a STEP file")?;
         let data = find(b"DATA;", header).ok_or("no data section in the STEP file")?;
         if text.len() > u32::MAX as usize {
-            return Err("the STEP file is too large".into());
+            return Err("the file is too large".into());
         }
         let mut offsets = vec![0; text.len() / 32];
         let mut index: HashMap<_, Vec<Id>> = HashMap::new();
@@ -520,12 +520,13 @@ impl Model {
     /// finds its details that do not actually lie on or inside of it.
     pub fn detached(&self, host: (u32, u32), mesh: &CollisionMesh) -> Vec<u32> {
         let from_root = self.nodes[host.0 as usize].placement.inverse();
+        let thickness = (self.detail_thickness * scale_of(&from_root)) as f32;
         let mut out: Vec<u32> = vec![];
         for (node, item) in self.hosts.iter().filter(|h| h.host == host).map(|h| h.detail) {
             let m = from_root * self.nodes[node as usize].placement;
             let attached = |p: &DVec3| {
                 let p = m.transform_point3(*p).as_vec3();
-                mesh.is_near(p, self.detail_thickness as f32) || mesh.contains(p)
+                mesh.is_near(p, thickness) || mesh.contains(p)
             };
             if !self.items[item as usize].samples.iter().all(attached) {
                 out.push(item);
@@ -568,14 +569,15 @@ impl Model {
             let fits = |s: &&&Occurrence| (s.lo - margin).cmple(lo).all() && (s.hi + margin).cmpge(hi).all();
             solids[start..].iter().find(fits).map(|s| s.id)
         };
-        let thin = |i: u32| {
+        let thin = |(node, i): (u32, u32)| {
             let item = &self.items[i as usize];
-            !item.bulging && (item.hi - item.lo).min_element() < thickness
+            let scale = scale_of(&self.nodes[node as usize].placement);
+            !item.bulging && (item.hi - item.lo).min_element() * scale < thickness
         };
 
         let mut hosts: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
         for siblings in all.chunk_by(|a, b| a.id.0 == b.id.0) {
-            let details: Vec<&Occurrence> = siblings.iter().filter(|o| thin(o.id.1)).collect();
+            let details: Vec<&Occurrence> = siblings.iter().filter(|o| thin(o.id)).collect();
             // Parts of the same component most likely belong to the same host.
             let lo = details.iter().fold(DVec3::INFINITY, |a, o| a.min(o.lo));
             let hi = details.iter().fold(DVec3::NEG_INFINITY, |a, o| a.max(o.hi));
@@ -626,7 +628,7 @@ impl Model {
                 same.entry(b).or_default().push(a);
             }
         }
-        for list in reps.values_mut() {
+        let expand = |list: &mut Vec<Id>| {
             let mut i = 0;
             while i < list.len() {
                 for &r in same.get(&list[i]).into_iter().flatten() {
@@ -636,7 +638,8 @@ impl Model {
                 }
                 i += 1;
             }
-        }
+        };
+        reps.values_mut().for_each(expand);
 
         // Component occurrence -> relationship that places it.
         let mut placed: HashMap<Id, Id> = HashMap::new();
@@ -703,7 +706,9 @@ impl Model {
                     match f.type_name(item) {
                         b"MAPPED_ITEM" => {
                             if let Some((rep, m)) = mapped_item(f, item, scale, &mut scales) {
-                                queue.push((rep, at * m, level + 1));
+                                let mut mapped = vec![rep];
+                                expand(&mut mapped);
+                                queue.extend(mapped.into_iter().map(|rep| (rep, at * m, level + 1)));
                             }
                         }
                         b"MANIFOLD_SOLID_BREP"
@@ -729,7 +734,7 @@ impl Model {
             }
         }
         if self.items.is_empty() {
-            return Err("no solids found in the STEP file".into());
+            return Err("no solids found".into());
         }
         Ok(())
     }
@@ -956,6 +961,11 @@ impl Model {
         let (lo, hi) = self.extent();
         (hi.distance(lo) * 1.0e-4 * complexity).clamp(0.005, 1.0)
     }
+}
+
+/// Uniform scale of a placement.
+fn scale_of(placement: &DMat4) -> f64 {
+    placement.determinant().abs().cbrt()
 }
 
 /// Bounding box of a transformed box.
@@ -1341,6 +1351,41 @@ mod tests {
         let expected = [[1.0, 2.0, 3.0], [50.8 - 4.0, 2.0, 6.0], [50.8 + 1.0, -2.0, 3.0]];
         for (p, e) in points.iter().zip(expected) {
             assert!(p.distance(DVec3::from(e)) < 1.0e-9, "{points:?}");
+        }
+    }
+
+    /// The mapped representation refers to the one that has the geometry.
+    #[test]
+    fn mapped_relationship() {
+        let text = ASSEMBLY.replace(
+            "#30,#31),#90)",
+            "#100),#90);#100=MAPPED_ITEM('',#101,#31);#101=REPRESENTATION_MAP(#30,#102);
+             #102=SHAPE_REPRESENTATION('',(#30),#90);#103=SHAPE_REPRESENTATION_RELATIONSHIP('','',#102,#16",
+        );
+        let m = Model::parse(text.into()).unwrap();
+        assert!(m.nodes.iter().any(|n| n.name == "asm" && !n.items.is_empty()));
+    }
+
+    /// The thickness of a layer depends on the scale of its instance.
+    #[test]
+    fn scaled_details() {
+        let mut m = Model::parse(ASSEMBLY.into()).unwrap();
+        let template = m.items[0].clone();
+        let mut item = |hi: [f64; 3]| {
+            let (lo, hi) = (DVec3::ZERO, DVec3::from(hi));
+            m.items.push(Item { lo, hi, samples: vec![lo, hi], ..template.clone() });
+            m.items.len() as u32 - 1
+        };
+        let (cube, layer) = (item([10.0; 3]), item([5.0, 5.0, 0.12]));
+        let root = m.nodes[0].clone();
+        let node = |items: Vec<u32>, scale: f64| {
+            let placement = DMat4::from_scale(DVec3::splat(scale));
+            Node { items, placement, ..root.clone() }
+        };
+        for (scale, expected) in [(0.5, true), (1.0, false)] {
+            m.nodes = vec![node(vec![cube], 1.0), node(vec![layer], scale)];
+            m.classify(0.1);
+            assert_eq!(m.items[layer as usize].detail, expected, "{scale}");
         }
     }
 }

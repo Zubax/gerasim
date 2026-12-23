@@ -34,14 +34,10 @@ type Pick = { body: Body; clear: () => void } & ({ usable: true; feature: Featur
 
 /** What can be mated in which way. The names are also the identifiers of the buttons. */
 const MATES: Record<MateKind, { name: string; accepts: Surface["kind"][]; hint: string }> = {
-  coaxial: {
-    name: "Coaxial",
-    accepts: ["axis", "plane"],
-    hint: "a round face, or a flat one to use the line through its center, such as the end of a pin",
-  },
+  coaxial: { name: "Coaxial", accepts: ["axis", "plane"], hint: "a round or flat face" },
   coplanar: { name: "Coplanar", accepts: ["plane"], hint: "a flat face" },
-  parallel: { name: "Parallel", accepts: ["axis", "plane"], hint: "a flat or a round face" },
-  lock: { name: "Lock", accepts: ["axis", "plane", "other"], hint: "anywhere" },
+  parallel: { name: "Parallel", accepts: ["axis", "plane"], hint: "a round or flat face" },
+  lock: { name: "Lock", accepts: ["axis", "plane", "other"], hint: "any face" },
 };
 
 /** Rotation speed of the held part, rad/s. */
@@ -73,7 +69,7 @@ kernel.catch(() => {}); // Reported when it is needed.
 
 // Without this, there is no shared memory and nothing would work.
 if (!crossOriginIsolated) {
-  const message = "Cannot start: the page has to be served over HTTPS or from localhost with the headers from the README.";
+  const message = "Cannot start: HTTPS and cross-origin isolation are required";
   toast(message, "fatal");
   throw new Error(message);
 }
@@ -113,10 +109,10 @@ let numSlots = 0;
 
 /** Imports the files one after another; the dialogs are not supposed to pile up. */
 async function importFiles(files: File[], at: [number, number]): Promise<void> {
-  if (sceneBusy) return toast("Wait until the scene is ready.", "info");
+  if (sceneBusy) return toast("Busy, try again later", "info");
   for (const file of files) {
     if (/\.(step|stp)$/i.test(file.name)) await importFile(file, at);
-    else toast(`${file.name} is not a STEP file.`);
+    else toast(`${file.name}: not a STEP file`);
   }
 }
 
@@ -132,7 +128,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
   const worker = new Worker(new URL("./workers/import.ts", import.meta.url), { type: "module" });
   const request = (message: ImportRequest) => worker.postMessage(message);
   const dialog = importDialog(file.name, (value) => request({ type: "classify", detailThickness: value }));
-  const progress = el("div", { className: "toast info" }, `${file.name}: reading…`);
+  const progress = el("div", { className: "toast info" }, `${file.name}: loading…`);
   const previous = turn;
   const { promise, resolve: pass } = Promise.withResolvers<void>();
   turn = promise;
@@ -154,7 +150,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
   const choice = dialog.choice;
   let ids: (number | undefined)[] = [];
   let ready = Promise.resolve();
-  worker.onerror = (e) => fail(e.message || "the importer has failed");
+  worker.onerror = (e) => fail(e.message || "import failure");
   worker.onmessage = ({ data }: MessageEvent<ImportEvent>) => {
     switch (data.type) {
       case "summary":
@@ -182,7 +178,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
             const render = plan.render.map((mesh) => ({ mesh, detail: false }));
             addBody({ ...c, name, parts, items, render, tolerance, detailThickness, fixed: false, visible: true });
           });
-          if (data.failed) toast(`${file.name}: ${data.failed} solids could not be processed.`);
+          if (data.failed) toast(`${file.name}: ${data.failed} solids failed to import`);
           updatePoses();
           if (bodies.size === created.length) viewer.fit(undefined, !paused);
         })();
@@ -202,13 +198,14 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
         void ready.then(finish);
         break;
       case "error":
-        fail(data.message);
+        // The bodies may be on their way.
+        void ready.catch(() => {}).then(() => fail(data.message));
     }
   };
   request({ type: "open", file });
   kernel.then(
     (module) => request({ type: "kernel", module }),
-    () => fail("the CAD kernel could not be loaded"),
+    () => fail("cannot load the CAD kernel"),
   );
   void previous.then(() => {
     background.forEach((w) => w.postMessage({ type: "yield" } satisfies ImportRequest));
@@ -235,8 +232,8 @@ let sceneBusy = false;
 
 /** Whether the scene is complete, so it can be saved or replaced. */
 function sceneReady(): boolean {
-  if (importing.size > 0) toast("Wait until the import is complete.", "info");
-  else if (sceneBusy) toast("Wait until the scene is ready.", "info");
+  if (importing.size > 0) toast("Import in progress", "info");
+  else if (sceneBusy) toast("Busy, try again later", "info");
   return importing.size === 0 && !sceneBusy;
 }
 
@@ -262,7 +259,7 @@ function processScene(request: SceneRequest): Promise<SceneReply> {
 async function saveScene(): Promise<void> {
   // Apply the value that is being edited.
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-  if (bodies.size === 0) return toast("There is nothing to save.", "info");
+  if (bodies.size === 0) return toast("Nothing to save", "info");
   if (!sceneReady()) return;
   // The location has to be requested right away, otherwise the browser does not permit it.
   let handle: FileSystemFileHandle | undefined;
@@ -276,7 +273,7 @@ async function saveScene(): Promise<void> {
   }
   if (!sceneReady()) return;
   sceneBusy = true;
-  const status = progressToast("Saving the scene…");
+  const status = progressToast("Saving…");
   try {
     const reply = await processScene({ encode: await captureScene() });
     if (!("blob" in reply)) return;
@@ -290,9 +287,9 @@ async function saveScene(): Promise<void> {
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
     }
-    toast(`Saved, ${(reply.blob.size / 1e6).toFixed(1)} MB.`, "info");
+    toast(`Saved, ${(reply.blob.size / 1e6).toFixed(1)} MB`, "info");
   } catch (error) {
-    toast(`Cannot save the scene: ${(error as Error).message}.`);
+    toast(`Cannot save: ${(error as Error).message}`);
   } finally {
     sceneBusy = false;
     status.remove();
@@ -324,12 +321,12 @@ async function captureScene(): Promise<Scene> {
 async function openScene(file: File): Promise<void> {
   if (!sceneReady()) return;
   sceneBusy = true;
-  const status = progressToast("Opening the scene…");
+  const status = progressToast("Opening…");
   const wasPaused = paused;
   try {
     const reply = await processScene({ decode: file });
     if (!("scene" in reply)) return;
-    if (bodies.size > 0 && !(await confirmDialog("Replace everything with the saved scene?", "Replace"))) return;
+    if (bodies.size > 0 && !(await confirmDialog("Replace the current scene?", "Replace"))) return;
     release();
     stopMating();
     // It must not move until it is displayed.
@@ -339,7 +336,7 @@ async function openScene(file: File): Promise<void> {
     sceneName = file.name.replace(/\.[^.]*$/, "");
   } catch (error) {
     setPaused(wasPaused);
-    toast(`Cannot open ${file.name}: ${(error as Error).message}.`);
+    toast(`${file.name}: ${(error as Error).message}`);
   } finally {
     sceneBusy = false;
     status.remove();
@@ -384,19 +381,20 @@ function addBody(data: Omit<Body, "row">): Body {
 function updateRow(body: Body): void {
   const button = (name: IconName, label: string, title: string, active: boolean, action: () => void) =>
     Object.assign(iconButton(name, label, title, action), { ariaPressed: String(active) });
-  const fix = button("pin", "Fix", "Fix in place", body.fixed, () => {
+  const fix = button("pin", "Fix", "Fix", body.fixed, () => {
     if (held?.body === body) release();
     body.fixed = !body.fixed;
     void physics.call.setFixed(body.id, body.fixed);
     updateRow(body);
   });
-  const hide = button("hide", "Hide", "Hide; the part still collides", !body.visible, () => {
+  const hide = button("hide", "Hide", "Hide", !body.visible, () => {
+    if (held?.body === body) release();
     body.visible = !body.visible;
     viewer.setVisible(body.id, body.visible);
     void physics.call.setPickable(body.id, body.visible);
     updateRow(body);
   });
-  const remove = button("remove", "Remove", "Remove from the world", false, () => removeBody(body));
+  const remove = button("remove", "Remove", "Remove", false, () => removeBody(body));
   const name = el("span", { className: "name", title: body.name }, body.name);
   const mass = el("span", { className: "mass" }, formatMass(body.mass));
   body.row.replaceChildren(name, mass, el("span", { className: "actions" }, fix, hide, remove));
@@ -406,7 +404,8 @@ function updateRow(body: Body): void {
     input.onchange = async () => {
       if (!(input.valueAsNumber > 0)) return updateRow(body);
       body.mass = await physics.call.setMass(body.id, { value: input.valueAsNumber, total: true });
-      updateRow(body);
+      // Leave the buttons alone, because one of them may be being clicked.
+      mass.textContent = formatMass(body.mass);
     };
     const label = el("label", { className: "edit" }, "Mass ", input, " g");
     label.onclick = (e) => e.stopPropagation(); // Selecting the row again would discard the input.
@@ -470,7 +469,7 @@ async function pickUp(x: number, y: number): Promise<void> {
     const hit = await cast(x, y);
     const body = hit && bodies.get(hit.body);
     if (!body || attempt.cancelled) return;
-    if (body.fixed) return toast(`${body.name} is fixed in place.`, "info");
+    if (body.fixed) return toast(`${body.name} is fixed`, "info");
     if (!(await physics.call.grab(body.id, hit.point))) return;
     // The part may have been removed or fixed in the meantime, in which case the grab is void.
     if (attempt.cancelled) return void physics.call.release();
@@ -478,7 +477,7 @@ async function pickUp(x: number, y: number): Promise<void> {
     held = { body, target: start.addScaledVector(along, hit.distance), firm: false };
     select(body);
     updateHighlight(body);
-    prompt("Shift + click to release. Wheel: away or closer. Q E, R F, Z X: turn. G: grip firmly or let it hang.");
+    prompt("Shift+click: release · Wheel: distance · QE RF ZX: turn · G: grip");
   } finally {
     picking = null;
   }
@@ -533,7 +532,7 @@ function startMating(kind: MateKind): void {
   release();
   mating = { kind, first: null, hover: null, busy: false, next: null };
   byId(kind).ariaPressed = "true";
-  prompt(`${MATES[kind].name}: click ${MATES[kind].hint} on the part that stays.`);
+  prompt(`${MATES[kind].name}: click ${MATES[kind].hint} of the stationary part`);
 }
 
 function stopMating(): void {
@@ -589,16 +588,16 @@ async function clickFace(x: number, y: number): Promise<void> {
   const { kind } = current;
   const pick = await pickFace(x, y, kind, current.first ? 0x18a558 : 0x2f6fed);
   if (!pick || mating !== current) return pick?.clear();
-  if (!pick.usable) return toast(`This face is not suitable. Click ${MATES[kind].hint}.`, "info");
+  if (!pick.usable) return toast(`Click ${MATES[kind].hint}`, "info");
   const { first } = current;
   if (!first?.usable) {
     current.first = pick;
-    prompt(`${MATES[kind].name}: now click ${MATES[kind].hint} on the part that moves.`);
+    prompt(`${MATES[kind].name}: click ${MATES[kind].hint} of the moving part`);
     return;
   }
   if (first.body === pick.body) {
     pick.clear();
-    return toast("Pick another part.", "info");
+    return toast("Click another part", "info");
   }
   stopMating();
   pick.clear();
@@ -607,7 +606,7 @@ async function clickFace(x: number, y: number): Promise<void> {
     // The mate disappears together with any of the parts.
     if (bodies.has(first.body.id) && bodies.has(pick.body.id)) addMate(id, kind, first.body, pick.body);
   } catch (error) {
-    toast(`Cannot mate: ${(error as Error).message}.`);
+    toast(`Cannot mate: ${(error as Error).message}`);
   }
 }
 
@@ -616,16 +615,17 @@ function addMate(id: number, kind: MateKind, a: Body, b: Body, offset = 0): void
   const row = el("li", null, el("span", { className: "name", title: label }, label));
   if (kind === "coplanar") {
     const distance = el("input", { type: "number", step: "any", valueAsNumber: offset });
-    distance.oninput = () => {
-      if (Number.isFinite(distance.valueAsNumber)) void physics.call.setMateDistance(id, distance.valueAsNumber);
+    distance.onchange = () => {
+      if (!Number.isFinite(distance.valueAsNumber)) distance.valueAsNumber = 0;
+      void physics.call.setMateDistance(id, distance.valueAsNumber);
     };
-    row.append(el("label", { className: "edit", title: "Distance between the faces" }, "Distance ", distance, " mm"));
+    row.append(el("label", { className: "edit" }, "Distance ", distance, " mm"));
   }
   if (kind !== "lock") {
-    row.append(iconButton("flip", "Flip", "Turn the part over", () => void physics.call.flipMate(id)));
+    row.append(iconButton("flip", "Flip", "Flip", () => void physics.call.flipMate(id)));
   }
   row.append(
-    iconButton("remove", "Remove", "Remove the mate", () => {
+    iconButton("remove", "Remove", "Remove", () => {
       void physics.call.removeMate(id);
       forgetMate(id);
     }),
@@ -786,11 +786,12 @@ function setUpFiles(): void {
     // It is opened first, and the rest is added to it.
     const scene = files.find((f) => f.name.toLowerCase().endsWith(EXTENSION));
     const rest = files.filter((f) => f !== scene);
-    // Do not lose it at the horizon.
-    let point = navigation.ground(e.clientX, e.clientY);
-    if (!point || point.distanceTo(navigation.center) > 2000) point = navigation.center;
-    const at: [number, number] = [point.x, point.y];
-    void (scene ? openScene(scene) : Promise.resolve()).then(() => importFiles(rest, at));
+    void (scene ? openScene(scene) : Promise.resolve()).then(() => {
+      // Do not lose it at the horizon.
+      let point = navigation.ground(e.clientX, e.clientY);
+      if (!point || point.distanceTo(navigation.center) > 2000) point = navigation.center;
+      return importFiles(rest, [point.x, point.y]);
+    });
   });
 }
 
@@ -839,11 +840,10 @@ physics.onStats = (stats) => {
   const state = paused ? "Paused" : stats.idle ? "At rest" : `Speed ${Math.round(stats.speed * 100)}%`;
   if (!paused) showConflicts(stats.conflicts, stats.idle);
   const share = stats.stepTime / stats.stepBudget;
-  const load = share > 1 ? ", too complex for real time" : share > 0 ? `, ${Math.round(100 * share)}% of one core` : "";
-  const touching = stats.idle ? "" : `, ${stats.contacts} contacts`;
-  byId("status").textContent = `${state}${load}${touching} · ${viewer.backend}`;
+  const details = stats.idle ? [] : [`CPU ${Math.round(100 * share)}%`, `${stats.contacts} contacts`];
+  byId("status").textContent = [state, ...details, viewer.backend].join(" · ");
 };
-physics.onFailure = (message) => toast(`The simulation has crashed: ${message}. Reload the page.`, "fatal");
+physics.onFailure = (message) => toast(`Simulation crashed, reload the page: ${message}`, "fatal");
 
 async function start(): Promise<void> {
   await Promise.all([viewer.start(), physics.ready]);

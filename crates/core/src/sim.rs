@@ -58,6 +58,8 @@ const SLEEP_STEPS: u32 = 120;
 const SLEEP_PATIENCE: u32 = 480;
 /// A sleeping body wakes up if the force acting on it changes by this fraction of its weight.
 const WAKE_FORCE: f64 = 0.02;
+/// Same for the bodies that have mates.
+const WAKE_FORCE_MECHANISM: f64 = 1.0e-3;
 
 /// Limit on the number of times that the contacts may be revised during a step.
 const MAX_PASSES: usize = 5;
@@ -386,7 +388,7 @@ impl Sim {
         if fixed && self.grab.as_ref().is_some_and(|g| g.body == id) {
             self.grab = None;
         }
-        if let Some(body) = self.body_mut(id) {
+        if let Some(body) = self.body_mut(id).filter(|b| b.fixed != fixed) {
             body.fixed = fixed;
             body.velocity = D3::ZERO;
             body.spin = D3::ZERO;
@@ -592,12 +594,11 @@ impl Sim {
         }
     }
 
-    /// Brings the bodies together at once unless this breaks other mates or they are almost in place, in which
-    /// case they are going to be pulled gradually, subject to the contacts.
-    /// `turn` permits turning the moved body over if there is no room for it otherwise.
-    fn attach(&mut self, mate: &mut Mate, turn: bool) {
+    /// Brings the bodies together at once unless this breaks other mates, there is something in the way, or they
+    /// are almost in place. In these cases they are going to be pulled gradually, subject to the contacts.
+    /// `new` permits turning the moved body over or taking it out if there is no room for it otherwise.
+    fn attach(&mut self, mate: &mut Mate, new: bool) {
         mate.settling = true;
-        let placement = if mate.kind == MateKind::Lock { None } else { self.choose_placement(mate, turn) };
         let distance = |p: &Placement| {
             let moved = p.members.iter().filter_map(|&id| Some((self.body(id)?, self.placed(id, p)?)));
             let distance = moved.map(|(b, (position, rotation))| {
@@ -605,8 +606,13 @@ impl Sim {
             });
             distance.fold(0.0, f64::max)
         };
+        let placement = match mate.kind {
+            MateKind::Lock => None,
+            MateKind::Coaxial => self.place_coaxial(mate, new),
+            MateKind::Coplanar | MateKind::Parallel => self.place_face(mate, new),
+        };
         if let Some((chosen, placement)) = placement.filter(|(_, p)| distance(p) > MIN_LEAP) {
-            *mate = Mate { settling: false, ..chosen };
+            *mate = chosen;
             for id in placement.members.clone() {
                 if let Some((position, rotation)) = self.placed(id, &placement) {
                     self.set_pose(id, position, rotation);
@@ -615,43 +621,59 @@ impl Sim {
         }
     }
 
-    /// Finds how to move the bodies such that the mate holds. The mate may have to be turned over.
-    fn choose_placement(&self, mate: &Mate, turn: bool) -> Option<(Mate, Placement)> {
+    /// Finds how to move the bodies such that the faces meet.
+    fn place_face(&self, mate: &Mate, new: bool) -> Option<(Mate, Placement)> {
         let nearest = self.bring(mate)?;
+        if self.obstacles(&nearest).is_empty() {
+            return Some((Mate { settling: false, ..mate.clone() }, nearest));
+        }
+        // Approach from the outside, such that whatever is in the way is found.
+        let outside = self.pull_out(mate, nearest, false).filter(|_| new && mate.kind == MateKind::Coplanar);
+        outside.filter(|p| self.lowest(p) > -0.01 && self.permits(p)).map(|p| (mate.clone(), p))
+    }
+
+    /// Finds how to move the bodies such that the axes are aligned. The mate may have to be turned over.
+    fn place_coaxial(&self, mate: &Mate, new: bool) -> Option<(Mate, Placement)> {
+        let mate = Mate { settling: false, ..mate.clone() };
+        let nearest = self.bring(&mate)?;
         // A pin that has been moved sideways to its hole is probably inside of the other part now.
-        let overlapping = !self.overlap(mate.bodies, None) && self.overlap(mate.bodies, Some(&nearest));
+        let blocked = !self.obstacles(&nearest).is_empty();
         let depth = |p: &Placement| (-self.lowest(p)).max(0.0);
-        if mate.kind != MateKind::Coaxial || (!overlapping && depth(&nearest) < 0.01) {
-            return Some((mate.clone(), nearest));
+        if !blocked && depth(&nearest) < 0.01 {
+            return Some((mate, nearest));
         }
         // Place it at the entrance, such that it can be inserted properly. If there is no room there,
         // approach from the other side.
         let mut candidates = vec![];
-        if !overlapping {
+        if !blocked {
             candidates.push((nearest.clone(), mate.clone()));
         }
-        candidates.extend(self.pull_out(mate, nearest.clone(), false).map(|p| (p, mate.clone())));
-        if turn && mate.normals[nearest.moved].is_some() {
+        candidates.extend(self.pull_out(&mate, nearest.clone(), false).map(|p| (p, mate.clone())));
+        if new && mate.normals[nearest.moved].is_some() {
             let turned = Mate { axes: [mate.axes[0], -mate.axes[1]], ..mate.clone() };
             let placement = self.bring(&turned).and_then(|p| self.pull_out(&turned, p, false));
             candidates.extend(placement.map(|p| (p, turned)));
         }
-        candidates.extend(self.pull_out(mate, nearest.clone(), true).map(|p| (p, mate.clone())));
+        candidates.extend(self.pull_out(&mate, nearest.clone(), true).map(|p| (p, mate.clone())));
         // Other mates may prevent the parts from sliding.
-        let holds = |m: &Mate, p: &Placement| {
-            let [a, b] = m.bodies.map(|id| self.placed(id, p));
-            a.zip(b).is_none_or(|(a, b)| m.holds([a, b]))
-        };
-        let candidates = candidates.into_iter().filter(|(p, m)| {
-            let member = |id: BodyId| p.members.contains(&id);
-            holds(m, p)
-                && self.mates.iter().flatten().all(|m| !m.bodies.iter().any(|&b| member(b)) || holds(m, p))
-        });
+        let candidates = candidates.into_iter().filter(|(p, m)| self.holds(m, p) && self.permits(p));
         // Moving along the axis is of no use if it is horizontal, so the difference must be significant.
         let best = candidates.map(|(p, m)| (depth(&p), p, m)).reduce(|best, next| {
             if best.0 > 0.01 && next.0 < (best.0 - 1.0).max(0.01) { next } else { best }
         });
-        Some(best.map_or_else(|| (mate.clone(), nearest), |(_, p, m)| (m, p)))
+        Some(best.map_or_else(|| (mate, nearest), |(_, p, m)| (m, p)))
+    }
+
+    /// Whether the mate holds after the displacement.
+    fn holds(&self, mate: &Mate, placement: &Placement) -> bool {
+        let [a, b] = mate.bodies.map(|id| self.placed(id, placement));
+        a.zip(b).is_none_or(|(a, b)| mate.holds([a, b]))
+    }
+
+    /// Whether the existing mates of the displaced bodies hold.
+    fn permits(&self, placement: &Placement) -> bool {
+        let affected = |m: &&Mate| m.bodies.iter().any(|b| placement.members.contains(b));
+        self.mates.iter().flatten().filter(affected).all(|m| self.holds(m, placement))
     }
 
     /// The nearest place where the mate holds.
@@ -712,7 +734,8 @@ impl Sim {
         Some([a?, b?])
     }
 
-    /// Slides the placed bodies along the axis of the mate until they are clear of the other mated body.
+    /// Slides the placed bodies along the axis of the mate until they are clear of the other mated body
+    /// and of whatever else is there.
     fn pull_out(&self, mate: &Mate, mut placement: Placement, reverse: bool) -> Option<Placement> {
         let moved = placement.moved;
         let [a, b] = [moved, 1 - moved].map(|i| self.body(mate.bodies[i]));
@@ -726,8 +749,21 @@ impl Sim {
         let direction = normal(rotation, mate.normals[moved]).map(|n| -n);
         let direction = direction.or(normal(b.rotation, mate.normals[1 - moved])).unwrap_or(nearest);
         let direction = if reverse { -direction } else { direction };
-        let front = b.mesh.verts.iter().map(|&v| b.point(v).dot(direction)).fold(f64::NEG_INFINITY, f64::max);
-        placement.shift += direction * (1.0 + front + self.extent(&placement, -direction));
+        let start = placement.shift;
+        let mut cleared = vec![mate.bodies[1 - moved]];
+        // Everything that is in the way there has to be passed too.
+        for _ in 0..self.bodies.len() {
+            let bodies = cleared.iter().filter_map(|&id| self.body(id));
+            let front = bodies.flat_map(|b| b.mesh.verts.iter().map(|&v| b.point(v).dot(direction)));
+            let front = front.fold(f64::NEG_INFINITY, f64::max);
+            placement.shift = start;
+            placement.shift += direction * (1.0 + front + self.extent(&placement, -direction));
+            let more = self.obstacles(&placement);
+            if more.iter().all(|id| cleared.contains(id)) {
+                break;
+            }
+            cleared.extend(more);
+        }
         Some(placement)
     }
 
@@ -746,24 +782,21 @@ impl Sim {
         -self.extent(placement, -D3::Z)
     }
 
-    /// Whether the two bodies overlap, at their places or after the displacement. In the latter case,
-    /// everything that moves along with one of them counts.
-    fn overlap(&self, [a, b]: [BodyId; 2], placement: Option<&Placement>) -> bool {
-        let overlap = |[a, b]: [BodyId; 2]| {
-            let pose = |id| {
-                placement
-                    .map_or_else(|| self.body(id).map(|b| (b.position, b.rotation)), |p| self.placed(id, p))
-            };
-            let (Some(a), Some(b), Some(pa), Some(pb)) = (self.body(a), self.body(b), pose(a), pose(b))
-            else {
-                return false;
-            };
-            contact::intersect(&a.mesh, &b.mesh, &Self::relative(pa, pb))
+    /// The other bodies that the displaced ones would overlap, except for those that they overlap already.
+    fn obstacles(&self, placement: &Placement) -> Vec<BodyId> {
+        let others = (0..self.bodies.len() as BodyId).filter(|id| !placement.members.contains(id));
+        let blocks = |&id: &BodyId| {
+            let Some(other) = self.body(id) else { return false };
+            let pose = (other.position, other.rotation);
+            placement.members.iter().any(|&member| {
+                let (Some(b), Some(placed)) = (self.body(member), self.placed(member, placement)) else {
+                    return false;
+                };
+                let overlap = |p| contact::intersect(&b.mesh, &other.mesh, &Self::relative(p, pose));
+                overlap(placed) && !overlap((b.position, b.rotation))
+            })
         };
-        match placement {
-            Some(p) => p.members.iter().any(|&m| overlap([m, [a, b][1 - p.moved]])),
-            None => overlap([a, b]),
-        }
+        others.filter(blocks).collect()
     }
 
     /// Has to be used when a mate between the bodies changes, because it may bear some of the contacts.
@@ -1004,10 +1037,14 @@ impl Sim {
     /// Wakes up the sleeping bodies that are being pushed. Returns true if there are any.
     fn disturb(&mut self) -> bool {
         let mut groups = vec![];
+        // Friction does not hold the parts that are movable about each other.
+        let mechanism: Vec<BodyId> =
+            self.mates.iter().flatten().filter(|m| m.kind != MateKind::Lock).flat_map(|m| m.bodies).collect();
         for (key, pair) in &self.pairs {
             let [Some(a), Some(b)] = key.map(|id| self.body(id)) else { continue };
-            for (sleeper, other) in [(a, b), (b, a)] {
-                let limit = WAKE_FORCE * sleeper.mass * GRAVITY;
+            for (id, sleeper, other) in [(key[0], a, b), (key[1], b, a)] {
+                let limit = if mechanism.contains(&id) { WAKE_FORCE_MECHANISM } else { WAKE_FORCE };
+                let limit = limit * sleeper.mass * GRAVITY;
                 if sleeper.asleep
                     && !sleeper.fixed
                     && other.awake()
@@ -1466,15 +1503,27 @@ impl Mate {
         let [max_shift, max_turn] = if self.settling { MATE_SPEED } else { [f64::INFINITY; 2] };
         let x = bodies[0].rotation * self.axes[0].as_dvec3();
         let mut point = bodies[1].point(self.points[1]);
-        // The mated points may be far away along the axis, so apply it next to the lighter body. If the axes are not
-        // aligned yet, that point would run away along with the body.
-        if self.kind == MateKind::Coaxial && turn.length() < 0.1 {
+        // The mated point may be far away, which would create a long lever, so apply it next to the lighter body.
+        // If the bodies are not aligned yet, that point would run away along with the body.
+        if turn.length() < 0.1 {
             let weight = |b: &Body| if b.dynamic() { b.mass } else { f64::INFINITY };
             let com = if weight(bodies[0]) < weight(bodies[1]) { bodies[0].com() } else { bodies[1].com() };
-            let first = bodies[0].point(self.points[0]);
-            let other = bodies[1].rotation * self.axes[1].as_dvec3();
-            point += other * (com - point).dot(other);
-            shift = (first - point).reject_from_normalized(x);
+            let axis = bodies[1].rotation * self.axes[1].as_dvec3();
+            let along = axis * (com - point).dot(axis);
+            let arm = match self.kind {
+                MateKind::Coaxial => along,
+                MateKind::Coplanar => com - point - along,
+                MateKind::Lock | MateKind::Parallel => com - point,
+            };
+            point += arm;
+            // The displacement is different there because of the rotation.
+            let change = DQuat::from_scaled_axis(turn) * arm - arm;
+            shift += match self.kind {
+                MateKind::Coaxial => change.reject_from_normalized(x),
+                MateKind::Coplanar => change.project_onto_normalized(x),
+                MateKind::Lock => change,
+                MateKind::Parallel => D3::ZERO,
+            };
         }
         let arc = (bodies[1].arc(point, dt) - bodies[0].arc(point, dt)) / dt;
         let shift_speed = (shift * rate).clamp_length_max(max_shift) - arc;

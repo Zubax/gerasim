@@ -104,7 +104,7 @@ async function build({ split, tolerance, detailThickness }: ImportRequest & { ty
   const used = model.items.keys().filter((i) => !model.items[i]!.detail && meshes.has(i));
   const items = new Map([...used].map((i) => [i, meshes.get(i)!]));
   const failed = model.items.filter((i) => !i.detail).length - items.size;
-  if (items.size === 0) throw new Error("none of the solids could be processed");
+  if (items.size === 0) throw new Error("no solids could be imported");
   const buffers = bodies.flatMap((b) => transferables(b.render));
   send({ type: "bodies", bodies, items, extent: extent(bodies), tolerance, detailThickness, failed }, buffers);
 
@@ -338,7 +338,7 @@ class Run {
       };
       const onError = (error: unknown) => {
         this.error = error;
-        reject(error instanceof Error ? error : new Error("the CAD kernel has failed"));
+        reject(error instanceof Error ? error : new Error("CAD kernel failure"));
         this.notify();
       };
       // A few cores are left for the simulation and the rendering.
@@ -418,11 +418,11 @@ class Run {
   private request(worker: Worker, job: KernelJob, chunk: number[]): Promise<(ItemMesh | null)[]> {
     return new Promise((resolve, reject) => {
       worker.onmessage = ({ data }: MessageEvent<KernelReply>) => {
-        if ("error" in data) reject(new Error(`the CAD kernel has failed: ${data.error}`));
+        if ("error" in data) reject(new Error(`CAD kernel failure: ${data.error}`));
         else if ("retry" in data) worker.postMessage(file.extract(new Uint32Array([chunk[data.retry]!])));
         else resolve(data.meshes);
       };
-      worker.onerror = (e) => reject(new Error(e.message || "the CAD kernel has failed"));
+      worker.onerror = (e) => reject(new Error(e.message || "CAD kernel failure"));
       worker.postMessage(job, [job.step.buffer]);
     });
   }

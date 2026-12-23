@@ -616,6 +616,7 @@ fn copy(sim: &Sim, bodies: usize, build: impl Fn() -> Sim) -> Sim {
     let mut copy = build();
     for id in 0..bodies as BodyId {
         copy.set_state(id, sim.state(id).unwrap());
+        copy.set_fixed(id, sim.body(id).unwrap().fixed);
     }
     for mate in (0..).map_while(|id| sim.mate(id)) {
         copy.restore_mate(mate.clone()).unwrap();
@@ -825,7 +826,8 @@ fn mates_do_not_teleport() {
         assert!(position(&sim, id).length() < 200.0, "{}", position(&sim, id));
     }
     run(&mut sim, 1.0);
-    assert!(sim.unsatisfied_mates().is_empty());
+    // The plate is in the way.
+    assert_eq!(sim.unsatisfied_mates(), [1]);
 }
 
 /// The pin cannot be turned over because of the other mate, so it has to approach by its other end.
@@ -1078,4 +1080,82 @@ fn mates_do_not_release_lever() {
         run(&mut sim, 0.3);
         assert!(position(&sim, arm).z > 42.0, "without {kind:?}: {}", position(&sim, arm));
     }
+}
+
+/// It does not matter which part is selected first, even if one of them is much larger.
+#[test]
+fn mates_are_symmetric() {
+    for kind in [MateKind::Lock, MateKind::Coplanar] {
+        for swapped in [false, true] {
+            let mut sim = Sim::default();
+            let plate = sim.drop_body(block(300.0, 80.0, 10.0), PLASTIC, [0.0; 2], 20.0).unwrap();
+            sim.set_fixed(plate, true);
+            let cube = sim.drop_body(block(2.0, 2.0, 2.0), PLASTIC, [120.0, 0.0], 0.0).unwrap();
+            run(&mut sim, 0.6);
+            let start = position(&sim, cube);
+            let top = feature(plate, V3::new(0.0, 0.0, 5.0), V3::Z);
+            let bottom = feature(cube, V3::new(0.0, 0.0, -1.0), -V3::Z);
+            let (a, b) = if swapped { (bottom, top) } else { (top, bottom) };
+            sim.add_mate(kind, a, b).unwrap();
+            run(&mut sim, 2.0);
+            let moved = position(&sim, cube).distance(start);
+            assert!(moved < 0.01, "{kind:?} {swapped}: {moved}");
+        }
+    }
+}
+
+/// If something is in the way of a mate, it must be reported instead of being passed through.
+#[test]
+fn mates_reveal_interference() {
+    for boss in [0.5_f32, 1.2, 5.0] {
+        let mut sim = Sim::default();
+        let base = vec![
+            cuboid(V3::new(-30.0, -30.0, 0.0), V3::new(30.0, 30.0, 5.0)),
+            cuboid(V3::new(-5.0, -5.0, 5.0), V3::new(5.0, 5.0, 5.0 + boss)),
+        ];
+        let base = sim.drop_body(base, PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let cube = sim.drop_body(block(20.0, 20.0, 10.0), PLASTIC, [0.0; 2], 30.0).unwrap();
+        let flat = sim.body(base).unwrap().origin + V3::new(20.0, 20.0, 5.0);
+        let bottom = feature(cube, V3::new(0.0, 0.0, -5.0), -V3::Z);
+        let mate = sim.add_mate(MateKind::Coplanar, feature(base, flat, V3::Z), bottom).unwrap();
+        run(&mut sim, 2.0);
+        let height = position(&sim, cube).z - 10.0;
+        assert!((height - boss as f64).abs() < 0.02, "{boss}: {height}");
+        assert_eq!(sim.unsatisfied_mates(), [mate]);
+    }
+}
+
+/// Whatever is attached to the mated part, or just happens to be there, is an obstacle as well.
+#[test]
+fn coaxial_avoids_other_parts() {
+    let mut sim = Sim::default();
+    let plate = sim.drop_body(block(60.0, 60.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(plate, true);
+    let large = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    run(&mut sim, 0.6);
+    let up = |id, z: f32| feature(id, V3::Z * z, V3::Z * z.signum());
+    sim.add_mate(MateKind::Lock, up(plate, 2.5), up(large, -5.0)).unwrap();
+    let small = sim.drop_body(block(8.0, 8.0, 8.0), PLASTIC, [50.0, 0.0], 0.0).unwrap();
+    sim.add_mate(MateKind::Coaxial, up(plate, 2.5), up(small, -4.0)).unwrap();
+    run(&mut sim, 2.0);
+    let p = position(&sim, small);
+    assert!((p.z - 19.0).abs() < 0.01 && p.truncate().length() < 0.01, "{p}");
+}
+
+/// A sleeping mechanism has to react to a small load.
+#[test]
+fn balanced_beam_tips() {
+    let mut sim = Sim::default();
+    let post = sim.drop_body(block(5.0, 5.0, 60.0), PLASTIC, [0.0, 20.0], 0.0).unwrap();
+    sim.set_fixed(post, true);
+    let beam = sim.drop_body(block(120.0, 10.0, 4.0), Mass::Total(100.0), [0.0; 2], 80.0).unwrap();
+    let pivot = axis(post, V3::new(0.0, 0.0, 25.0), V3::Y);
+    sim.add_mate(MateKind::Coaxial, pivot, axis(beam, V3::ZERO, V3::Y)).unwrap();
+    run(&mut sim, 1.0);
+    assert!(sim.is_idle());
+    sim.drop_body(block(5.0, 5.0, 5.0), Mass::Total(0.5), [50.0, 0.0], 0.1).unwrap();
+    run(&mut sim, 5.0);
+    let x = sim.body(beam).unwrap().rotation * D3::X;
+    assert!(x.z.abs() > 0.1, "{x}");
 }
