@@ -88,7 +88,7 @@ Units are millimeters, grams, and seconds; Z is up.
 ## Limitations
 
 - Bodies are rigid. Curved surfaces are faceted within the chosen deviation.
-- Friction is the same for all parts (0.3), and collisions are inelastic.
+- Friction is the same for all parts (0.3), and collisions are inelastic. Coaxial mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
 - Nothing is saved automatically.
 

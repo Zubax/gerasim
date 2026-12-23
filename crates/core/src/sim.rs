@@ -42,10 +42,14 @@ const MAX_LEAD: f64 = 0.3;
 const HAND_ADAPTATION: f64 = 5.0;
 /// Damping of the body that hangs in the hand, 1/s.
 const SWING_DAMPING: f64 = 5.0;
+/// Damping of the rotation about the axis of a mate, 1/s.
+const HINGE_DAMPING: f64 = 1.0;
 /// Speed that the released body may retain, mm/s.
 const THROW_SPEED: f64 = 500.0;
 /// Speed at which a new mate pulls the bodies together, mm/s and rad/s.
 const MATE_SPEED: [f64; 2] = [200.0, 4.0];
+/// Shortest distance that a new mate moves the bodies at once, mm.
+const MIN_LEAP: f64 = 1.0;
 
 /// Bodies that have moved less than this, mm, over the given number of steps fall asleep.
 const SLEEP_DRIFT: f64 = 0.04;
@@ -120,9 +124,10 @@ impl Body {
     }
 
     /// Displacement of a point over the step that is not accounted for by its velocity because it moves
-    /// along an arc. It matters at the level of precision that is needed here.
+    /// along an arc. It has to be exact, otherwise the correction of the errors would spin up the mated bodies.
     fn arc(&self, p: D3, dt: f64) -> D3 {
-        self.spin.cross(self.spin.cross(p - self.com())) * (0.5 * dt * dt)
+        let arm = p - self.com();
+        DQuat::from_scaled_axis(self.spin * dt) * arm - arm - self.spin.cross(arm) * dt
     }
 
     /// Center and half-extents of the bounding box in the world.
@@ -587,13 +592,20 @@ impl Sim {
         }
     }
 
-    /// Brings the bodies together at once unless this breaks other mates, in which case they are going to
-    /// be pulled gradually.
+    /// Brings the bodies together at once unless this breaks other mates or they are almost in place, in which
+    /// case they are going to be pulled gradually, subject to the contacts.
     /// `turn` permits turning the moved body over if there is no room for it otherwise.
     fn attach(&mut self, mate: &mut Mate, turn: bool) {
         mate.settling = true;
         let placement = if mate.kind == MateKind::Lock { None } else { self.choose_placement(mate, turn) };
-        if let Some((chosen, placement)) = placement {
+        let distance = |p: &Placement| {
+            let moved = p.members.iter().filter_map(|&id| Some((self.body(id)?, self.placed(id, p)?)));
+            let distance = moved.map(|(b, (position, rotation))| {
+                position.distance(b.position) + rotation.angle_between(b.rotation) * b.radius
+            });
+            distance.fold(0.0, f64::max)
+        };
+        if let Some((chosen, placement)) = placement.filter(|(_, p)| distance(p) > MIN_LEAP) {
             *mate = Mate { settling: false, ..chosen };
             for id in placement.members.clone() {
                 if let Some((position, rotation)) = self.placed(id, &placement) {
@@ -1019,6 +1031,12 @@ impl Sim {
         }
     }
 
+    /// Pairs of bodies that are locked together, so they do not collide.
+    fn locked(&self) -> Vec<[BodyId; 2]> {
+        let locks = self.mates.iter().flatten().filter(|m| m.kind == MateKind::Lock);
+        locks.map(|m| [m.bodies[0].min(m.bodies[1]), m.bodies[0].max(m.bodies[1])]).collect()
+    }
+
     /// Pairs of bodies whose bounding boxes may meet during the step.
     fn broad_phase(&self) -> Vec<[BodyId; 2]> {
         struct Entry {
@@ -1035,8 +1053,7 @@ impl Sim {
             entries.push(Entry { id: id as BodyId, lo: center - half, hi: center + half });
         }
         entries.sort_by(|a, b| a.lo.x.total_cmp(&b.lo.x));
-        let locked: Vec<[BodyId; 2]> =
-            self.mates.iter().flatten().filter(|m| m.kind == MateKind::Lock).map(|m| m.bodies).collect();
+        let locked = self.locked();
         let mut keys: Vec<[BodyId; 2]> = vec![];
         for (i, a) in entries.iter().enumerate() {
             if a.lo.z < 0.0 {
@@ -1045,7 +1062,7 @@ impl Sim {
             for b in entries[i + 1..].iter().take_while(|b| b.lo.x <= a.hi.x) {
                 if a.lo.y <= b.hi.y && b.lo.y <= a.hi.y && a.lo.z <= b.hi.z && b.lo.z <= a.hi.z {
                     let key = [a.id.min(b.id), a.id.max(b.id)];
-                    if !locked.contains(&key) && !locked.contains(&[key[1], key[0]]) {
+                    if !locked.contains(&key) {
                         keys.push(key);
                     }
                 }
@@ -1091,6 +1108,12 @@ impl Sim {
             }
             self.wake_groups(&disturbed);
             waiting = later;
+        }
+        for key in self.locked() {
+            if let Some(mut pair) = old.remove(&key) {
+                pair.suspend();
+                self.pairs.insert(key, pair);
+            }
         }
     }
 
@@ -1228,7 +1251,9 @@ impl Sim {
         let slot_of = |id: BodyId| if id == GROUND { FIXED } else { slot[id as usize] };
         let mass: f64 = free.iter().map(|b| b.mass).sum();
         let dt = self.dt;
-        let stiffness = mass * GRAVITY / SAG * dt * dt;
+        // It must not depend on the division of the step, otherwise the contacts would be too soft at the very
+        // moment of an impact.
+        let stiffness = mass * GRAVITY / SAG / (RATE * RATE);
 
         let mut contacts: Vec<solver::Contact> = vec![];
         for key in keys {
@@ -1436,16 +1461,26 @@ impl Mate {
         out: &mut Vec<Row>,
     ) -> bool {
         let place = bodies.map(|b| (b.position, b.rotation));
-        let (shift, turn) = self.error(place);
+        let (mut shift, turn) = self.error(place);
         let rate = 1.0 / (dt * RECOVERY);
         let [max_shift, max_turn] = if self.settling { MATE_SPEED } else { [f64::INFINITY; 2] };
-        let point = bodies[1].point(self.points[1]);
+        let x = bodies[0].rotation * self.axes[0].as_dvec3();
+        let mut point = bodies[1].point(self.points[1]);
+        // The mated points may be far away along the axis, so apply it next to the lighter body. If the axes are not
+        // aligned yet, that point would run away along with the body.
+        if self.kind == MateKind::Coaxial && turn.length() < 0.1 {
+            let weight = |b: &Body| if b.dynamic() { b.mass } else { f64::INFINITY };
+            let com = if weight(bodies[0]) < weight(bodies[1]) { bodies[0].com() } else { bodies[1].com() };
+            let first = bodies[0].point(self.points[0]);
+            let other = bodies[1].rotation * self.axes[1].as_dvec3();
+            point += other * (com - point).dot(other);
+            shift = (first - point).reject_from_normalized(x);
+        }
         let arc = (bodies[1].arc(point, dt) - bodies[0].arc(point, dt)) / dt;
         let shift_speed = (shift * rate).clamp_length_max(max_shift) - arc;
         let turn_speed = (turn * rate).clamp_length_max(max_turn);
         let radius = bodies.iter().filter(|b| b.dynamic()).map(|b| b.radius).fold(1.0e-3, f64::max);
 
-        let x = bodies[0].rotation * self.axes[0].as_dvec3();
         let (y, z) = x.any_orthonormal_pair();
         let (linear, angular): (&[D3], &[D3]) = match self.kind {
             MateKind::Coplanar => (&[x], &[y, z]),
@@ -1471,6 +1506,20 @@ impl Mate {
                 speed: turn_speed.dot(d),
                 stiffness: stiffness * radius * radius,
                 limit: limit * radius,
+            });
+        }
+        if self.kind == MateKind::Coaxial {
+            // A hinge would swing forever without friction.
+            let inertia =
+                |b: &&Body| x.dot(b.inertia() * x) + b.mass * (b.com() - point).cross(x).length_squared();
+            let inertia = bodies.iter().filter(|b| b.dynamic()).map(inertia).fold(f64::INFINITY, f64::min);
+            out.push(Row {
+                bodies: slots,
+                linear: D3::ZERO,
+                angular: [x, x],
+                speed: 0.0,
+                stiffness: inertia * HINGE_DAMPING * dt,
+                limit: f64::INFINITY,
             });
         }
         self.holds(place)

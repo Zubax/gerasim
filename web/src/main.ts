@@ -260,6 +260,8 @@ function processScene(request: SceneRequest): Promise<SceneReply> {
 }
 
 async function saveScene(): Promise<void> {
+  // Apply the value that is being edited.
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   if (bodies.size === 0) return toast("There is nothing to save.", "info");
   if (!sceneReady()) return;
   // The location has to be requested right away, otherwise the browser does not permit it.
@@ -672,34 +674,26 @@ function setUpPointer(): void {
     const hit = await cast(x, y);
     return hit && origin.addScaledVector(direction, hit.distance);
   };
-  let down: { x: number; y: number; moved: boolean } | null = null;
+  navigation.onClick = async (x, y) => {
+    if (held) return;
+    if (mating) return clickFace(x, y);
+    const hit = await cast(x, y);
+    select((hit && bodies.get(hit.body)) ?? null);
+  };
   // The camera must not move when a part is being picked up.
   canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    down = { x: e.clientX, y: e.clientY, moved: false };
-    if (e.shiftKey || e.ctrlKey || e.metaKey) {
-      e.stopImmediatePropagation();
-      // Nothing can be picked up while mating.
-      if (held || picking) release();
-      else if (!mating) pickUp(e.clientX, e.clientY).catch((e: Error) => toast(e.message));
-      down = null;
-    }
+    if (e.button !== 0 || !(e.shiftKey || e.ctrlKey || e.metaKey)) return;
+    e.stopImmediatePropagation();
+    // Nothing can be picked up while mating.
+    if (held || picking) release();
+    else if (!mating) pickUp(e.clientX, e.clientY).catch((e: Error) => toast(e.message));
   }, { capture: true });
   canvas.addEventListener("pointermove", (e) => {
-    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) down.moved = true;
     if (held && !e.buttons) {
       const target = viewer.navigation.acrossView(e.clientX, e.clientY, held.target);
       if (target) moveHeld(target);
     }
     if (mating && !e.buttons) void hoverFace(e.clientX, e.clientY);
-  });
-  canvas.addEventListener("pointerup", async (e) => {
-    const click = down && !down.moved && e.button === 0;
-    down = null;
-    if (!click || held) return;
-    if (mating) return clickFace(e.clientX, e.clientY);
-    const hit = await cast(e.clientX, e.clientY);
-    select((hit && bodies.get(hit.body)) ?? null);
   });
   canvas.addEventListener("wheel", (e) => {
     if (!held) return;
@@ -789,12 +783,14 @@ function setUpFiles(): void {
     e.preventDefault();
     hint.hidden = true;
     const files = [...(e.dataTransfer?.files ?? [])];
+    // It is opened first, and the rest is added to it.
     const scene = files.find((f) => f.name.toLowerCase().endsWith(EXTENSION));
-    if (scene) return void openScene(scene);
+    const rest = files.filter((f) => f !== scene);
     // Do not lose it at the horizon.
     let point = navigation.ground(e.clientX, e.clientY);
     if (!point || point.distanceTo(navigation.center) > 2000) point = navigation.center;
-    if (files.length) void importFiles(files, [point.x, point.y]);
+    const at: [number, number] = [point.x, point.y];
+    void (scene ? openScene(scene) : Promise.resolve()).then(() => importFiles(rest, at));
   });
 }
 

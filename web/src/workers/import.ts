@@ -191,18 +191,21 @@ function groups(split: Split): Group[] {
     list.push(i);
     children.set(node.parent, list);
   });
-  // Skip the levels that have nothing to divide.
+  // Skip the levels that have nothing to divide. An assembly may have solids of its own next to the components.
   let level = children.get(null)!;
-  while (level.length === 1 && !model.nodes[level[0]!]!.items.length && children.has(level[0]!)) {
+  let own: number[] = [];
+  while (level.length === 1 && !own.length && children.has(level[0]!)) {
+    if (model.nodes[level[0]!]!.items.length) own = level;
     level = children.get(level[0]!)!;
   }
   const collect = (node: number): Member[] => [
     ...members(node),
     ...(children.get(node) ?? []).flatMap(collect),
   ];
-  return level
-    .map((n) => ({ name: model.nodes[n]!.name, members: collect(n) }))
-    .filter((g) => g.members.length > 0);
+  const group = (node: number, members: Member[]): Group => ({ name: model.nodes[node]!.name, members });
+  return [...own.map((n) => group(n, members(n))), ...level.map((n) => group(n, collect(n)))].filter(
+    (g) => g.members.length > 0,
+  );
 }
 
 function extent(bodies: BodyPlan[]): Extent {

@@ -210,12 +210,16 @@ impl Query<'_> {
                 return;
             }
             let r = HISTORY_RADIUS + self.past.at(c.p1).length();
-            let r2 = r * r;
             // The depth at the previous step must agree too, otherwise something that has been overlapping
             // from the outset would be mistaken for a contact because of a legitimate one nearby.
             let same_depth =
                 |p: &Past| (p.dist - c.past_dist).abs().min((p.dist - c.dist).abs()) < HISTORY_DEPTH;
-            let known = |p: &Past| p.n.dot(c.n) > 0.98 && p.p1.distance_squared(c.p1) < r2 && same_depth(p);
+            // A contact may jump from one feature to another, but it stays in the same plane.
+            let near = |p: &Past| {
+                let d = c.p1 - p.p1;
+                d.length_squared() < r * r || d.dot(c.n).abs() < HISTORY_DEPTH
+            };
+            let known = |p: &Past| p.n.dot(c.n) > 0.98 && near(p) && same_depth(p);
             if !self.ws.past.iter().any(known) {
                 return;
             }
@@ -629,6 +633,15 @@ impl Pair {
         let past: Vec<_> = history.map(|(p1, n, dist)| Past { p1, n, dist }).collect();
         let past_depth = past.iter().map(|p| -p.dist).fold(0.0, f32::max);
         Self { past, past_depth, ..Default::default() }
+    }
+
+    /// Ends the contacts because the shapes have been locked together. The history is needed later.
+    pub fn suspend(&mut self) {
+        self.contacts.clear();
+        self.candidates.clear();
+        self.clusters.clear();
+        self.force = glam::DVec3::ZERO;
+        self.invalidate();
     }
 
     /// Makes it look for the contacts again, but does not forget what has been in contact.

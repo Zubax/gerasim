@@ -47,6 +47,22 @@ function makePanelAndKnob(): string[] {
   return save({ panel: kernel.makeCompound(parts), knob });
 }
 
+/** An assembly of two components that has a solid of its own; the shapes are not real. */
+const ASSEMBLY = `ISO-10303-21;HEADER;ENDSEC;DATA;
+  #1=PRODUCT('asm','asm','',());#2=PRODUCT_DEFINITION_FORMATION('','',#1);#3=PRODUCT_DEFINITION('','',#2,$);
+  #4=PRODUCT_DEFINITION_SHAPE('','',#3);#5=SHAPE_DEFINITION_REPRESENTATION(#4,#6);
+  #6=SHAPE_REPRESENTATION('',(#30,#40),#90);
+  #11=PRODUCT('part','part','',());#12=PRODUCT_DEFINITION_FORMATION('','',#11);#13=PRODUCT_DEFINITION('','',#12,$);
+  #14=PRODUCT_DEFINITION_SHAPE('','',#13);#15=SHAPE_DEFINITION_REPRESENTATION(#14,#16);
+  #16=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#30,#50),#90);
+  #21=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','left','',#3,#13,$);
+  #22=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','right','',#3,#13,$);
+  #30=AXIS2_PLACEMENT_3D('',#60,$,$);#40=MANIFOLD_SOLID_BREP('',#51);#50=MANIFOLD_SOLID_BREP('',#51);
+  #51=CLOSED_SHELL('',(#52));#52=ADVANCED_FACE('',(#54,#55),#30,.T.);#54=VERTEX_POINT('',#60);
+  #55=VERTEX_POINT('',#62);#60=CARTESIAN_POINT('',(0.,0.,0.));#62=CARTESIAN_POINT('',(9.,9.,9.));
+  #90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#93))REPRESENTATION_CONTEXT('',''));
+  #93=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));ENDSEC;END-ISO-10303-21;`;
+
 const PORT = 4179;
 const files = process.argv.length > 2 ? process.argv.slice(2) : makePanelAndKnob();
 const shots = process.env["SHOTS"];
@@ -212,8 +228,14 @@ try {
   for (let k = 1; k <= 20; k++) await page.mouse.move(cx + k * 8, cy - k * 9);
   await page.waitForTimeout(900);
   await shot("hanging");
+  const turnedBefore = (await describe()).poses;
   await page.keyboard.press("Shift+KeyR");
   await page.waitForTimeout(900);
+  const angles = (await describe()).poses.map((p, i) => {
+    const w = p.slice(3).reduce((sum, x, k) => sum + x * turnedBefore[i]![3 + k]!, 0);
+    return (2 * Math.acos(Math.min(Math.abs(w), 1)) * 180) / Math.PI;
+  });
+  check(Math.abs(Math.max(...angles) - 90) < 1, `the held part is turned: ${Math.max(...angles).toFixed(1)}°`);
   console.log(`  holding: ${await status()}`);
   await shot("held");
   await page.keyboard.press("Escape");
@@ -289,7 +311,9 @@ try {
       const center = navigation.center.clone().set(x, 0, 0);
       navigation.look(center.clone().set(x + 30, -60, 70), center);
     }, x);
-  for (const [k, file] of (makePinAndSocket()).entries()) {
+  const pair = makePinAndSocket();
+  const pinPath = pair[1];
+  for (const [k, file] of pair.entries()) {
     await look(400 * k);
     await page.setInputFiles("#files", file);
     await page.waitForSelector("dialog.import button.primary:enabled", { timeout: 20000 });
@@ -495,10 +519,46 @@ try {
   await page.click("dialog.confirm button.primary", { timeout: 10000 });
   await page.waitForFunction(() => !document.querySelector("dialog.confirm") && !document.querySelector(".toast.info"), null, { timeout: 10000 });
   check((await parts()) === 2 && (await page.locator("#mates li").count()) === 1, "the opened scene replaces the current one");
+  // A value that is still being typed is saved too.
+  await page.locator("#parts li .name").first().click();
+  await page.locator("#parts li .edit input").fill("7");
+  await page.evaluate(() => delete window.showSaveFilePicker);
+  const [draft] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), page.keyboard.press("Control+s")]);
+  const { decode, encode } = await import("../src/scene.ts");
+  const draftScene = await decode(new Blob([readFileSync(await draft.path())]));
+  check(draftScene.bodies[0]!.mass === 7, `the last edit is saved: ${draftScene.bodies[0]!.mass} g`);
   await page.locator("#mates li button").last().click();
   check((await page.locator("#mates li").count()) === 0, "a restored mate can be removed");
+  // A scene and another part are dropped together.
+  await page.evaluate(
+    ([scene, step]) => {
+      const dataTransfer = new DataTransfer();
+      const bytes = Uint8Array.from(atob(scene!), (c) => c.charCodeAt(0));
+      dataTransfer.items.add(new File([step!], "extra.step"));
+      dataTransfer.items.add(new File([bytes], "saved.gerasim"));
+      const init = { dataTransfer, clientX: 700, clientY: 500, bubbles: true, cancelable: true };
+      window.dispatchEvent(new DragEvent("drop", init));
+    },
+    [readFileSync(saved).toString("base64"), readFileSync(pinPath!, "latin1")],
+  );
+  await page.click("dialog.confirm button.primary", { timeout: 10000 });
+  await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
+  await page.waitForFunction(() => document.querySelectorAll("#parts li").length === 3, null, { timeout: 20000 });
+  check((await page.locator("#mates li").count()) === 1, "a scene and a model can be dropped together");
+  await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 20000 });
+  await page.locator("#parts li .name").getByText("extra").click();
+  await page.keyboard.press("Delete");
+
+  // The solids that belong to the assembly itself are separate from its components.
+  const assembly = `${mkdtempSync(`${tmpdir()}/gerasim-`)}/assembly.step`;
+  writeFileSync(assembly, ASSEMBLY);
+  await page.setInputFiles("#files", assembly);
+  await page.waitForSelector("dialog.import button.primary:enabled", { timeout: 20000 });
+  const options = await page.locator("dialog.import .option").allTextContents();
+  check(options.includes("One body per component (3)"), `components are counted: ${options.slice(-2).join(", ")}`);
+  await page.locator("dialog.import").getByText("Cancel").click();
+
   // A scene that cannot be restored leaves the current one alone.
-  const { decode, encode } = await import("../src/scene.ts");
   const damaged = await decode(new Blob([readFileSync(saved)]));
   damaged.mates[0]!.bodies[1] = 100;
   const damagedPath = `${mkdtempSync(`${tmpdir()}/gerasim-`)}/damaged.gerasim`;

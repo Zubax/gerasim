@@ -978,3 +978,104 @@ fn piles_fall_asleep() {
     // Something may still be sliding very slowly.
     assert!(awake.len() < 2, "{awake:?}");
 }
+
+/// Rounding and integration errors must not accelerate mated parts, and friction stops them eventually.
+#[test]
+fn hinge_loses_energy() {
+    for length in [10.0_f32, 16.0, 40.0] {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [0.0; 2], 100.0).unwrap();
+        sim.set_fixed(base, true);
+        let link = sim.drop_body(block(length, 4.0, 2.0), PLASTIC, [0.0, 20.0], 100.0).unwrap();
+        let end = V3::new(0.5 - length / 2.0, 0.0, 0.0);
+        sim.add_mate(MateKind::Coaxial, axis(base, V3::ZERO, V3::Y), axis(link, end, V3::Y)).unwrap();
+        let energy = |sim: &Sim| {
+            let b = sim.body(link).unwrap();
+            // The square of the radius of gyration about the axis of the hinge.
+            let square = (length as f64 / 2.0 - 0.5).powi(2) + (length as f64).powi(2) / 12.0;
+            9806.65 * b.position.z + 0.5 * b.spin.length_squared() * square
+        };
+        let mut previous = energy(&sim);
+        for second in 0..20 {
+            run(&mut sim, 1.0);
+            let now = energy(&sim);
+            assert!(now < previous + 20.0, "{length}, {second}: {previous} to {now}");
+            previous = now;
+        }
+        assert!(sim.is_idle(), "{length}: {}", sim.body(link).unwrap().spin);
+    }
+}
+
+/// Fast tiny parts do not pass through thin sheets.
+#[test]
+fn chips_do_not_tunnel() {
+    let mut seed = 7_u64;
+    let mut random = |range: f64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        range * ((seed >> 33) as f64 / (1_u64 << 30) as f64 - 1.0)
+    };
+    let mut lost = 0;
+    for k in 0..400 {
+        let mut sim = Sim::default();
+        let sheet = sim.drop_body(block(60.0, 60.0, 1.0), PLASTIC, [0.0; 2], 30.0).unwrap();
+        sim.set_fixed(sheet, true);
+        let chip = if k % 2 == 0 { block(3.0, 2.0, 1.0) } else { block(1.0, 0.5, 0.35) };
+        let chip = sim.drop_body(chip, PLASTIC, [0.0; 2], 20.0).unwrap();
+        let rotation = DQuat::from_scaled_axis(D3::new(random(3.0), random(3.0), random(3.0)));
+        let pose = (D3::new(random(5.0), random(5.0), 45.0 + random(5.0)), rotation);
+        let spin = D3::new(random(20.0), random(20.0), random(20.0));
+        sim.set_state(chip, State { pose, past: pose, velocity: D3::Z * -4400.0, spin });
+        // It may slide off the edge later.
+        lost += (0..24).any(|_| {
+            sim.step();
+            let p = position(&sim, chip);
+            p.z < 30.0 && p.x.abs().max(p.y.abs()) < 25.0
+        }) as u32;
+    }
+    assert_eq!(lost, 0);
+}
+
+/// The order of the bodies in a mate does not matter, even if the points are far from each other.
+#[test]
+fn distant_coaxial_mate_is_stiff() {
+    for swapped in [false, true] {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [0.0; 2], 50.0).unwrap();
+        sim.set_fixed(base, true);
+        let arm = sim.drop_body(block(10.0, 3.0, 3.0), PLASTIC, [0.0, 30.0], 50.0).unwrap();
+        let height = position(&sim, base).z;
+        sim.set_pose(arm, D3::new(100.0, 0.0, height), DQuat::IDENTITY);
+        let (a, b) = (axis(base, V3::ZERO, V3::X), axis(arm, V3::ZERO, V3::X));
+        let (a, b) = if swapped { (b, a) } else { (a, b) };
+        sim.add_mate(MateKind::Coaxial, a, b).unwrap();
+        run(&mut sim, 5.0);
+        let p = position(&sim, arm);
+        assert!((p.z - height).abs() < 0.01 && (p.x - 100.0).abs() < 0.5, "{swapped}: {p}");
+    }
+}
+
+/// A long arm is held by one of its ends in a shallow slot, which creates large forces there.
+#[test]
+fn mates_do_not_release_lever() {
+    let mut sim = Sim::default();
+    let wall = vec![
+        cuboid(V3::new(-10.0, -10.0, 0.0), V3::new(0.0, 10.0, 60.0)),
+        cuboid(V3::new(0.0, -10.0, 0.0), V3::new(10.0, 10.0, 40.0)),
+        cuboid(V3::new(0.0, -10.0, 45.02), V3::new(10.0, 10.0, 60.0)),
+    ];
+    let wall = sim.drop_body(wall, PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(wall, true);
+    let arm = sim.drop_body(block(100.0, 8.0, 5.0), Mass::Total(300.0), [60.0, 0.0], 100.0).unwrap();
+    // The slot starts in the middle of the wall.
+    sim.set_pose(arm, D3::new(50.1, 0.0, 42.51), DQuat::IDENTITY);
+    run(&mut sim, 1.0);
+    let up = |id| feature(id, V3::ZERO, V3::Z);
+    for kind in [MateKind::Parallel, MateKind::Lock, MateKind::Lock, MateKind::Parallel] {
+        let mate = sim.add_mate(kind, up(wall), up(arm)).unwrap();
+        run(&mut sim, 0.3);
+        assert!(position(&sim, arm).z > 42.0, "{kind:?}: {}", position(&sim, arm));
+        sim.remove_mate(mate);
+        run(&mut sim, 0.3);
+        assert!(position(&sim, arm).z > 42.0, "without {kind:?}: {}", position(&sim, arm));
+    }
+}

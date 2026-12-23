@@ -30,6 +30,8 @@ export class Navigation {
   readonly center = new Vector3();
   /** Finds what is visible at the given point of the window; the ground is not included. */
   probe: (x: number, y: number) => Promise<Vector3 | null> = async () => null;
+  /** The left button has been pressed and released at the same place. */
+  onClick: (x: number, y: number) => void = () => {};
   private readonly raycaster = new Raycaster();
   private drag: Drag | null = null;
   /** Wheel rotation that has not been processed yet. */
@@ -146,8 +148,9 @@ export class Navigation {
     const { drag } = this;
     // This is reported when all of the buttons are released, no matter which one was the first.
     this.drag = null;
-    // Click with the middle button sets the center.
-    if (drag && !drag.moved && drag.button === 1) void this.locate(e.clientX, e.clientY).then((p) => this.setCenter(p));
+    if (!drag || drag.moved) return;
+    if (drag.button === 0) this.onClick(e.clientX, e.clientY);
+    if (drag.button === 1) void this.locate(e.clientX, e.clientY).then((p) => this.setCenter(p));
   }
 
   private orbit(shift: Vector2): void {

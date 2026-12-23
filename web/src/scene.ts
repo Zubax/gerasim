@@ -48,23 +48,17 @@ export interface SavedMate {
 const ARRAYS = { Float32Array, Uint32Array, Uint16Array, Int8Array };
 type ArrayName = keyof typeof ARRAYS;
 type Reference = { $array: [ArrayName, number, number] };
-/** All of the arrays are aligned to this many bytes. */
-const ALIGNMENT = 8;
 
 export async function encode(scene: Scene): Promise<Blob> {
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let size = 0;
-  const append = (data: Uint8Array<ArrayBuffer>) => {
-    const padding = -data.length & (ALIGNMENT - 1);
-    chunks.push(data, new Uint8Array(padding));
-    size += data.length + padding;
-  };
   const replace = (_: string, value: unknown) => {
     const name = value instanceof Object ? (value.constructor.name as ArrayName) : null;
     if (!name || !(name in ARRAYS)) return value;
     const array = value as Float32Array<ArrayBuffer>;
     const reference: Reference = { $array: [name, size, array.length] };
-    append(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+    chunks.push(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+    size += array.byteLength;
     return reference;
   };
   const header = new TextEncoder().encode(JSON.stringify({ format: "gerasim", version: VERSION, scene }, replace));
