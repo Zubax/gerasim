@@ -41,8 +41,8 @@ that moves:
 
 The import dialog defines the mass (by density or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
-displayed but do not collide and are not counted in the mass. Both are suggested based on the size and the
-complexity of the model.
+displayed but do not collide and are not counted in the mass. The former is suggested based on the size of the
+model, and the latter on its complexity.
 
 *Save* writes the whole scene into a `.gerasim` file: the parts with their meshes, positions, and masses, the
 mates, and the view. *Open* restores it without the original STEP files. The format changes along with the
@@ -91,6 +91,7 @@ Units are millimeters, grams, and seconds; Z is up.
 - Bodies are rigid. Curved surfaces are faceted within the chosen deviation.
 - A round pin enters a hole of exactly the same size, but a part with flat sides needs a few micrometers of clearance.
 - A mate that cannot be satisfied is marked and gives up after five seconds.
+- Dividing a complex assembly into hundreds of loose bodies is slow: an impact may take several seconds to compute.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
 - Nothing is saved automatically.

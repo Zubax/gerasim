@@ -206,6 +206,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
           // The solids that have no mesh are counted already.
           const failed = data.failed + data.bodies.filter((b, i) => b.parts.length && !created[i]).length;
           if (failed) toast(`${file.name}: ${failed} solids failed to import`);
+          if (data.incomplete) toast(`${file.name}: ${data.incomplete} solids have missing faces`);
           // They may be being updated right now, in which case the next frame gets them.
           if (!updatePoses()) for (let k = 0; k < 2; k++) await new Promise(requestAnimationFrame);
           if (bodies.size === ids.filter((id) => id !== undefined).length) viewer.fit(undefined, !paused);
@@ -909,7 +910,7 @@ physics.onStats = (stats) => {
   const state = paused ? "Paused" : stats.idle ? "At rest" : `Speed ${Math.round(stats.speed * 100)}%`;
   showConflicts(stats.conflicts, stats.idle);
   const share = stats.stepTime / stats.stepBudget;
-  const details = stats.idle ? [] : [`CPU ${Math.round(100 * share)}%`, `${stats.contacts} contacts`];
+  const details = stats.idle ? [] : [`CPU ${Math.round(100 * Math.min(share, 1))}%`, `${stats.contacts} contacts`];
   byId("status").textContent = [state, ...details, viewer.backend].join(" · ");
 };
 physics.onFailure = (message) => toast(`Simulation crashed, reload the page: ${message}`, "fatal");

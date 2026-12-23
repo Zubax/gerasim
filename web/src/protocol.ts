@@ -75,6 +75,8 @@ export type ImportEvent =
       detailThickness: number;
       /** Number of items that could not be processed. */
       failed: number;
+      /** Number of items that lack some of their faces, so their mass and collisions may be wrong. */
+      incomplete: number;
     }
   | { type: "details"; body: number; render: RenderMesh[] }
   | { type: "done" }

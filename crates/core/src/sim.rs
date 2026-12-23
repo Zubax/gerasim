@@ -142,6 +142,12 @@ impl Body {
         self.quiet = 0;
     }
 
+    /// The present motion unless it is absurd, which is possible if the solver has not converged. The normal limits
+    /// must not be applied here, as this would violate the contacts.
+    fn plausible(&self) -> (D3, D3) {
+        (self.velocity.clamp_length_max(2.0 * MAX_SPEED), self.spin.clamp_length_max(20.0 * MAX_SPIN))
+    }
+
     fn limited(velocity: D3, spin: D3) -> (D3, D3) {
         (velocity.clamp_length_max(MAX_SPEED), spin.clamp_length_max(MAX_SPIN))
     }
@@ -185,6 +191,7 @@ pub struct State {
     pub spin: D3,
 }
 
+#[derive(Clone)]
 struct Grab {
     body: BodyId,
     /// The held point in the frame of the body.
@@ -499,10 +506,17 @@ impl Sim {
     pub fn step(&mut self) {
         self.stats = Stats { converged: true, ..Default::default() };
         self.dt = 1.0 / RATE;
-        let substeps = (self.travel() / MAX_TRAVEL).ceil().clamp(1.0, MAX_SUBSTEPS as f32);
-        self.dt /= substeps as f64;
-        for _ in 0..substeps as usize {
-            self.substep();
+        let mut parts = (self.travel() / MAX_TRAVEL).ceil().clamp(1.0, MAX_SUBSTEPS as f32) as usize;
+        let mut left = 1.0;
+        while parts > 0 {
+            self.dt = left / parts as f64 / RATE;
+            let finest = (left * MAX_SUBSTEPS as f64).round() as usize;
+            if let Some(ratio) = self.substep(parts < finest) {
+                parts = (parts as f64 * ratio).ceil().min(finest as f64) as usize;
+            } else {
+                left -= left / parts as f64;
+                parts -= 1;
+            }
         }
         self.settle();
     }
@@ -558,7 +572,13 @@ impl Sim {
         pulls
     }
 
-    fn substep(&mut self) {
+    /// Moves everything by `self.dt`. Impacts are not known in advance, so it may turn out that something would move
+    /// too far. If `divisible` is set, nothing is done in this case, and the result is how many times shorter
+    /// the step should be.
+    fn substep(&mut self, divisible: bool) -> Option<f64> {
+        let grab = self.grab.clone();
+        let before: Vec<_> =
+            self.bodies.iter().map(|b| b.as_ref().map(|b| (b.velocity, b.spin, b.last))).collect();
         // A firm grip carries the weight of the held body and of whatever is rigidly attached to it.
         let firm = self.grab.as_ref().filter(|g| g.orientation.is_some());
         let held = firm.map_or(vec![], |g| self.assembly(g.body, true));
@@ -578,20 +598,33 @@ impl Sim {
 
         // Only the contacts that are about to occur are detected, which depends on the velocities that
         // are being sought. If the guess turns out to be wrong, new contacts may have to be added.
-        let mut detect = true;
-        for pass in 0..MAX_PASSES {
-            if detect {
-                self.detect(pass > 0);
-            }
+        self.detect(None);
+        for _ in 0..MAX_PASSES {
             let expected: Vec<_> =
-                self.bodies.iter().map(|b| b.as_ref().map(|b| (b.velocity, b.spin))).collect();
+                self.bodies.iter().map(|b| b.as_ref().map(|b| (b.velocity, b.spin, b.asleep))).collect();
             self.solve(&held);
-            detect = self.bodies.iter().flatten().zip(expected.iter().flatten()).any(|(b, e)| {
-                let error = (b.velocity - e.0).length() + (b.spin - e.1).length() * b.radius;
-                error * self.dt > MARGIN as f64
-            });
-            detect |= self.disturb();
-            if !detect && !self.revise() {
+            let woken = self.disturb();
+            let mut farthest = 0.0_f64;
+            let mut changed = vec![false; self.bodies.len()];
+            for ((b, e), changed) in self.bodies.iter().zip(&expected).zip(&mut changed) {
+                if let Some((b, (velocity, spin, asleep))) = b.as_ref().zip(*e) {
+                    let error = (b.velocity - velocity).length() + (b.spin - spin).length() * b.radius;
+                    farthest = farthest.max(error * self.dt);
+                    *changed = error * self.dt > MARGIN as f64 || b.asleep != asleep;
+                }
+            }
+            if divisible && farthest > 2.0 * MAX_TRAVEL as f64 {
+                for (body, before) in self.bodies.iter_mut().zip(before) {
+                    if let Some((body, before)) = body.as_mut().zip(before) {
+                        (body.velocity, body.spin, body.last) = before;
+                    }
+                }
+                self.grab = grab;
+                return Some(farthest / MAX_TRAVEL as f64);
+            }
+            if woken || changed.contains(&true) {
+                self.detect(Some(&changed));
+            } else if !self.revise() {
                 break;
             }
         }
@@ -599,11 +632,13 @@ impl Sim {
         for body in self.bodies.iter_mut().flatten() {
             body.past = (body.position, body.rotation);
             if body.awake() {
-                let com = body.com() + body.velocity * self.dt;
-                body.rotation = (DQuat::from_scaled_axis(body.spin * self.dt) * body.rotation).normalize();
+                let (velocity, spin) = body.plausible();
+                let com = body.com() + velocity * self.dt;
+                body.rotation = (DQuat::from_scaled_axis(spin * self.dt) * body.rotation).normalize();
                 body.position = com - body.rotation * body.moments.com;
             }
         }
+        None
     }
 
     /// Puts the bodies that have been at rest for a while to sleep. The rest of the world perceives them
@@ -613,8 +648,13 @@ impl Sim {
         let grabbed = self.grab.as_ref().map(|g| g.body);
         for (id, body) in self.bodies.iter_mut().enumerate() {
             let Some(body) = body.as_mut().filter(|b| b.awake()) else { continue };
-            let turn = (body.rotation * body.rest.1.conjugate()).xyz().length() * 2.0;
-            let drift = body.position.distance(body.rest.0) + turn * body.radius;
+            let (center, half) = body.mesh.bounds();
+            let drift = |k: u32| {
+                let corner =
+                    center + half * (V3::from([k & 1, k >> 1 & 1, k >> 2].map(|b| b as f32)) * 2.0 - 1.0);
+                body.point(corner).distance(body.rest.0 + body.rest.1 * corner.as_dvec3())
+            };
+            let drift = (0..8).map(drift).fold(0.0, f64::max);
             if drift < SLEEP_DRIFT && grabbed != Some(id as BodyId) {
                 body.quiet += 1;
             } else {
@@ -769,14 +809,22 @@ impl Sim {
         keys
     }
 
-    /// Finds the contacts and wakes up the bodies that are disturbed by them.
-    fn detect(&mut self, again: bool) {
+    /// Finds the contacts and wakes up the bodies that are disturbed by them. When this is repeated at the same
+    /// step, only the given bodies are considered, whose motion has turned out to be different.
+    fn detect(&mut self, changed: Option<&[bool]>) {
         let mut old = std::mem::take(&mut self.pairs);
         let mut waiting = self.broad_phase();
         while !waiting.is_empty() {
             let mut later = vec![];
             let mut disturbed: Vec<u64> = vec![];
             for key in waiting {
+                let same = |id: &BodyId| changed.is_some_and(|c| c.get(*id as usize) != Some(&true));
+                if key.iter().all(same)
+                    && let Some(pair) = old.remove(&key)
+                {
+                    self.pairs.insert(key, pair);
+                    continue;
+                }
                 let mut pair = old.remove(&key).unwrap_or_default();
                 let awake = key.map(|id| self.body(id).is_some_and(Body::awake));
                 if awake == [false; 2] {
@@ -785,7 +833,7 @@ impl Sim {
                     old.insert(key, pair);
                     continue;
                 }
-                self.collide(key, &mut pair, again);
+                self.collide(key, &mut pair, changed.is_some());
                 // What rests on a body that is awake must be awake too.
                 if awake != [true; 2]
                     && let Some([_, upper]) = self.support(key, &pair)
@@ -820,7 +868,7 @@ impl Sim {
         self.dt = 1.0 / RATE;
         let motion: Vec<_> = self.bodies.iter().flatten().map(|b| (b.velocity, b.spin, b.last)).collect();
         self.bodies.iter_mut().flatten().filter(|b| b.awake()).for_each(|b| b.begin(GRAVITY, 1.0 / RATE));
-        self.detect(false);
+        self.detect(None);
         self.solve(&[]);
         for (body, motion) in self.bodies.iter_mut().flatten().zip(motion) {
             (body.velocity, body.spin, body.last) = motion;
@@ -833,9 +881,10 @@ impl Sim {
             return Motion::default();
         }
         let local = a.rotation.conjugate();
+        let (velocity, spin) = b.plausible();
         Motion {
-            shift: (local * (b.velocity * self.dt)).as_vec3(),
-            turn: (local * (b.spin * self.dt)).as_vec3(),
+            shift: (local * (velocity * self.dt)).as_vec3(),
+            turn: (local * (spin * self.dt)).as_vec3(),
             com: (local * (b.com() - a.position)).as_vec3(),
         }
     }

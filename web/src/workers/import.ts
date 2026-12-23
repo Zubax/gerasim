@@ -104,9 +104,10 @@ async function build({ split, tolerance, detailThickness }: ImportRequest & { ty
   const used = model.items.keys().filter((i) => !model.items[i]!.detail && meshes.has(i));
   const items = new Map([...used].map((i) => [i, meshes.get(i)!]));
   const failed = model.items.filter((i) => !i.detail).length - items.size;
+  const incomplete = [...items].filter(([i, mesh]) => mesh.faceIds.length < model.items[i]!.faces).length;
   if (items.size === 0) throw new Error("no solids could be imported");
   const buffers = bodies.flatMap((b) => transferables(b.render));
-  send({ type: "bodies", bodies, items, extent: extent(bodies), tolerance, detailThickness, failed }, buffers);
+  send({ type: "bodies", bodies, items, extent: extent(bodies), tolerance, detailThickness, failed, incomplete }, buffers);
 
   await sendDetails(run, plan);
   run.stop();

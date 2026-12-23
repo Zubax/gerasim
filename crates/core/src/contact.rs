@@ -32,6 +32,8 @@ const VIOLATION: f32 = 0.002;
 const REUSE_DRIFT: f32 = 0.002;
 /// Same for the displacement expected during the next step, mm.
 const REUSE_MOTION: f32 = 0.01;
+/// If there are more candidates than this, the limits above are relaxed.
+const MANY_CANDIDATES: usize = 3000;
 /// Features are extended by this distance to avoid gaps between them, mm.
 const REACH: f32 = 1.0e-3;
 /// How far behind a concave edge a vertex may be to be supported by the face, mm.
@@ -329,6 +331,10 @@ impl Query<'_> {
             return;
         }
 
+        let has_features = |t: &Tri| t.own_v != [NONE; 3] || t.own_e != [NONE; 3];
+        if !has_features(t1) && !has_features(t2) {
+            return;
+        }
         let tolerance = self.tolerance;
         let supports = |cone: &[V3], n: V3| cone.iter().all(|d| d.dot(n) >= -tolerance);
         for i in 0..3 {
@@ -750,7 +756,9 @@ impl Pair {
         // From the original position to the current one.
         let moved = Field::past(pose, anchor);
         let bound = |f: &Field| (f.at(region.0).abs() + f.spread(region.1)).length();
-        if bound(&moved) > REUSE_DRIFT || bound(next) > REUSE_MOTION {
+        // It is not worth being as precise with the shapes that touch each other at thousands of places.
+        let tolerance = if self.candidates.len() > MANY_CANDIDATES { 4.0 } else { 1.0 };
+        if bound(&moved) > REUSE_DRIFT * tolerance || bound(next) > REUSE_MOTION * tolerance {
             return false;
         }
         // The original distances are still there.

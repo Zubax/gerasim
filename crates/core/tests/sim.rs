@@ -1749,3 +1749,30 @@ fn refresh_finds_contacts() {
         (before.pose, before.velocity)
     );
 }
+
+/// Hundreds of tiny parts fall together with something heavy without touching it. The impact has to reach all of
+/// them, and it must not take forever.
+#[test]
+fn board_with_loose_chips() {
+    let mut sim = Sim::default();
+    let board = sim.add_body(block(100.0, 60.0, 2.0), PLASTIC, D3::Z * 30.0).unwrap();
+    let mut chips = vec![];
+    for k in 0..300 {
+        let at = D3::new(-45.0 + 4.5 * (k % 20) as f64, -28.0 + 4.0 * (k / 20) as f64, 31.0 + 0.4 + 0.15);
+        chips.push(sim.add_body(block(1.6, 0.8, 0.8), Mass::Total(0.0002), at).unwrap());
+    }
+    let mut iterations = 0;
+    for _ in 0..360 {
+        sim.step();
+        iterations += sim.stats.iterations;
+        for &id in &chips {
+            assert!(sim.body(id).unwrap().velocity.length() < 1000.0, "{id}");
+        }
+    }
+    let top = position(&sim, board).z + 1.0;
+    for &id in &chips {
+        let p = position(&sim, id);
+        assert!((p.z - top - 0.4).abs() < 0.01, "{id}: {p}, {top}");
+    }
+    assert!(iterations < 20_000, "{iterations}");
+}

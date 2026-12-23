@@ -6,6 +6,9 @@
 //! iteration is higher but a handful of iterations gives the exact answer regardless of the mass ratios
 //! and of the length of the kinematic chains. This suits assemblies: a few parts with many contacts.
 //!
+//! If there are many bodies, each of them may limit the length of the common step. Whenever this happens, every body
+//! is moved to its own minimum with the rest being fixed, which is cheap and makes the next step long.
+//!
 //! The friction force is limited by the normal force found at the previous pass, which keeps the
 //! problem convex without the gap that would otherwise appear between sliding surfaces.
 //!
@@ -24,6 +27,10 @@ const MAX_ITERATIONS: usize = 40;
 const MAX_FRICTION_PASSES: usize = 4;
 /// Acceptable error of the speeds, mm/s.
 const TOLERANCE: f64 = 1.0e-3;
+/// Acceptable violation of the constraints relative to the largest speed if there are many bodies.
+const RELATIVE_TOLERANCE: f64 = 1.0e-3;
+/// The methods that pay off for large piles only are used if there are more bodies than this.
+const MANY_BODIES: usize = 100;
 
 /// A free body in the world frame.
 #[derive(Copy, Clone, Debug)]
@@ -83,6 +90,12 @@ pub struct Solver {
     free: Vec<V6>,
     gradient: Vec<V6>,
     delta: Vec<V6>,
+    /// Contacts and rows of every body, the latter are numbered after the former.
+    incident: Vec<Vec<u32>>,
+    /// Hessian of a single body.
+    local: BlockMatrix,
+    /// The last minimization has been stopped before finding the exact solution.
+    approximate: bool,
 }
 
 impl Solver {
@@ -100,7 +113,14 @@ impl Solver {
         self.velocities.clear();
         self.velocities.extend(guess);
         let links = contacts.iter().map(|c| c.bodies).chain(rows.iter().map(|r| r.bodies));
-        self.matrix.analyze(bodies.len(), links.filter(|b| b[0] != FIXED && b[1] != FIXED));
+        self.matrix.analyze(bodies.len(), links.clone().filter(|b| b[0] != FIXED && b[1] != FIXED));
+        self.incident.iter_mut().for_each(Vec::clear);
+        self.incident.resize(bodies.len().max(self.incident.len()), vec![]);
+        for (i, pair) in links.enumerate() {
+            for body in pair.into_iter().filter(|b| *b != FIXED) {
+                self.incident[body as usize].push(i as u32);
+            }
+        }
 
         let mut stats = Stats::default();
         let weight = bodies.iter().map(|b| b.mass).sum::<f64>();
@@ -117,6 +137,10 @@ impl Solver {
             if change <= 0.01 * total + weight * 1.0e-6 {
                 break;
             }
+        }
+        if self.approximate && bodies.len() > MANY_BODIES {
+            // The light bodies may still be far from the solution.
+            self.relax(bodies, contacts, rows, stiffness);
         }
         for c in contacts.iter_mut() {
             c.total = contact_response(c, relative(&self.velocities, c), stiffness, false).0;
@@ -137,6 +161,15 @@ impl Solver {
     ) -> bool {
         // Newton's method converges fast near the solution, but the friction may confuse it before that.
         let mut cautious = false;
+        // A pile of parts of very different masses is not worth solving exactly while it is falling.
+        let fastest = speed(bodies, &self.velocities, |_, v| *v);
+        let negligible = if bodies.len() > MANY_BODIES {
+            0.5 * stiffness * (TOLERANCE + RELATIVE_TOLERANCE * fastest).powi(2)
+        } else {
+            0.0
+        };
+        let mut idle = 0;
+        self.approximate = false;
         for _ in 0..MAX_ITERATIONS {
             self.assemble(bodies, contacts, rows, stiffness, cautious);
             // This is an upper bound on the error because the constraints can only make it smaller.
@@ -158,10 +191,14 @@ impl Solver {
                 self.assemble(bodies, contacts, rows, stiffness, cautious);
             }
             self.matrix.solve(&mut self.delta);
-            let step = self.line_search(bodies, contacts, rows, stiffness);
+            let (step, slope) = self.line_search(bodies, contacts, rows, stiffness);
+            idle = if step * slope < negligible { idle + 1 } else { 0 };
             for (v, d) in self.velocities.iter_mut().zip(&self.delta) {
                 v[0] += d[0] * step;
                 v[1] += d[1] * step;
+            }
+            if step < 0.5 && step > 0.0 && bodies.len() > MANY_BODIES {
+                self.relax(bodies, contacts, rows, stiffness);
             }
             if step == 1.0 && speed(bodies, &self.delta, |_, d| *d) <= TOLERANCE {
                 return true;
@@ -169,9 +206,115 @@ impl Solver {
             if step == 0.0 {
                 return !cautious; // No further progress is possible at this precision.
             }
+            if idle == 3 {
+                self.approximate = true;
+                return true;
+            }
             cautious = step < 0.5;
         }
+        self.approximate = true;
         false
+    }
+
+    /// Finds the minimum of the cost for every body on its own.
+    fn relax(&mut self, bodies: &[Free], contacts: &[Contact], rows: &[Row], stiffness: f64) {
+        /// The bodies that have more constraints are left alone, because everything else depends on them.
+        const MAX_INCIDENT: usize = 300;
+        const MAX_LOCAL_ITERATIONS: usize = 10;
+        self.local.analyze(1, std::iter::empty());
+        for (i, body) in bodies.iter().enumerate() {
+            let incident = std::mem::take(&mut self.incident[i]);
+            if incident.len() <= MAX_INCIDENT {
+                let mut cautious = false;
+                for _ in 0..MAX_LOCAL_ITERATIONS {
+                    let step = self.relax_body(i, body, &incident, contacts, rows, stiffness, cautious);
+                    match step {
+                        Some(step) => cautious = step < 0.5,
+                        None => break,
+                    }
+                }
+            }
+            self.incident[i] = incident;
+        }
+    }
+
+    /// Makes a step of Newton's method for a single body. Returns its length unless it is the last one.
+    #[allow(clippy::too_many_arguments)]
+    fn relax_body(
+        &mut self,
+        i: usize,
+        body: &Free,
+        incident: &[u32],
+        contacts: &[Contact],
+        rows: &[Row],
+        stiffness: f64,
+        cautious: bool,
+    ) -> Option<f64> {
+        let (v, free) = (self.velocities[i], self.free[i]);
+        let away = [v[0] - free[0], v[1] - free[1]];
+        let mut gradient = [away[0] * body.mass, body.inertia * away[1]];
+        self.local.clear();
+        let linear = DMat3::from_diagonal(DVec3::splat(body.mass));
+        add_block(self.local.diagonal(0), &linear, &DMat3::ZERO, &DMat3::ZERO, &body.inertia);
+        let side = |bodies: &[u32; 2]| (bodies[0] != i as u32) as usize;
+        for &k in incident {
+            if let Some(c) = contacts.get(k as usize) {
+                let (force, g) = contact_response(c, relative(&self.velocities, c), stiffness, cautious);
+                let Some(g) = g else { continue };
+                let k = side(&c.bodies);
+                let sign = if k == 0 { 1.0 } else { -1.0 };
+                gradient[0] += force * sign;
+                gradient[1] += c.arms[k].cross(force) * sign;
+                let s = cross_matrix(c.arms[k]);
+                let sg = s * g;
+                add_block(self.local.diagonal(0), &g, &-(g * s), &sg, &-(sg * s));
+            } else {
+                let r = &rows[k as usize - contacts.len()];
+                let (force, g) = row_response(r, row_speed(&self.velocities, r));
+                let k = side(&r.bodies);
+                let sign = if k == 0 { -1.0 } else { 1.0 };
+                let j = [r.linear * sign, r.angular[k] * sign];
+                gradient[0] -= j[0] * force;
+                gradient[1] -= j[1] * force;
+                add_outer(self.local.diagonal(0), &j, &j, g);
+            }
+        }
+        if !self.local.factorize(0.0) {
+            return None;
+        }
+        let mut delta = [[-gradient[0], -gradient[1]]];
+        self.local.solve(&mut delta);
+        let [d] = delta;
+
+        // Find the minimum along this direction.
+        let m0 = (away[0] * body.mass).dot(d[0]) + (body.inertia * away[1]).dot(d[1]);
+        let m1 = d[0].length_squared() * body.mass + (body.inertia * d[1]).dot(d[1]);
+        let (step, _) = minimize_along(|t| {
+            let (mut first, mut second) = (m0 + m1 * t, m1);
+            for &k in incident {
+                if let Some(c) = contacts.get(k as usize) {
+                    let k = side(&c.bodies);
+                    let du = (d[0] + d[1].cross(c.arms[k])) * if k == 0 { -1.0 } else { 1.0 };
+                    let u = relative(&self.velocities, c) + du * t;
+                    if let (force, Some(g)) = contact_response(c, u, stiffness, false) {
+                        first -= force.dot(du);
+                        second += (g * du).dot(du);
+                    }
+                } else {
+                    let r = &rows[k as usize - contacts.len()];
+                    let k = side(&r.bodies);
+                    let du = (d[0].dot(r.linear) + d[1].dot(r.angular[k])) * if k == 0 { -1.0 } else { 1.0 };
+                    let (force, g) = row_response(r, row_speed(&self.velocities, r) + du * t);
+                    first -= force * du;
+                    second += g * du * du;
+                }
+            }
+            (first, second)
+        });
+        self.velocities[i][0] += d[0] * step;
+        self.velocities[i][1] += d[1] * step;
+        let change = (d[0].length() + d[1].length() * (trace(&body.inertia) / body.mass).sqrt()) * step;
+        (change > TOLERANCE && step > 0.0).then_some(step)
     }
 
     /// Computes the gradient and the Hessian of the cost at the current velocities.
@@ -238,8 +381,8 @@ impl Solver {
         }
     }
 
-    /// Finds the minimum of the cost along the search direction.
-    fn line_search(&self, bodies: &[Free], contacts: &[Contact], rows: &[Row], stiffness: f64) -> f64 {
+    /// Finds the minimum of the cost along the search direction, and the initial rate at which it decreases.
+    fn line_search(&self, bodies: &[Free], contacts: &[Contact], rows: &[Row], stiffness: f64) -> (f64, f64) {
         // The first and the second derivatives of the kinetic term are linear and constant.
         let (mut m0, mut m1) = (0.0, 0.0);
         for (i, b) in bodies.iter().enumerate() {
@@ -268,27 +411,7 @@ impl Solver {
             (first, second)
         };
 
-        let (start, _) = derivatives(0.0);
-        if start >= 0.0 {
-            return 0.0;
-        }
-        let (mut lo, mut hi, mut t) = (0.0, 1.0, 1.0);
-        for _ in 0..30 {
-            let (first, second) = derivatives(t);
-            if first.abs() <= 1.0e-3 * start.abs() || (t == 1.0 && first <= 0.0) {
-                return t;
-            }
-            if first > 0.0 {
-                hi = t
-            } else {
-                lo = t
-            }
-            t -= first / second;
-            if !(t > lo && t < hi) {
-                t = (lo + hi) * 0.5;
-            }
-        }
-        t
+        minimize_along(derivatives)
     }
 }
 
@@ -354,6 +477,32 @@ pub fn least_squares(f: impl Fn(&V6) -> Vec<DVec3>) -> V6 {
         }
     }
     x
+}
+
+/// Finds the minimum of a convex function between 0 and 1 given its first and second derivatives. Returns it
+/// along with the initial slope.
+fn minimize_along(derivatives: impl Fn(f64) -> (f64, f64)) -> (f64, f64) {
+    let (start, _) = derivatives(0.0);
+    if start >= 0.0 {
+        return (0.0, 0.0);
+    }
+    let (mut lo, mut hi, mut t) = (0.0, 1.0, 1.0);
+    for _ in 0..30 {
+        let (first, second) = derivatives(t);
+        if first.abs() <= 1.0e-3 * start.abs() || (t == 1.0 && first <= 0.0) {
+            return (t, -start);
+        }
+        if first > 0.0 {
+            hi = t
+        } else {
+            lo = t
+        }
+        t -= first / second;
+        if !(t > lo && t < hi) {
+            t = (lo + hi) * 0.5;
+        }
+    }
+    (t, -start)
 }
 
 fn trace(m: &DMat3) -> f64 {
