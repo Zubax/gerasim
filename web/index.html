@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Gerasim</title>
+    <title>Zubax Gerasim</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 3l11 6v14l-11 6-11-6V9z' fill='%23fc0706'/><path d='M5 9l11 6 11-6M16 15v14' stroke='white' stroke-width='2' fill='none'/></svg>" />
     <link rel="stylesheet" href="/src/style.css" />
     <script type="module" src="/src/main.ts"></script>
@@ -13,35 +13,35 @@
 
     <header id="toolbar" role="toolbar" aria-label="Tools">
       <div class="group" role="group" aria-labelledby="file-title">
+        <span id="file-title">File</span>
         <div>
           <button id="import" data-icon="import" title="Import STEP files">Import</button>
           <button id="open" data-icon="open" title="Open a scene (Ctrl+O)">Open</button>
           <button id="save" data-icon="save" title="Save the scene (Ctrl+S)">Save</button>
         </div>
-        <span id="file-title">File</span>
       </div>
       <div class="group" role="group" aria-labelledby="mate-title">
+        <span id="mate-title">Mate</span>
         <div>
           <button id="coaxial" data-icon="coaxial" title="Align axes (1)">Coaxial</button>
           <button id="coplanar" data-icon="coplanar" title="Align flat faces (2)">Coplanar</button>
           <button id="parallel" data-icon="parallel" title="Align directions (3)">Parallel</button>
           <button id="lock" data-icon="lock" title="Join in place (4)">Lock</button>
         </div>
-        <span id="mate-title">Mate</span>
       </div>
       <div class="group" role="group" aria-labelledby="simulation-title">
+        <span id="simulation-title">Simulation</span>
         <div>
           <button id="pause" aria-pressed="false" data-icon="pause" title="Pause (Space)">Pause</button>
           <button id="contacts" aria-pressed="false" data-icon="contacts" title="Show contacts (C)">Contacts</button>
         </div>
-        <span id="simulation-title">Simulation</span>
       </div>
       <div class="group" role="group" aria-labelledby="view-title">
+        <span id="view-title">View</span>
         <div>
           <button id="fit" data-icon="fit" title="Fit all or the selected part (F)">Fit</button>
           <button id="help" data-icon="help" title="Controls (?)">Help</button>
         </div>
-        <span id="view-title">View</span>
       </div>
       <a id="logo" href="https://zubax.com" target="_blank" rel="noopener">
         <img src="/src/zubax-logo.png" alt="Zubax" width="146" height="18" />

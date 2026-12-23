@@ -1,4 +1,4 @@
-# Gerasim
+# Zubax Gerasim
 
 A playground for solid parts that runs in the browser: drop STEP models into the page, and they become
 rigid bodies that fall, collide, and can be picked up, moved, and mated. It is meant for quick questions
