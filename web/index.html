@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Gerasim</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 3l11 6v14l-11 6-11-6V9z' fill='%232f6fed'/><path d='M5 9l11 6 11-6M16 15v14' stroke='white' stroke-width='2' fill='none'/></svg>" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 3l11 6v14l-11 6-11-6V9z' fill='%23fc0706'/><path d='M5 9l11 6 11-6M16 15v14' stroke='white' stroke-width='2' fill='none'/></svg>" />
     <link rel="stylesheet" href="/src/style.css" />
     <script type="module" src="/src/main.ts"></script>
   </head>
@@ -12,25 +12,40 @@
     <main id="view"></main>
 
     <header id="toolbar" role="toolbar" aria-label="Tools">
-      <div class="group">
-        <button id="import" data-icon="import" title="Import STEP files, or just drop them anywhere">Import</button>
-        <button id="open" data-icon="open" title="Open a saved scene, or just drop it anywhere (Ctrl+O)">Open</button>
-        <button id="save" data-icon="save" title="Save the scene into a file (Ctrl+S)">Save</button>
+      <div class="group" role="group" aria-labelledby="file-title">
+        <div>
+          <button id="import" data-icon="import" title="Import STEP files">Import</button>
+          <button id="open" data-icon="open" title="Open a scene (Ctrl+O)">Open</button>
+          <button id="save" data-icon="save" title="Save the scene (Ctrl+S)">Save</button>
+        </div>
+        <span id="file-title">File</span>
       </div>
-      <div class="group" role="group" aria-label="Mates">
-        <button id="coaxial" data-icon="coaxial" title="Align the axes of two parts: holes, shafts, pins (1)">Coaxial</button>
-        <button id="coplanar" data-icon="coplanar" title="Put two flat faces against each other or at a distance (2)">Coplanar</button>
-        <button id="parallel" data-icon="parallel" title="Align the directions of two parts (3)">Parallel</button>
-        <button id="lock" data-icon="lock" title="Join two parts as they are (4)">Lock</button>
+      <div class="group" role="group" aria-labelledby="mate-title">
+        <div>
+          <button id="coaxial" data-icon="coaxial" title="Align axes (1)">Coaxial</button>
+          <button id="coplanar" data-icon="coplanar" title="Align flat faces (2)">Coplanar</button>
+          <button id="parallel" data-icon="parallel" title="Align directions (3)">Parallel</button>
+          <button id="lock" data-icon="lock" title="Join in place (4)">Lock</button>
+        </div>
+        <span id="mate-title">Mate</span>
       </div>
-      <div class="group">
-        <button id="pause" aria-pressed="false" data-icon="pause" title="Pause or resume the simulation (Space)">Pause</button>
-        <button id="contacts" aria-pressed="false" data-icon="contacts" title="Show the points of contact (C)">Contacts</button>
+      <div class="group" role="group" aria-labelledby="simulation-title">
+        <div>
+          <button id="pause" aria-pressed="false" data-icon="pause" title="Pause (Space)">Pause</button>
+          <button id="contacts" aria-pressed="false" data-icon="contacts" title="Show contacts (C)">Contacts</button>
+        </div>
+        <span id="simulation-title">Simulation</span>
       </div>
-      <div class="group">
-        <button id="fit" data-icon="fit" title="Fit everything or the selected part in the view (F)">Fit view</button>
-        <button id="help" data-icon="help" title="Mouse and keyboard (?)">Help</button>
+      <div class="group" role="group" aria-labelledby="view-title">
+        <div>
+          <button id="fit" data-icon="fit" title="Fit all or the selected part (F)">Fit</button>
+          <button id="help" data-icon="help" title="Controls (?)">Help</button>
+        </div>
+        <span id="view-title">View</span>
       </div>
+      <a id="logo" href="https://zubax.com" target="_blank" rel="noopener">
+        <img src="/src/zubax-logo.png" alt="Zubax" width="146" height="18" />
+      </a>
       <input id="files" type="file" accept=".step,.stp,.STEP,.STP" multiple hidden />
       <input id="scene-file" type="file" accept=".gerasim" hidden />
     </header>
@@ -48,12 +63,11 @@
 
     <div id="empty">
       <h1>Drop STEP files here</h1>
-      <p>They become solid bodies that fall, collide, and fit together, or not.</p>
     </div>
 
     <div id="prompt" role="status" hidden></div>
     <div id="toasts" role="alert"></div>
     <footer id="status"></footer>
-    <div id="drop-hint" hidden>Release to import</div>
+    <div id="drop-hint" hidden>Drop to open</div>
   </body>
 </html>

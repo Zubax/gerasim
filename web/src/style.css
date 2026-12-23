@@ -4,7 +4,7 @@
   --line: #d3d9e1;
   --panel: rgb(255 255 255 / 92%);
   --accent: #2f6fed;
-  --toolbar: 64px;
+  --toolbar: 76px;
   font: 14px/1.4 system-ui, sans-serif;
   color: var(--ink);
 }
@@ -102,8 +102,32 @@ dialog {
 
 #toolbar .group {
   display: flex;
-  gap: 2px;
+  flex-direction: column;
   padding: 0 6px;
+}
+
+#toolbar .group div {
+  flex: 1;
+  display: flex;
+  gap: 2px;
+}
+
+#toolbar .group span {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 13px;
+  text-align: center;
+}
+
+#logo {
+  margin: auto 14px auto auto;
+  line-height: 0;
+}
+
+@media (width < 1000px) {
+  #logo {
+    display: none;
+  }
 }
 
 #toolbar .group + .group {
@@ -231,8 +255,9 @@ li.selected .actions {
   flex-basis: 100%;
 }
 
-#mates li.conflict .name::after {
-  content: " (contradicts something)";
+#mates li.conflict::after {
+  content: "Conflict";
+  flex-basis: 100%;
   color: #b3261e;
 }
 
@@ -258,10 +283,6 @@ li.selected .actions {
 #empty h1 {
   font-size: 26px;
   color: var(--ink);
-}
-
-#empty p {
-  margin: 6px 0 0;
 }
 
 #prompt {

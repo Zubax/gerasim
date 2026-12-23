@@ -71,7 +71,7 @@ export async function decode(file: Blob): Promise<Scene> {
   try {
     data = await new Response(file.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
   } catch {
-    throw new Error("this is not a scene, or it is damaged");
+    throw new Error("not a valid scene");
   }
   const length = new Uint32Array(data.slice(0, 4))[0]!;
   const start = 4 + length;
@@ -82,7 +82,7 @@ export async function decode(file: Blob): Promise<Scene> {
     return new type(data.slice(start + offset, start + offset + count * type.BYTES_PER_ELEMENT));
   };
   const { format, version, scene } = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length)), restore);
-  if (format !== "gerasim") throw new Error("this is not a scene");
-  if (version !== VERSION) throw new Error("it was saved by an incompatible version of the application");
+  if (format !== "gerasim") throw new Error("not a valid scene");
+  if (version !== VERSION) throw new Error("saved by an incompatible version");
   return scene;
 }

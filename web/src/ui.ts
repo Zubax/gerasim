@@ -89,12 +89,12 @@ export function importDialog(name: string, onThickness: (value: number) => void)
   const byMass = radio("mass", "total", "Total mass");
   const density = number(1000, "kg/m³");
   const mass = number(100, "g");
-  const whole = radio("split", "whole", "One rigid body", true);
-  const components = radio("split", "components", "One body per component");
-  const solids = radio("split", "solids", "One body per solid");
+  const whole = radio("split", "whole", "Single", true);
+  const components = radio("split", "components", "Per component");
+  const solids = radio("split", "solids", "Per solid");
   const tolerance = number(0.01, "mm");
   const thickness = number(0.1, "mm");
-  const facts = el("p", { className: "facts" }, "Reading the file…");
+  const facts = el("p", { className: "facts" }, "Loading…");
   const accept = el("button", { type: "submit", className: "primary", disabled: true }, "Import");
   const cancel = el("button", { type: "button" }, "Cancel");
   const form = el(
@@ -116,17 +116,15 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       el("legend", null, "Accuracy"),
       el(
         "label",
-        { className: "row", title: "Largest deviation of the mesh from curved surfaces" },
-        el("span", null, "Curve deviation"),
+        { className: "row", title: "Maximum deviation of the mesh from the surface" },
+        el("span", null, "Tolerance"),
         tolerance.field,
       ),
       el(
         "label",
         {
           className: "row",
-          title:
-            "Solids thinner than this that lie on or inside of a larger one are displayed but do not " +
-            "collide and do not contribute to the mass. Zero disables this, which may be slow.",
+          title: "Thinner solids on larger ones are shown but have no collisions or mass. 0: off",
         },
         el("span", null, "Ignore layers thinner than"),
         thickness.field,
@@ -139,7 +137,7 @@ export function importDialog(name: string, onThickness: (value: number) => void)
     density.input.disabled = !byDensity.input.checked;
     mass.input.disabled = !byMass.input.checked;
     const separate = !whole.input.checked;
-    byMass.label.querySelector("span")!.textContent = separate ? "Mass of each body" : "Total mass";
+    byMass.label.querySelector("span")!.textContent = separate ? "Mass per body" : "Total mass";
   };
   form.onchange = sync;
   thickness.input.addEventListener("change", () => {
@@ -165,7 +163,7 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       const value = (total ? mass : density).input.valueAsNumber;
       const deviation = tolerance.input.valueAsNumber;
       if (!(value > 0 && deviation > 0 && thickness.input.valueAsNumber >= 0)) {
-        toast("The mass and the deviation must be positive.");
+        toast("Mass and tolerance must be positive");
         return;
       }
       const split = solids.input.checked ? "solids" : components.input.checked ? "components" : "whole";
@@ -185,8 +183,8 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       const size = s.size.map((x) => (x >= 100 ? x.toFixed(0) : x.toFixed(1))).join(" × ");
       facts.textContent = `${size} mm, ${s.solids} solid${s.solids === 1 ? "" : "s"}`;
       const slow = (n: number) => (n > MANY_BODIES ? `${n}, slow` : String(n));
-      components.label.querySelector("span")!.textContent = `One body per component (${slow(s.components)})`;
-      solids.label.querySelector("span")!.textContent = `One body per solid (${slow(s.solids)})`;
+      components.label.querySelector("span")!.textContent = `Per component (${slow(s.components)})`;
+      solids.label.querySelector("span")!.textContent = `Per solid (${slow(s.solids)})`;
       // The numbers may change when the shapes are examined closer, so do not rely on them.
       components.input.disabled = solids.input.disabled = s.single;
       if (!toleranceEdited) tolerance.input.valueAsNumber = s.tolerance;
@@ -195,7 +193,7 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       tolerance.input.disabled = thickness.input.disabled = false;
       accept.disabled = false;
       // The user may be typing already.
-      if (!(document.activeElement instanceof HTMLInputElement)) accept.focus();
+      if (!document.activeElement?.matches("input[type=number]")) accept.focus();
     },
     close: () => dialog.close(),
   };
@@ -219,30 +217,30 @@ export function confirmDialog(question: string, action: string): Promise<boolean
 
 export function helpDialog(): void {
   const rows: [string, string][] = [
-    ["Drag", "Orbit about the center, which is marked with colored axes"],
-    ["Right or middle drag", "Pan; what is being dragged becomes the center"],
+    ["Drag", "Orbit"],
+    ["Right or middle drag", "Pan and set the center"],
     ["Middle click", "Set the center"],
-    ["Wheel", "Zoom on what is under the cursor"],
-    ["W A S D, arrows", "Move the view"],
-    ["Click", "Select a part"],
-    ["Shift + click", "Pick up a part; again to release it"],
-    ["Wheel while holding", "Move it away or closer"],
-    ["Q E, R F, Z X while holding", "Turn it; with Shift, by exactly 90°"],
-    ["G while holding", "Grip it firmly or let it hang"],
-    ["Escape", "Release the part or cancel"],
-    ["1 2 3 4", "Mates: coaxial, coplanar, parallel, lock"],
+    ["Wheel", "Zoom"],
+    ["WASD, arrows", "Move"],
+    ["F", "Fit"],
+    ["Click", "Select"],
+    ["Delete", "Remove"],
+    ["Shift+click", "Pick up, release"],
+    ["Wheel while holding", "Distance"],
+    ["QE, RF, ZX while holding", "Turn; with Shift, by 90°"],
+    ["G while holding", "Grip or hang"],
+    ["1, 2, 3, 4", "Coaxial, coplanar, parallel, lock"],
     ["Space", "Pause"],
-    ["F", "Fit in the view"],
-    ["C", "Show the contacts"],
-    ["Delete", "Remove the selected part"],
-    ["Ctrl + S, Ctrl + O", "Save or open a scene"],
+    ["C", "Contacts"],
+    ["Ctrl+S, Ctrl+O", "Save, open"],
+    ["Escape", "Cancel"],
   ];
   const close = el("button", { type: "submit", className: "primary" }, "Close");
   const table = el("table", null, ...rows.map(([k, v]) => el("tr", null, el("th", null, k), el("td", null, v))));
   const dialog = el(
     "dialog",
     { className: "help" },
-    el("form", { method: "dialog" }, el("h2", null, "Mouse and keyboard"), table, el("menu", null, close)),
+    el("form", { method: "dialog" }, el("h2", null, "Controls"), table, el("menu", null, close)),
   );
   dialog.onclose = () => dialog.remove();
   document.body.append(dialog);
