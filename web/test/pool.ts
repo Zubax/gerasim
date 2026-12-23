@@ -5,22 +5,21 @@ import { Worker } from "node:worker_threads";
 import type { ItemMesh, ModelInfo } from "../src/model.ts";
 import { StepFile, initSync } from "../src/wasm/gerasim_wasm.js";
 
-export function initCore(): void {
-  initSync({ module: readFileSync("src/wasm/gerasim_wasm_bg.wasm") });
-}
+const NUM_WORKERS = 10;
 
-export async function importStep(path: string, details: boolean, workers = 10) {
-  initCore();
+/** Imports everything that collides. */
+export async function importStep(path: string) {
+  initSync({ module: readFileSync("src/wasm/gerasim_wasm_bg.wasm") });
   const t0 = performance.now();
   const file = new StepFile(readFileSync(path));
   const info: ModelInfo = JSON.parse(file.info());
   const parsed = performance.now() - t0;
-  const chunks = info.chunks.filter((c) => details || !info.items[c[0]!]!.detail);
+  const chunks = info.chunks.filter((c) => !info.items[c[0]!]!.detail);
   const meshes: (ItemMesh | null)[] = new Array(info.items.length).fill(null);
   let next = 0;
   let retries = 0;
   await Promise.all(
-    Array.from({ length: Math.min(workers, chunks.length) }, async () => {
+    Array.from({ length: Math.min(NUM_WORKERS, chunks.length) }, async () => {
       const worker = new Worker(new URL("./kernel-worker.js", import.meta.url));
       while (next < chunks.length) {
         const chunk = chunks[next++]!;

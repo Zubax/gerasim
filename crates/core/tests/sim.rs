@@ -281,7 +281,8 @@ fn impact_wakes_up() {
             assert!(sim.is_idle());
         }
         let hammer = sim.drop_body(block(20.0, 20.0, 5.0), PLASTIC, [-24.0, 0.0], 0.0).unwrap();
-        sim.push(hammer, D3::new(500.0, 0.0, 0.0));
+        let state = sim.state(hammer).unwrap();
+        sim.set_state(hammer, State { velocity: D3::X * 500.0, ..state });
         run(&mut sim, 0.05);
         sim.body(target).unwrap().velocity.x
     });
@@ -1595,4 +1596,76 @@ fn hand_does_not_tunnel() {
             previous = now;
         }
     }
+}
+
+/// An additional mate must not turn over anything else, even if it could be satisfied this way.
+#[test]
+fn new_mate_respects_undirected_ones() {
+    let mut sim = Sim::default();
+    let shaft = sim.drop_body(vec![cylinder(3.0, -20.0, 20.0, 48)], PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(shaft, true);
+    let gear =
+        sim.drop_body(vec![plate_with_hole(15.0, 3.1, -3.0, 3.0, 48)], PLASTIC, [50.0, 0.0], 0.0).unwrap();
+    sim.add_mate(MateKind::Coaxial, axis(shaft, V3::ZERO, V3::Z), axis(gear, V3::ZERO, V3::Z)).unwrap();
+    run(&mut sim, 1.0);
+    let plate = sim.drop_body(block(20.0, 20.0, 4.0), PLASTIC, [100.0, 0.0], 0.0).unwrap();
+    run(&mut sim, 0.6);
+    let (bottom, top) = (feature(plate, -V3::Z * 2.0, -V3::Z), feature(gear, V3::Z * 3.0, V3::Z));
+    sim.add_mate(MateKind::Coplanar, bottom, top).unwrap();
+    for _ in 0..720 {
+        sim.step();
+        for id in [gear, plate] {
+            let speed = sim.body(id).unwrap().velocity.length();
+            assert!(speed < 700.0, "{id}: {speed}");
+        }
+    }
+    assert!(sim.unsatisfied_mates().is_empty(), "{:?}", sim.unsatisfied_mates());
+}
+
+/// A mate that cannot be satisfied neither throws the parts away nor moves them forever.
+#[test]
+fn impossible_mates_give_up() {
+    for k in 0..12 {
+        let mut sim = Sim::default();
+        let plate = sim.drop_body(block(60.0, 60.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(plate, true);
+        let tray =
+            sim.drop_body(enclosure(V3::new(50.0, 50.0, 20.0), 3.0, 0.0), PLASTIC, [80.0, 0.0], 0.0).unwrap();
+        let bolt = vec![cylinder(3.0, 0.0, 20.0, 32), cylinder(5.0, 20.0, 24.0, 32)];
+        let bolt = sim.drop_body(bolt, PLASTIC, [-60.0, 7.0 * k as f64], 0.0).unwrap();
+        run(&mut sim, 0.6);
+        let end = feature(bolt, -V3::Z * 12.0, -V3::Z);
+        sim.add_mate(MateKind::Coplanar, feature(plate, V3::Z * 5.0, V3::Z), end).unwrap();
+        run(&mut sim, 0.1 * k as f32);
+        let start = position(&sim, bolt);
+        // The wall of the tray is perpendicular to the plate up to an error.
+        let wall = feature(tray, V3::new(28.0, 0.0, 0.0), V3::X);
+        sim.add_mate(MateKind::Coplanar, wall, end).unwrap();
+        run(&mut sim, 12.0);
+        let distance = position(&sim, bolt).distance(start);
+        assert!(distance < 700.0 && sim.is_idle(), "{k}: {distance}");
+        assert!(sim.is_idle(), "{k}");
+        assert!(!sim.unsatisfied_mates().is_empty(), "{k}");
+    }
+}
+
+/// The same actions always give exactly the same result.
+#[test]
+fn repeatable() {
+    let result = || {
+        let mut sim = Sim::default();
+        let tray =
+            sim.drop_body(enclosure(V3::new(60.0, 60.0, 10.0), 2.0, 0.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        for k in 0..9 {
+            let at = [-18.0 + 18.0 * (k % 3) as f64, -18.0 + 18.0 * (k / 3) as f64];
+            sim.drop_body(block(9.0 + k as f32 * 0.3, 8.0, 5.0), PLASTIC, at, 1.0).unwrap();
+        }
+        run(&mut sim, 0.5);
+        sim.grab(tray, V3::new(5.0, 0.0, 6.0));
+        sim.move_grab(D3::new(20.0, 10.0, 60.0));
+        run(&mut sim, 1.0);
+        sim.bodies().map(|id| position(&sim, id)).collect::<Vec<_>>()
+    };
+    let first = result();
+    assert!((0..5).all(|_| result() == first));
 }

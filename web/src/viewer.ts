@@ -263,12 +263,16 @@ export class Viewer {
     return height / this.canvas.clientHeight;
   }
 
+  private visible(): number[] {
+    return [...this.bodies].filter(([, { group }]) => group.visible).map(([id]) => id);
+  }
+
   toWorld(body: number, point: Vec3): Vector3 {
     return this.bodies.get(body)!.group.localToWorld(new Vector3(...point));
   }
 
-  /** Points the camera at the given bodies, or at everything. If they are falling, at where they land. */
-  fit(ids: Iterable<number> = this.bodies.keys(), falling = false): void {
+  /** Points the camera at the given bodies, or at all visible ones. If they are falling, at where they land. */
+  fit(ids: Iterable<number> = this.visible(), falling = false): void {
     const box = new Box3();
     const boxes: Box3[] = [];
     for (const id of ids) {

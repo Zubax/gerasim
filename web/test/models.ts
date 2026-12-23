@@ -8,7 +8,7 @@ import { importStep } from "./pool.ts";
 const world = await (async () => {
   let world: World | undefined;
   for (const path of process.argv.slice(2)) {
-    const { file, info, meshes, parsed, retries, total } = await importStep(path, false);
+    const { file, info, meshes, parsed, retries, total } = await importStep(path);
     world ??= new World();
     let [parts, triangles, missing, faceMismatch, planes, axes, others] = [0, 0, 0, 0, 0, 0, 0];
     for (const [i, item] of info.items.entries()) {

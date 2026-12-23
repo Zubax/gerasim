@@ -89,6 +89,8 @@ Units are millimeters, grams, and seconds; Z is up.
 ## Limitations
 
 - Bodies are rigid. Curved surfaces are faceted within the chosen deviation.
+- A round pin enters a hole of exactly the same size, but a part with flat sides needs a few micrometers of clearance.
+- A mate that cannot be satisfied is marked and gives up after five seconds.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
 - Nothing is saved automatically.

@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 /// Speed at which a new mate pulls the bodies together, mm/s and rad/s.
 const MATE_SPEED: [f64; 2] = [200.0, 4.0];
+/// Damping of the motion while a new mate pulls the bodies together, 1/s.
+const PULL_DAMPING: f64 = 300.0;
+/// For how long a mate pulls the bodies together before it gives up, s.
+const PATIENCE: f64 = 5.0;
 /// Shortest distance that a new mate moves the bodies at once, mm.
 const MIN_LEAP: f64 = 1.0;
 /// Damping of the rotation that a mate permits, 1/s.
@@ -57,6 +61,9 @@ pub struct Mate {
     /// The mate is still pulling the bodies together.
     #[serde(default)]
     pub settling: bool,
+    /// For how long it has been pulling them, s.
+    #[serde(skip)]
+    pub elapsed: f64,
 }
 
 /// Displacement of some bodies as a whole in order to satisfy a mate.
@@ -71,6 +78,7 @@ struct Placement {
 }
 
 impl Sim {
+    /// Adds a mate. The second body is the one that moves if possible.
     pub fn add_mate(&mut self, kind: MateKind, a: Feature, b: Feature) -> Result<MateId, &'static str> {
         if a.body == b.body {
             return Err("both features belong to the same body");
@@ -103,6 +111,7 @@ impl Sim {
             normals: [a, b].map(|f| f.facing.then_some(f.direction)),
             lock: ba.rotation.conjugate() * bb.rotation,
             settling: true,
+            elapsed: 0.0,
         };
         self.attach(&mut mate, true);
         self.mates.push(Some(mate));
@@ -149,7 +158,10 @@ impl Sim {
                     continue;
                 }
                 self.mates[i].iter_mut().for_each(|m| m.axes[1] = -m.axes[1]);
-                let other = self.find_placement(mate, new);
+                // The turned mate has to hold too, even if it is the other body that gets moved.
+                let turned = self.mates[i].as_ref();
+                let suits = |p: &Placement| turned.is_some_and(|m| self.holds(m, p));
+                let other = self.find_placement(mate, new).filter(|(_, p)| suits(p));
                 if settled(&other) {
                     placement = other;
                     break;
@@ -467,6 +479,11 @@ impl Mate {
         (shift, turn)
     }
 
+    /// Whether it affects the bodies. If they could not be brought together, it lets them rest.
+    pub(super) fn is_active(&self) -> bool {
+        !self.settling || self.elapsed < PATIENCE
+    }
+
     fn holds(&self, place: [(D3, DQuat); 2]) -> bool {
         let (shift, turn) = self.error(place);
         shift.length() < 0.005 && turn.length() < 1.0e-4
@@ -554,6 +571,22 @@ impl Mate {
                 stiffness: stiffness * radius * radius,
                 limit: limit * radius,
             });
+        }
+        if self.settling {
+            // Two planes that are almost parallel would squeeze the part out like a wedge.
+            let mass = bodies.iter().filter(|b| b.dynamic()).map(|b| b.mass).fold(f64::INFINITY, f64::min);
+            for d in [x, y, z] {
+                let angular = bodies.map(|b| (point - b.com()).cross(d));
+                let stiffness = mass * PULL_DAMPING * dt;
+                out.push(Row {
+                    bodies: slots,
+                    linear: d,
+                    angular,
+                    speed: 0.0,
+                    stiffness,
+                    limit: f64::INFINITY,
+                });
+            }
         }
         // Whatever is free would move forever without friction.
         let (sliding, spinning): (&[D3], &[D3]) = match self.kind {

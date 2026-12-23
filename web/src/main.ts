@@ -126,13 +126,19 @@ let numSlots = 0;
 
 // ---------------------------------------------------------------------------------------- importing
 
+/** Resolved when the user has answered all of the import dialogs. */
+let dialogs = Promise.resolve();
+
 /** Imports the files one after another; the dialogs are not supposed to pile up. */
-async function importFiles(files: File[], at: [number, number]): Promise<void> {
-  if (sceneBusy) return toast("Busy, try again later", "info");
-  for (const file of files) {
-    if (/\.(step|stp)$/i.test(file.name)) await importFile(file, at);
-    else toast(`${file.name}: not a STEP file`);
+function importFiles(files: File[], at: [number, number]): Promise<void> {
+  if (sceneBusy) toast("Busy, try again later", "info");
+  else {
+    for (const file of files) {
+      if (/\.(step|stp)$/i.test(file.name)) dialogs = dialogs.then(() => importFile(file, at)).catch(() => {});
+      else toast(`${file.name}: not a STEP file`);
+    }
   }
+  return dialogs;
 }
 
 /** Imports that have been confirmed by the user and are not complete yet. */

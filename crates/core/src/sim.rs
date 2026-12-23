@@ -4,7 +4,7 @@ use crate::contact::{self, Joint, MARGIN, Motion, Pair, Pose};
 use crate::geom::{CollisionMesh, D3, Moments, Part, V3, find_root, join};
 use crate::solver::{self, FIXED, Free, Row, Solver, Stats};
 use glam::{DMat3, DQuat};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod mates;
@@ -212,7 +212,8 @@ pub struct Sim {
     dt: f64,
     bodies: Vec<Option<Body>>,
     mates: Vec<Option<Mate>>,
-    pairs: HashMap<[BodyId; 2], Pair>,
+    /// They are ordered, because the simulation has to be repeatable.
+    pairs: BTreeMap<[BodyId; 2], Pair>,
     grab: Option<Grab>,
     solver: Solver,
     num_groups: u64,
@@ -303,8 +304,10 @@ impl Sim {
         self.bodies.len()
     }
 
+    /// Has to be called whenever something has been changed from the outside.
     fn wake_all(&mut self) {
         self.bodies.iter_mut().flatten().for_each(Body::wake);
+        self.mates.iter_mut().flatten().for_each(|m| m.elapsed = 0.0);
     }
 
     pub fn remove_body(&mut self, id: BodyId) {
@@ -377,14 +380,6 @@ impl Sim {
         self.set_pose(id, state.pose.0, state.pose.1);
         if let Some(body) = self.body_mut(id) {
             (body.past, body.velocity, body.spin) = (state.past, state.velocity, state.spin);
-        }
-    }
-
-    /// Sets the velocity of a body.
-    pub fn push(&mut self, id: BodyId, velocity: D3) {
-        if let Some(body) = self.body_mut(id) {
-            body.velocity = velocity;
-            body.wake();
         }
     }
 
@@ -481,7 +476,6 @@ impl Sim {
         found
     }
 
-    /// Adds a mate. The second body is the one that moves if possible.
     pub fn bodies(&self) -> impl Iterator<Item = BodyId> {
         self.bodies.iter().enumerate().filter(|(_, b)| b.is_some()).map(|(id, _)| id as BodyId)
     }
@@ -552,7 +546,7 @@ impl Sim {
             let (shift, turn) = limited(shift, turn, held);
             pulls.extend(self.assembly(grab.body, false).into_iter().map(|id| (id, shift, turn)));
         }
-        for mate in self.mates.iter().flatten().filter(|m| m.settling) {
+        for mate in self.mates.iter().flatten().filter(|m| m.settling && m.is_active()) {
             let Some((shift, turn)) = self.mate_error(mate) else { continue };
             for (id, sign) in [(mate.bodies[0], -1.0), (mate.bodies[1], 1.0)] {
                 if let Some(body) = self.body(id).filter(|b| b.awake()) {
@@ -615,6 +609,7 @@ impl Sim {
     /// Puts the bodies that have been at rest for a while to sleep. The rest of the world perceives them
     /// as fixed until something disturbs them, see `support` and `disturb`.
     fn settle(&mut self) {
+        self.mates.iter_mut().flatten().filter(|m| m.settling).for_each(|m| m.elapsed += 1.0 / RATE);
         let grabbed = self.grab.as_ref().map(|g| g.body);
         for (id, body) in self.bodies.iter_mut().enumerate() {
             let Some(body) = body.as_mut().filter(|b| b.awake()) else { continue };
@@ -637,9 +632,11 @@ impl Sim {
             return;
         }
         let mut links: Vec<[BodyId; 2]> = vec![];
-        for mate in self.mates.iter().flatten() {
-            let [a, b] = mate.bodies;
-            links.extend([[a, b], [b, a]]);
+        for [a, b] in self.mates.iter().flatten().map(|m| m.bodies) {
+            // What is attached to the same fixed body is independent.
+            if [a, b].iter().all(|&id| self.body(id).is_some_and(|b| !b.fixed)) {
+                links.extend([[a, b], [b, a]]);
+            }
         }
         links.extend(self.pairs.iter().filter_map(|(key, pair)| self.support(*key, pair)));
         // The bodies that touch each other should fall asleep together, because the forces are going to be
@@ -922,8 +919,6 @@ impl Sim {
 
         self.num_contacts = 0;
         for island in &mut islands {
-            // The iteration order of a hash map is arbitrary; the simulation has to be repeatable.
-            island.pairs.sort_unstable();
             self.solve_island(&island.bodies, &island.pairs, &island.mates, &slot, held);
         }
     }
@@ -975,6 +970,9 @@ impl Sim {
         for &k in mates {
             let Some(mate) = &self.mates[k] else { continue };
             let [Some(a), Some(b)] = mate.bodies.map(|id| self.body(id)) else { continue };
+            if !mate.is_active() {
+                continue;
+            }
             let limit = if mate.settling { mass * HAND_ACCELERATION * dt } else { f64::INFINITY };
             let settled = mate.rows([a, b], mate.bodies.map(slot_of), stiffness, limit, dt, &mut rows);
             if settled && let Some(mate) = &mut self.mates[k] {
