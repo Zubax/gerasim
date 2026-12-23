@@ -1123,8 +1123,8 @@ impl Sim {
         }
     }
 
-    /// Mass of the body and of everything that is attached to it or rests on it.
-    fn load(&self, id: BodyId) -> f64 {
+    /// The body and everything that is attached to it or rests on it.
+    fn carried(&self, id: BodyId) -> Vec<BodyId> {
         let resting: Vec<[BodyId; 2]> =
             self.pairs.iter().filter_map(|(key, pair)| self.support(*key, pair)).collect();
         let mut found = vec![id];
@@ -1139,7 +1139,7 @@ impl Sim {
             }
             i += 1;
         }
-        found.iter().filter_map(|&id| self.body(id)).map(|b| b.mass).sum()
+        found
     }
 
     /// The hand is a damped spring of limited force. It either maintains the position of the held point
@@ -1147,7 +1147,7 @@ impl Sim {
     /// act on the held body and on what is rigidly attached to it.
     fn hand_rows(&self, grab: &Grab, held: &[BodyId], slot: u32, rows: &mut Vec<Row>) {
         let Some(body) = self.body(grab.body) else { return };
-        let load = self.load(grab.body);
+        let load: f64 = self.carried(grab.body).iter().filter_map(|&id| self.body(id)).map(|b| b.mass).sum();
         // The spring and the damper are integrated implicitly.
         let (spring, damper) = (HAND_FREQUENCY * HAND_FREQUENCY, 2.0 * HAND_FREQUENCY);
         let gain = self.dt * (spring * self.dt + damper);

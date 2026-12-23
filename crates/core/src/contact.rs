@@ -252,10 +252,12 @@ impl Query<'_> {
         let Some((m1, m2, pos21)) = self.separate.filter(|_| c.dist > -MAX_LOST_DEPTH) else { return false };
         // The entire segment between the features has to be inside of both, otherwise these are the outer sides
         // of thin shapes that touch each other.
-        [0.1, 0.9].iter().all(|k| {
-            let p = c.p1 + c.n * (c.dist * k);
-            m1.contains(p) && m2.contains(pos21.point(p))
-        })
+        let at = |k: f32| c.p1 + c.n * (c.dist * k);
+        // Parts that push each other sideways overlap by micrometers too.
+        let grazing = (-0.25 * c.dist).min(0.005);
+        [0.1, 0.9].iter().all(|&k| m1.contains(at(k)) && m2.contains(pos21.point(at(k))))
+            && !m1.is_near(at(0.5), grazing)
+            && !m2.is_near(pos21.point(at(0.5)), grazing)
     }
 
     fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh) {

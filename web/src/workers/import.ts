@@ -14,6 +14,8 @@ const DETAIL_PORTION = 400_000;
 const { promise: kernelModule, resolve: setKernel } = Promise.withResolvers<WebAssembly.Module>();
 let file: StepFile;
 let model: ModelInfo;
+/** The largest scale of the instances of every item. */
+let scales: number[];
 let run: Run | undefined;
 /** Several files must not be tessellated at once, because every kernel takes a lot of memory. */
 const { promise: permission, resolve: permit } = Promise.withResolvers<void>();
@@ -41,6 +43,7 @@ async function open(request: ImportRequest & { type: "open" }): Promise<void> {
   const [text] = await Promise.all([request.file.arrayBuffer(), init()]);
   file = new StepFile(new Uint8Array(text));
   model = readModel();
+  scales = findScales();
   summarize();
   // The user is probably going to accept the suggested accuracy, so there is no need to wait.
   await permission;
@@ -253,21 +256,14 @@ function transform(m: number[], x: number, y: number, z: number, w: number): Vec
   ];
 }
 
-/** The largest scale of the instances of every item. */
-function scales(): number[] {
-  if (scaledModel !== model) {
-    scaledModel = model;
-    itemScales = model.items.map(() => 0);
-    for (const { placement, items } of model.nodes) {
-      const scale = Math.cbrt(Math.abs(determinant(placement)));
-      for (const i of items) itemScales[i] = Math.max(itemScales[i]!, scale);
-    }
+function findScales(): number[] {
+  const scales = model.items.map(() => 0);
+  for (const { placement, items } of model.nodes) {
+    const scale = Math.cbrt(Math.abs(determinant(placement)));
+    for (const i of items) scales[i] = Math.max(scales[i]!, scale);
   }
-  return itemScales;
+  return scales;
 }
-
-let scaledModel: ModelInfo | undefined;
-let itemScales: number[] = [];
 
 function determinant([a, b, c, , d, e, f, , g, h, i]: number[]): number {
   return a! * (e! * i! - f! * h!) - d! * (b! * i! - c! * h!) + g! * (b! * f! - c! * e!);
@@ -449,7 +445,7 @@ class Run {
   private async mesh(worker: Worker, chunk: number[], replace = false): Promise<void> {
     const detail = model.items[chunk[0]!]!.detail;
     // The instances may be scaled.
-    const scale = Math.max(...chunk.map((i) => scales()[i]!));
+    const scale = Math.max(...chunk.map((i) => scales[i]!));
     const options: MeshOptions = {
       linearDeflection: (detail ? Math.max(this.tolerance * 3, 0.05) : this.tolerance) / scale,
       angularDeflection: detail ? 0.9 : 0.5,

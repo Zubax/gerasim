@@ -67,6 +67,9 @@ pub struct Mate {
     /// The bodies that were connected to these ones when it gave up.
     #[serde(skip)]
     pub obstacles: Vec<BodyId>,
+    /// The axes are being aligned either way, whichever is nearer. This is only used while looking for a placement.
+    #[serde(skip)]
+    either: bool,
 }
 
 /// Displacement of some bodies as a whole in order to satisfy a mate.
@@ -116,6 +119,7 @@ impl Sim {
             settling: true,
             elapsed: 0.0,
             obstacles: vec![],
+            either: false,
         };
         self.attach(&mut mate, true);
         self.mates.push(Some(mate));
@@ -145,49 +149,82 @@ impl Sim {
 
     /// Brings the bodies together at once unless this breaks other mates, there is something in the way, or they
     /// are almost in place. In these cases they are going to be pulled gradually, subject to the contacts.
-    /// `new` permits turning the moved body over or taking it out if there is no room for it otherwise.
+    /// `new` permits turning the bodies over or taking them out if there is no room otherwise.
     fn attach(&mut self, mate: &mut Mate, new: bool) {
         (mate.settling, mate.elapsed) = (true, 0.0);
-        let mut placement = self.find_placement(mate, new);
-        let settled = |p: &Option<(Mate, Placement)>| p.as_ref().is_some_and(|(m, _)| !m.settling);
-        if new && mate.kind != MateKind::Lock && !settled(&placement) {
+        let settled = |(m, _): &(Mate, Placement)| !m.settling;
+        let mut placement = self.find_placement(mate, new, true);
+        let mut raised = None;
+        if mate.kind != MateKind::Lock && !placement.as_ref().is_some_and(settled) {
             // The directions of the axes have been chosen arbitrarily, so the other ones may be more suitable.
-            for i in 0..self.mates.len() {
-                let undirected = |m: &Mate| {
-                    matches!(m.kind, MateKind::Coaxial | MateKind::Parallel)
-                        && m.normals == [None; 2]
-                        && m.bodies.iter().any(|b| mate.bodies.contains(b))
-                };
-                if !self.mates[i].as_ref().is_some_and(undirected) {
+            // If the ground is in the way, it may be possible to raise everything.
+            for (either, raise) in [(true, false), (false, true), (true, true)] {
+                if either && !new {
                     continue;
                 }
-                self.mates[i].iter_mut().for_each(|m| m.axes[1] = -m.axes[1]);
-                // The turned mate has to hold too, even if it is the other body that gets moved.
-                let turned = self.mates[i].as_ref();
-                let suits = |p: &Placement| turned.is_some_and(|m| self.holds(m, p));
-                let other = self.find_placement(mate, new).filter(|(_, p)| suits(p));
-                if settled(&other) {
-                    placement = other;
-                    break;
+                self.mates.iter_mut().flatten().chain([&mut *mate]).for_each(|m| m.permit_either(either));
+                let Some(other) = self.find_placement(mate, new, !raise).filter(settled) else { continue };
+                if raise {
+                    raised = self.raise(mate, &other.1);
+                    if raised.is_none() {
+                        continue;
+                    }
                 }
-                self.mates[i].iter_mut().for_each(|m| m.axes[1] = -m.axes[1]);
+                placement = Some(other);
+                break;
             }
         }
-        if let Some((chosen, placement)) = placement.filter(|(_, p)| self.displacement(p) > MIN_LEAP) {
+        if let Some((chosen, mut placement)) = placement.filter(|(_, p)| self.displacement(p) > MIN_LEAP) {
             *mate = chosen;
+            if let Some((others, height)) = raised {
+                placement.shift += D3::Z * height;
+                for id in others {
+                    let pose = self.body(id).map(|b| (b.position + D3::Z * height, b.rotation));
+                    pose.into_iter().for_each(|(position, rotation)| self.set_pose(id, position, rotation));
+                }
+            }
             for id in placement.members.clone() {
                 if let Some((position, rotation)) = self.placed(id, &placement) {
                     self.set_pose(id, position, rotation);
                 }
             }
         }
+        for i in 0..self.mates.len() {
+            let place = self.mates[i].as_ref().and_then(|m| self.place(m));
+            self.mates[i].iter_mut().zip(place).for_each(|(m, place)| m.choose_direction(place));
+        }
+        self.place(mate).into_iter().for_each(|place| mate.choose_direction(place));
     }
 
-    fn find_placement(&self, mate: &Mate, new: bool) -> Option<(Mate, Placement)> {
+    /// If the bodies are loose and one of them would be under the ground, tells how much everything has to be raised,
+    /// and what else goes along with the displaced bodies.
+    fn raise(&self, mate: &Mate, placement: &Placement) -> Option<(Vec<BodyId>, f64)> {
+        let height = -self.lowest(placement) + 0.02;
+        let mut all = self.carried(mate.bodies[0]);
+        all.extend(self.carried(mate.bodies[1]).into_iter().chain(placement.members.iter().copied()));
+        all.sort_unstable();
+        all.dedup();
+        let is_loose = |id: BodyId| self.body(id).is_some_and(Body::dynamic);
+        let anchored =
+            |m: &Mate| m.bodies.iter().any(|b| all.contains(b)) && !m.bodies.iter().all(|&b| is_loose(b));
+        if !all.iter().all(|&id| is_loose(id)) || self.mates.iter().flatten().any(anchored) {
+            return None;
+        }
+        let shift = D3::Z * height;
+        let placed = Placement { shift: placement.shift + shift, ..placement.clone() };
+        let (_, members) = all.iter().partition::<Vec<BodyId>, _>(|id| placement.members.contains(id));
+        let others = Placement { moved: 0, members, turn: DQuat::IDENTITY, shift };
+        // They have been checked against each other already.
+        let is_free = |p: &Placement| self.obstacles(p).iter().all(|id| all.contains(id));
+        (is_free(&placed) && is_free(&others)).then_some((others.members, height))
+    }
+
+    /// Finds out how to satisfy the mate. The ground may be ignored if the bodies are going to be raised.
+    fn find_placement(&self, mate: &Mate, new: bool, grounded: bool) -> Option<(Mate, Placement)> {
         match mate.kind {
             MateKind::Lock => None,
-            MateKind::Coaxial => self.place_coaxial(mate, new),
-            MateKind::Coplanar | MateKind::Parallel => self.place_face(mate, new),
+            MateKind::Coaxial => self.place_coaxial(mate, new, grounded),
+            MateKind::Coplanar | MateKind::Parallel => self.place_face(mate, new, grounded),
         }
     }
 
@@ -202,10 +239,10 @@ impl Sim {
     }
 
     /// Finds how to move the bodies such that the faces meet.
-    fn place_face(&self, mate: &Mate, new: bool) -> Option<(Mate, Placement)> {
+    fn place_face(&self, mate: &Mate, new: bool, grounded: bool) -> Option<(Mate, Placement)> {
         let mut nearest = self.bring(mate)?;
         // Raise it above the ground along whatever direction is available.
-        let depth = -self.lowest(&nearest);
+        let depth = if grounded { -self.lowest(&nearest) } else { 0.0 };
         if depth > 0.01 {
             let normal = self.placed(mate.bodies[0], &nearest)?.1 * mate.axes[0].as_dvec3();
             let up =
@@ -228,12 +265,12 @@ impl Sim {
     }
 
     /// Finds how to move the bodies such that the axes are aligned. The mate may have to be turned over.
-    fn place_coaxial(&self, mate: &Mate, new: bool) -> Option<(Mate, Placement)> {
+    fn place_coaxial(&self, mate: &Mate, new: bool, grounded: bool) -> Option<(Mate, Placement)> {
         let mate = Mate { settling: false, ..mate.clone() };
         let nearest = self.bring(&mate)?;
         // A pin that has been moved sideways to its hole is probably inside of the other part now.
         let blocked = !self.obstacles(&nearest).is_empty();
-        let depth = |p: &Placement| (-self.lowest(p)).max(0.0);
+        let depth = |p: &Placement| if grounded { (-self.lowest(p)).max(0.0) } else { 0.0 };
         if !blocked && depth(&nearest) < 0.01 {
             return Some((mate, nearest));
         }
@@ -464,7 +501,10 @@ impl Mate {
     /// given the positions and the rotations of both bodies.
     fn error(&self, place: [(D3, DQuat); 2]) -> (D3, D3) {
         let [a, b] = place;
-        let (xa, xb) = (a.1 * self.axes[0].as_dvec3(), b.1 * self.axes[1].as_dvec3());
+        let (xa, mut xb) = (a.1 * self.axes[0].as_dvec3(), b.1 * self.axes[1].as_dvec3());
+        if self.either && xa.dot(xb) < 0.0 {
+            xb = -xb;
+        }
         let first = a.1 * self.points[0].as_dvec3() + a.0 + xa * self.distance;
         let gap = first - (b.1 * self.points[1].as_dvec3() + b.0);
         let along = xa * gap.dot(xa);
@@ -482,6 +522,22 @@ impl Mate {
             rotation_between(b.1, a.1 * self.lock)
         };
         (shift, turn)
+    }
+
+    /// The features may have no particular directions, unlike faces.
+    fn permit_either(&mut self, either: bool) {
+        let undirected =
+            matches!(self.kind, MateKind::Coaxial | MateKind::Parallel) && self.normals == [None; 2];
+        self.either = either && undirected;
+    }
+
+    /// Makes the direction definite according to how the bodies have been placed.
+    fn choose_direction(&mut self, place: [(D3, DQuat); 2]) {
+        let [a, b] = [0, 1].map(|k| place[k].1 * self.axes[k].as_dvec3());
+        if self.either && self.holds(place) && a.dot(b) < 0.0 {
+            self.axes[1] = -self.axes[1];
+        }
+        self.either = false;
     }
 
     /// Whether it affects the bodies. If they could not be brought together, it lets them rest.

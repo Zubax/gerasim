@@ -1891,3 +1891,107 @@ fn torque_wakes_up_platform() {
         assert!(platform > 0.2 && (platform - load).abs() < 0.01, "{wait}: {platform}, {load}");
     }
 }
+
+/// The bolt is longer than the plate is thick, so both have to be raised along with what lies on them.
+#[test]
+fn loose_parts_make_room_above_ground() {
+    for on_head in [false, true] {
+        for coaxial_first in [false, true] {
+            for fixed in [false, true] {
+                let mut sim = Sim::default();
+                let plate = vec![plate_with_hole(20.0, 2.6, 0.0, 6.0, 48)];
+                let plate = sim.drop_body(plate, PLASTIC, [0.0; 2], 0.0).unwrap();
+                let bolt = vec![cylinder(4.5, 0.0, 4.0, 48), cylinder(2.5, 4.0, 20.0, 48)];
+                let bolt = sim.drop_body(bolt, PLASTIC, [50.0, 0.0], 0.0).unwrap();
+                if !on_head {
+                    let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+                    sim.set_pose(bolt, D3::new(50.0, 0.0, 4.5), turn);
+                }
+                let load = sim.drop_body(block(5.0, 5.0, 5.0), PLASTIC, [14.0, 14.0], 0.0).unwrap();
+                run(&mut sim, 1.0);
+                sim.set_fixed(plate, fixed);
+                let (p, b) = (sim.body(plate).unwrap().origin, sim.body(bolt).unwrap().origin);
+                for k in 0..2 {
+                    if (k == 0) == coaxial_first {
+                        let shank = axis(bolt, b + V3::Z * 10.0, V3::Z);
+                        sim.add_mate(MateKind::Coaxial, axis(plate, V3::ZERO, V3::Z), shank).unwrap();
+                    } else {
+                        let top = feature(plate, p + V3::new(10.0, 0.0, 6.0), V3::Z);
+                        let head = feature(bolt, b + V3::new(3.5, 0.0, 4.0), V3::Z);
+                        sim.add_mate(MateKind::Coplanar, top, head).unwrap();
+                    }
+                    run(&mut sim, 1.0);
+                }
+                let case = format!("on head {on_head}, coaxial first {coaxial_first}, fixed {fixed}");
+                // The ground is really in the way if the plate cannot move.
+                assert_eq!(sim.unsatisfied_mates().is_empty(), !fixed, "{case}");
+                let [plate, load] = [plate, load].map(|id| position(&sim, id).z);
+                let expected = if fixed { 3.0 } else { 13.0 };
+                assert!((plate - expected).abs() < 0.1, "{case}: {plate}");
+                assert!((load - plate - 5.5).abs() < 0.1, "{case}: {load}, {plate}");
+            }
+        }
+    }
+}
+
+/// The board lies upside down, and only its faces tell that; the holes have no direction.
+#[test]
+fn several_undirected_mates_turn_over() {
+    let mut sim = Sim::default();
+    let mut case = enclosure(V3::new(60.0, 40.0, 15.0), 2.0, 0.0);
+    for x in [-20.0, 20.0] {
+        case.push(translated(cylinder(3.0, 0.0, 5.0, 40), V3::X * x));
+        case.push(translated(cylinder(1.3, 5.0, 9.0, 40), V3::X * x));
+    }
+    let case = sim.drop_body(case, PLASTIC, [0.0; 2], 0.0).unwrap();
+    let half = |x: f32| translated(plate_with_hole(10.0, 1.5, 0.0, 1.6, 40), V3::X * x);
+    let middle = cuboid(V3::new(-10.0, -10.0, 0.0), V3::new(10.0, 10.0, 1.6));
+    let board = sim.drop_body(vec![half(-20.0), half(20.0), middle], PLASTIC, [90.0, 0.0], 0.0).unwrap();
+    let over = DQuat::from_rotation_x(std::f64::consts::PI);
+    sim.set_pose(board, position(&sim, board) + D3::Z, over);
+    run(&mut sim, 1.0);
+    let (c, b) = (sim.body(case).unwrap().origin, sim.body(board).unwrap().origin);
+    for x in [-20.0, 20.0] {
+        let hole = axis(board, b + V3::new(x, 0.0, 0.8), V3::Z);
+        sim.add_mate(MateKind::Coaxial, axis(case, c + V3::new(x, 0.0, 7.0), V3::Z), hole).unwrap();
+        run(&mut sim, 1.0);
+    }
+    let bottom = feature(board, b + V3::new(5.0, 0.0, 0.0), -V3::Z);
+    sim.add_mate(MateKind::Coplanar, feature(case, c + V3::new(22.5, 0.0, 5.0), V3::Z), bottom).unwrap();
+    run(&mut sim, 1.0);
+    assert!(sim.unsatisfied_mates().is_empty());
+    let height = sim.body(board).unwrap().point(b).z - sim.body(case).unwrap().point(c).z;
+    assert!((height - 5.0).abs() < 0.01, "{height}");
+}
+
+/// A thin sheet that is pushed sideways against a post must not sink into what the post stands on.
+#[test]
+fn sheet_does_not_sink_next_to_post() {
+    for firm in [false, true] {
+        for k in 0..20 {
+            let mut sim = Sim::default();
+            let base = vec![
+                cuboid(V3::new(-60.0, -40.0, -5.0), V3::new(60.0, 40.0, 0.0)),
+                cylinder(3.0, 0.0, 4.0, 40),
+            ];
+            let base = sim.drop_body(base, PLASTIC, [0.0; 2], 0.0).unwrap();
+            sim.set_fixed(base, true);
+            let top = sim.body(base).map(|b| b.point(b.origin)).unwrap();
+            let sheet = sim.drop_body(block(20.0, 14.0, 0.1), PLASTIC, [-30.0, 0.0], 30.0).unwrap();
+            let start = top + D3::new(-20.0, (k % 7) as f64 - 3.0, 0.1);
+            sim.set_pose(sheet, start, DQuat::from_rotation_z((k as f64 - 9.5) * 0.06));
+            run(&mut sim, 0.4);
+            let anchor = V3::new(-6.0, 0.0, 0.05);
+            sim.grab(sheet, anchor);
+            sim.grip(firm);
+            let from = sim.body(sheet).unwrap().point(anchor);
+            for i in 0..480 {
+                sim.move_grab(from + D3::X * (i as f64 / 480.0 * 14.0));
+                sim.step();
+                let b = sim.body(sheet).unwrap();
+                let lowest = b.mesh.verts.iter().map(|&v| b.point(v).z).fold(f64::INFINITY, f64::min);
+                assert!(lowest - top.z > -0.01, "{k}, {firm}: {}", lowest - top.z);
+            }
+        }
+    }
+}

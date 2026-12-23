@@ -39,6 +39,8 @@ that moves:
 - *Parallel* aligns the directions of axes and faces.
 - *Lock* joins the parts as they are.
 
+If one of the parts would end up under the ground, everything that is loose is raised to make room.
+
 The import dialog defines the mass (by density or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
 displayed but do not collide and are not counted in the mass. The former is suggested based on the size of the

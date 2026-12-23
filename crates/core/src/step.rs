@@ -391,7 +391,9 @@ fn parse_list(t: &[u8], mut i: usize) -> (Vec<Arg<'_>>, usize) {
 
 /// Decodes the escape sequences of ISO 10303-21 strings.
 fn decode(s: &[u8]) -> String {
-    let raw = String::from_utf8_lossy(s).replace("''", "'");
+    // Long strings are divided into lines, possibly in the middle of a character.
+    let s: Vec<u8> = s.iter().copied().filter(|c| !matches!(c, b'\r' | b'\n')).collect();
+    let raw = String::from_utf8_lossy(&s).replace("''", "'");
     let mut out = String::new();
     let mut rest = &raw[..];
     while let Some(i) = rest.find('\\') {
@@ -891,8 +893,9 @@ impl Model {
             for p in outermost.iter().filter(|p| !p.is_nan()) {
                 (lo, hi) = (lo.min(p * item.scale), hi.max(p * item.scale));
             }
-            // A ball has no edges that would bound it.
-            if !(hi - lo).cmpgt(DVec3::ZERO).all() {
+            // A ball has no edges that would bound it, except for a seam.
+            let flat = |r: f64| !(hi - lo).cmpgt(DVec3::splat(1.0e-6 * r * item.scale)).all();
+            if balls.iter().any(|&(_, r)| flat(r)) {
                 for (center, r) in balls {
                     let (l, h) = ((center - r) * item.scale, (center + r) * item.scale);
                     (lo, hi) = (lo.min(l), hi.max(h));
@@ -1316,6 +1319,7 @@ mod tests {
     #[test]
     fn strings() {
         assert_eq!(decode(b"it''s \\X2\\041F0440\\X0\\ \\X\\E9 a\\b"), "it's Пр é a\\b");
+        assert_eq!(decode(b"\xD0\r\n\x9F\xD1\x80\\X2\\04\n1F\\X0\\"), "ПрП");
     }
 
     #[test]
@@ -1454,6 +1458,10 @@ mod tests {
         let text = ASSEMBLY
             .replace("ADVANCED_FACE('',(#55),#30,.T.)", "ADVANCED_FACE('',(),#110,.T.)")
             .replace("#90=(", "#110=SPHERICAL_SURFACE('',#30,2.);#90=(");
+        let m = Model::parse(text.clone().into()).unwrap();
+        assert!(m.items[0].lo.distance(DVec3::splat(-50.8)) < 1.0e-9, "{}", m.items[0].lo);
+        // The seam is flat up to the rounding errors.
+        let text = text.replace("(1.,1.,1.)", "(1.,1.E-15,1.)");
         let m = Model::parse(text.into()).unwrap();
         assert!(m.items[0].lo.distance(DVec3::splat(-50.8)) < 1.0e-9, "{}", m.items[0].lo);
     }
