@@ -2051,3 +2051,120 @@ fn mate_that_gave_up_is_reported() {
     assert!((position(&sim, lid).z - 7.53).abs() < 0.005, "{}", position(&sim, lid));
     assert_eq!(sim.unsatisfied_mates(), [mate]);
 }
+
+/// A bar 20 mm long with the given counterclockwise profile in the plane XZ. All of the profile has to be visible from
+/// its first point.
+fn extrusion(profile: &[[f32; 2]]) -> Part {
+    let n = profile.len() as u32;
+    let ring = |y: f32| profile.iter().map(move |[x, z]| V3::new(*x, y, *z));
+    let sides = (0..n).map(|i| (i, (i + 1) % n)).flat_map(|(i, j)| [[i, j + n, j], [i, i + n, j + n]]);
+    let caps = (1..n - 1).flat_map(|k| [[0, k, k + 1], [n, k + 1 + n, k + n]]);
+    let tris = sides.chain(caps).collect();
+    Part { verts: ring(-10.0).chain(ring(10.0)).collect(), tris, ..Part::default() }
+}
+
+/// An edge lies in a crease and extends beyond its end, where the adjacent edges support it one by one.
+#[test]
+fn edge_does_not_sink_at_the_end_of_a_crease() {
+    // A groove with an angle of 120 degrees, whose bottom is in the middle.
+    let top = 4.0 + 8.0 / 3.0_f32.sqrt();
+    let [left, right] = [[-8.0, top], [8.0, top]];
+    let groove = extrusion(&[[0.0, 4.0], left, [-20.0, top], [-20.0, 0.0], [20.0, 0.0], [20.0, top], right]);
+    for k in 0..100 {
+        let [x, y] = [k as f64 * 0.618, k as f64 * 0.414].map(|t| t.fract() * 2.0 - 1.0);
+        let mut sim = Sim::default();
+        let base = sim.drop_body(vec![groove.clone()], PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let cube = sim.drop_body(block(12.0, 12.0, 12.0), PLASTIC, [6.0 * x, 13.0 * y], 0.0).unwrap();
+        let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4);
+        sim.set_pose(cube, D3::new(6.0 * x, 13.0 * y, 28.0), turn);
+        run(&mut sim, 3.0);
+        // The tips of the cube must not be inside of the other part.
+        let (cube, base) = (sim.body(cube).unwrap(), sim.body(base).unwrap());
+        let to_base = |p: V3| (base.rotation.conjugate() * (cube.point(p) - base.position)).as_vec3();
+        let points = cube.mesh.edges.iter().flat_map(|e| (0..=8).map(|i| e.a.lerp(e.b, i as f32 / 8.0)));
+        for p in points.map(to_base) {
+            let sunk = base.mesh.contains(p) && !base.mesh.is_near(p, 0.05);
+            assert!(!sunk, "{k}: {x}, {y}, {p}, {}", cube.position);
+        }
+    }
+}
+
+/// The faces between adjacent solids of the same body are not there.
+#[test]
+fn seams_do_not_catch() {
+    let halves = || {
+        let (a, b) = (V3::new(-40.0, -40.0, 0.0), V3::new(40.0, 40.0, 5.0));
+        vec![cuboid(a, V3::new(0.0, b.y, b.z)), cuboid(V3::new(0.0, a.y, a.z), b)]
+    };
+    // A plate slides down a slope.
+    let mut sim = Sim::default();
+    let base = sim.drop_body(halves(), PLASTIC, [0.0; 2], 60.0).unwrap();
+    let plate = sim.drop_body(block(20.0, 20.0, 3.0), PLASTIC, [-20.0, 0.0], 0.0).unwrap();
+    sim.set_fixed(base, true);
+    let (center, turn) = (position(&sim, base), DQuat::from_rotation_y(0.5));
+    sim.set_pose(base, center, turn);
+    sim.set_pose(plate, center + turn * D3::new(-25.0, 0.0, 4.05), turn);
+    run(&mut sim, 1.0);
+    let along = (turn.conjugate() * (position(&sim, plate) - center)).x;
+    assert!(along > 40.0, "{along}");
+
+    // A plate is dragged by hand.
+    for firm in [false, true] {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(halves(), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let plate = sim.drop_body(block(20.0, 20.0, 3.0), PLASTIC, [-20.0, 0.0], 0.1).unwrap();
+        run(&mut sim, 0.5);
+        sim.grab(plate, V3::Z * 1.5);
+        sim.grip(firm);
+        let start = position(&sim, plate) + D3::Z * 1.5;
+        for i in 0..720 {
+            sim.move_grab(start + D3::X * (i as f64 / 12.0).min(40.0));
+            sim.step();
+            let height = position(&sim, plate).z;
+            assert!((height - 6.5).abs() < 0.01, "{firm}: {height}");
+        }
+        assert!((position(&sim, plate).x - 20.0).abs() < 0.2, "{firm}: {}", position(&sim, plate));
+    }
+
+    // A pin goes along the wall of a hole through two plates, but not through a smaller hole.
+    for (radius, passes) in [(4.0, true), (3.9, false)] {
+        let mut sim = Sim::default();
+        let plates =
+            vec![plate_with_hole(12.0, radius, 0.0, 6.0, 64), plate_with_hole(12.0, 4.0, 6.0, 12.0, 64)];
+        let plates = sim.drop_body(plates, PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(plates, true);
+        let pin = sim.drop_body(vec![cylinder(3.98, 0.0, 20.0, 64)], PLASTIC, [0.0; 2], 1.0).unwrap();
+        sim.grab(pin, V3::Z * 9.0);
+        let start = sim.body(pin).unwrap().point(V3::Z * 9.0);
+        for i in 0..960 {
+            sim.move_grab(start + D3::new(0.5, 0.0, -13.0 * (i as f64 / 480.0).min(1.0)));
+            sim.step();
+        }
+        let bottom = sim.body(pin).unwrap().point(V3::Z * -10.0).z;
+        assert!((bottom - if passes { 0.0 } else { 6.0 }).abs() < 0.1, "{radius}: {bottom}");
+    }
+}
+
+/// A force that grows slowly wakes up a sleeping body even if something else is ready to sleep all the time.
+#[test]
+fn slow_push_wakes_up() {
+    let mut sim = Sim::default();
+    let tower = sim.drop_body(block(10.0, 10.0, 60.0), Mass::Total(1000.0), [0.0; 2], 0.0).unwrap();
+    let pusher = sim.drop_body(block(10.0, 10.0, 10.0), Mass::Total(90.0), [-40.0, 0.0], 0.0).unwrap();
+    let base = sim.drop_body(block(20.0, 20.0, 5.0), Mass::Total(10.0), [-40.0, 100.0], 0.0).unwrap();
+    sim.add_mate(MateKind::Parallel, axis(base, V3::ZERO, V3::Z), axis(pusher, V3::ZERO, V3::Z)).unwrap();
+    sim.grab(pusher, V3::ZERO);
+    sim.grip(true);
+    let start = D3::new(-12.0, 0.0, 52.0);
+    sim.move_grab(start);
+    run(&mut sim, 5.0);
+    assert!(sim.body(tower).unwrap().asleep);
+    for i in 0..1440 {
+        sim.move_grab(start + D3::X * (i as f64 * 5.0 / RATE).min(20.0));
+        sim.step();
+    }
+    let up = sim.body(tower).unwrap().rotation * D3::Z;
+    assert!(up.z < 0.5, "{up}");
+}

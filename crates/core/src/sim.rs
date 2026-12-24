@@ -750,15 +750,19 @@ impl Sim {
             }
             self.num_groups += 1;
             let group = self.num_groups;
-            for member in self.assembly(id, false) {
+            let members = self.assembly(id, false);
+            // The forces of the others must not be forgotten, otherwise they could grow slowly without being noticed.
+            for (_, pair) in
+                self.pairs.iter_mut().filter(|(key, _)| key.iter().any(|id| members.contains(id)))
+            {
+                (pair.rest_force, pair.rest_torque) = (pair.force, pair.torque);
+            }
+            for member in members {
                 let Some(body) = self.body_mut(member) else { continue };
                 (body.asleep, body.group) = (true, group);
                 (body.velocity, body.spin) = Default::default();
                 body.last = Default::default();
             }
-        }
-        for pair in self.pairs.values_mut() {
-            (pair.rest_force, pair.rest_torque) = (pair.force, pair.torque);
         }
     }
 

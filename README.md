@@ -92,6 +92,8 @@ Units are millimeters, grams, and seconds; Z is up.
 
 - Bodies are rigid. Curved surfaces are faceted within the chosen deviation.
 - A round pin enters a hole of exactly the same size, but a part with flat sides needs a few micrometers of clearance.
+- A flat part that slides from one body onto another one of the same height may catch on its edge. Adjacent solids of
+  the same body are not affected.
 - A mate that cannot be satisfied is marked and gives up after five seconds.
 - Dividing a complex assembly into hundreds of loose bodies is slow: an impact may take several seconds to compute.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.

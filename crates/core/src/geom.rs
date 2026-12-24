@@ -26,7 +26,8 @@ pub enum EdgeKind {
     Concave,
 }
 
-/// A convex edge, the only kind that can take part in an edge-edge contact.
+/// A convex edge, the only kind that can take part in an edge-edge contact. If it ends in a corner, it is extended
+/// behind the other face, such that whatever lies in the corner is always supported by both of the faces.
 #[derive(Copy, Clone, Debug)]
 pub struct Edge {
     pub a: V3,
@@ -98,6 +99,8 @@ pub struct CollisionMesh {
     pub samples: Vec<V3>,
     /// The largest one among the parts, see `Part::deviation`.
     pub deviation: f32,
+    /// Whether there are several parts.
+    composite: bool,
 }
 
 /// Additional distance by which the concave facets are moved away, mm, such that a pin of the same nominal
@@ -108,8 +111,23 @@ const CLEARANCE: f32 = 0.003;
 const SAMPLE_DEPTH: f32 = 0.0005;
 /// Largest number of these points per solid.
 const SAMPLES: usize = 12;
+/// How far behind a concave edge the features may be to be supported by the adjacent faces, mm.
+pub(crate) const CORNER: f32 = 0.05;
+/// Solids of the same body that are closer than this to each other are considered to be fused, mm.
+const SEAM: f32 = 0.005;
 /// Thickness given to the surfaces that do not enclose any volume, mm.
 const SHEET: f32 = 0.1;
+
+/// Several points around the given one in the plane with the given normal. The directions are arbitrary, so that they
+/// are unlikely to be along any edges.
+pub(crate) fn around(p: V3, n: V3, distance: f32) -> impl Iterator<Item = V3> {
+    const COUNT: usize = 8;
+    let (u, v) = n.any_orthonormal_pair();
+    (0..COUNT).map(move |k| {
+        let (sin, cos) = (0.3 + k as f32 * std::f32::consts::TAU / COUNT as f32).sin_cos();
+        p + (u * cos + v * sin) * distance
+    })
+}
 
 /// One closed solid of a body.
 #[derive(Clone, Debug, Default)]
@@ -222,7 +240,7 @@ impl Part {
 
 impl CollisionMesh {
     pub fn new(parts: &[Part]) -> Self {
-        let mut mesh = Self { cone_start: vec![0], ..Default::default() };
+        let mut mesh = Self { cone_start: vec![0], composite: parts.len() > 1, ..Default::default() };
         let mut num_patches = 0;
         for (i, part) in parts.iter().enumerate() {
             mesh.add_part(i as u32, part, &mut num_patches);
@@ -356,6 +374,9 @@ impl CollisionMesh {
         // Only the vertices on a convex or an open edge can touch anything.
         let mut active = vec![false; verts.len()];
         let mut cones: Vec<Vec<V3>> = vec![vec![]; verts.len()];
+        // Triangles on both sides of the concave edges that end at the vertex, and the ends of the convex ones.
+        let mut corners: HashMap<u32, Vec<[usize; 2]>> = HashMap::new();
+        let mut convex_edges = vec![];
         for ((va, vb), [s0, s1]) in edges {
             let (a, b) = (verts[va as usize], verts[vb as usize]);
             let dir = (b - a).normalize_or_zero();
@@ -381,7 +402,25 @@ impl CollisionMesh {
                 let (n0, n1) = if n0.cross(n1).dot(dir) >= 0.0 { (n0, n1) } else { (n1, n0) };
                 self.tris[first_tri + t0].own_e[s0 as usize % 3] = self.edges.len() as u32;
                 let width = |t: usize| facets[patch[t] as usize].width;
+                convex_edges.push((self.edges.len(), [va, vb], [t0, t1]));
                 self.edges.push(Edge { a, b, n0, n1, half_width: width(t0).max(width(t1)) / 2.0 });
+            } else {
+                for v in [va, vb] {
+                    corners.entry(v).or_default().extend([[t0, t1], [t1, t0]]);
+                }
+            }
+        }
+        for (edge, ends, sides) in convex_edges {
+            let Edge { a, b, .. } = &mut self.edges[edge];
+            let dir = (*b - *a).normalize_or_zero();
+            for (end, v, out) in [(a, ends[0], -dir), (b, ends[1], dir)] {
+                // One of the faces of the edge continues to the corner, and the other face is there.
+                let behind = |[t0, t1]: &[usize; 2]| {
+                    sides.iter().any(|t| patch[*t] == patch[*t0]) && normals[*t1].dot(out) < -FLAT_ANGLE
+                };
+                if corners.get(&v).is_some_and(|c| c.iter().any(behind)) {
+                    *end += out * CORNER;
+                }
             }
         }
         for (t, tri) in idx.iter().enumerate() {
@@ -461,8 +500,32 @@ impl CollisionMesh {
         balance > 0
     }
 
+    /// Whether the point of the surface can be touched from the outside along the given outward normal. The solids of
+    /// a body may be adjacent, in which case the faces between them are not there.
+    pub fn is_exposed(&self, p: V3, n: V3) -> bool {
+        if !self.composite || !self.is_shared(p, 2.0 * SEAM) {
+            return true;
+        }
+        // The point may be at the very edge of the face, so look around too.
+        std::iter::once(p).chain(around(p, n, 2.0 * SEAM)).any(|q| {
+            let outside = q + n * SEAM;
+            self.contains(q - n * SEAM) && !self.contains(outside) && !self.is_near(outside, 0.5 * SEAM)
+        })
+    }
+
+    /// Whether several solids are within the given distance from the point.
+    fn is_shared(&self, p: V3, distance: f32) -> bool {
+        let mut found = None;
+        !self.visit_near(p, distance, |t| *found.get_or_insert(t.source[0]) == t.source[0])
+    }
+
     /// Whether the surface is within the given distance from the point.
     pub fn is_near(&self, p: V3, distance: f32) -> bool {
+        !self.visit_near(p, distance, |_| false)
+    }
+
+    /// Visits the triangles within the given distance from the point until told to stop, which is also the result.
+    fn visit_near(&self, p: V3, distance: f32, mut visit: impl FnMut(&Tri) -> bool) -> bool {
         let mut stack = vec![0_u32];
         while let Some(i) = stack.pop() {
             let Some(node) = self.nodes.get(i as usize) else { break };
@@ -473,11 +536,12 @@ impl CollisionMesh {
                 stack.extend([node.first, node.first + 1]);
                 continue;
             }
-            if self.leaf(node).iter().any(|t| t.closest(p).distance_squared(p) <= distance * distance) {
-                return true;
+            let near = |t: &&Tri| t.closest(p).distance_squared(p) <= distance * distance;
+            if !self.leaf(node).iter().filter(near).all(&mut visit) {
+                return false;
             }
         }
-        false
+        true
     }
 
     /// First intersection of a ray with the mesh: distance and triangle.

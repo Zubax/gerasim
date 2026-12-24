@@ -11,7 +11,7 @@
 //! there although they were separate initially. This doubles as continuous collision detection, and it lets
 //! the parts that are modeled overlapping pass through each other instead of exploding.
 
-use crate::geom::{CollisionMesh, EdgeKind, NONE, Node, Tri, V3};
+use crate::geom::{CORNER, CollisionMesh, EdgeKind, NONE, Node, Tri, V3, around};
 use glam::{Mat3, Quat};
 
 /// Sine of the angle by which a feature may fail to support a contact direction. It keeps nearly
@@ -38,8 +38,6 @@ const MANY_CANDIDATES: usize = 3000;
 /// that the clearance of the holes is comparable to it, otherwise the rims would catch the pins.
 const REACH: f32 = 1.0e-3;
 const MIN_REACH: f32 = 2.0e-5;
-/// How far behind a concave edge a vertex may be to be supported by the face, mm.
-const CORNER: f32 = 0.05;
 /// How far a contact may move between steps, in addition to the motion of the bodies, mm.
 const HISTORY_RADIUS: f32 = 1.0;
 /// Tolerance on the depth of a contact between steps, mm.
@@ -211,9 +209,10 @@ struct Query<'a> {
     /// See `REACH`.
     reach: f32,
     joints: &'a [Joint],
-    /// The shapes along with the pose of the first one relative to the second one, if any overlap between
-    /// them is a contact.
-    separate: Option<(&'a CollisionMesh, &'a CollisionMesh, Pose)>,
+    /// The shapes along with the pose of the first one relative to the second one.
+    shapes: Option<(&'a CollisionMesh, &'a CollisionMesh, Pose)>,
+    /// Any overlap between the shapes is a contact.
+    separate: bool,
     ws: &'a mut Pair,
 }
 
@@ -244,20 +243,30 @@ impl Query<'_> {
                 return;
             }
         }
+        if let Some((m1, m2, pos21)) = &self.shapes {
+            let p2 = pos21.point(c.p1 + c.n * c.dist);
+            if !m1.is_exposed(c.p1, c.n) || !m2.is_exposed(p2, pos21.rotation * -c.n) {
+                return;
+            }
+        }
         self.ws.candidates.push(c);
     }
 
     /// Whether there is an actual overlap between the features that could not have been there initially.
     fn is_overlap(&self, c: &Candidate) -> bool {
-        let Some((m1, m2, pos21)) = self.separate.filter(|_| c.dist > -MAX_LOST_DEPTH) else { return false };
-        // The entire segment between the features has to be inside of both, otherwise these are the outer sides
-        // of thin shapes that touch each other.
-        let at = |k: f32| c.p1 + c.n * (c.dist * k);
-        // Parts that push each other sideways overlap by micrometers too.
-        let grazing = (-0.25 * c.dist).min(0.005);
-        [0.1, 0.9].iter().all(|&k| m1.contains(at(k)) && m2.contains(pos21.point(at(k))))
-            && !m1.is_near(at(0.5), grazing)
-            && !m2.is_near(pos21.point(at(0.5)), grazing)
+        let Some((m1, m2, pos21)) = self.shapes.filter(|_| self.separate && c.dist > -MAX_LOST_DEPTH) else {
+            return false;
+        };
+        // There has to be a common volume between the features, otherwise these are the outer sides of thin shapes that
+        // touch each other. Parts that push each other sideways overlap by micrometers too.
+        let size = (-0.15 * c.dist).min(0.005);
+        let is_common = |p: V3| {
+            let q = pos21.point(p);
+            m1.contains(p) && m2.contains(q) && !m1.is_near(p, size) && !m2.is_near(q, size)
+        };
+        // It is off to the side if the features meet at the very end of one of them.
+        let middle = c.p1 + c.n * (c.dist * 0.5);
+        is_common(middle) || around(middle, c.n, 3.0 * size).any(is_common)
     }
 
     fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh) {
@@ -744,11 +753,12 @@ impl Pair {
         }
         let past = Field::past(past12, pos12);
         let tolerance = CONE_TOLERANCE + motion1.turn.length() + motion2.turn.length();
-        let separate = (self.separate == Some(true)).then(|| (m1, m2, pos12.inverse()));
+        let separate = self.separate == Some(true);
+        let shapes = Some((m1, m2, pos12.inverse()));
         let next = Field::next(motion1, motion2);
         let clearances = [m1.deviation, m2.deviation].into_iter().filter(|d| *d > 0.0);
         let reach = clearances.fold(REACH, |r, d| r.min(d * 0.5)).max(MIN_REACH);
-        let mut query = Query { next, past, tolerance, reach, joints, separate, ws: self };
+        let mut query = Query { next, past, tolerance, reach, joints, shapes, separate, ws: self };
         query.mesh_mesh(pos12, m1, m2);
         query.reduce(again);
     }
@@ -818,8 +828,16 @@ impl Pair {
         self.prepare(ground, again);
         let n = ground.rotation * V3::Z;
         let past = Field::default();
-        let mut query =
-            Query { next, past, tolerance: 0.0, reach: REACH, joints: &[], separate: None, ws: self };
+        let mut query = Query {
+            next,
+            past,
+            tolerance: 0.0,
+            reach: REACH,
+            joints: &[],
+            shapes: None,
+            separate: false,
+            ws: self,
+        };
         query.plane_mesh(mesh, n, ground.translation.dot(n));
         query.reduce(again);
     }
