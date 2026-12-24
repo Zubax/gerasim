@@ -42,6 +42,8 @@ export interface Extent {
 export interface Summary {
   components: number;
   solids: number;
+  /** Number of faces that collide. */
+  faces: number;
   /** There is nothing to divide. */
   single: boolean;
   tolerance: number;

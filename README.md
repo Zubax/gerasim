@@ -44,7 +44,7 @@ If one of the parts would end up under the ground, both of them are raised to ma
 The import dialog defines the mass (by density or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
 displayed but do not collide and are not counted in the mass. The former is suggested based on the size of the
-model, and the latter on its complexity.
+model, and both of them are larger for complex ones.
 
 *Save* writes the whole scene into a `.gerasim` file: the parts with their meshes, positions, and masses, the
 mates, and the view. *Open* restores it without the original STEP files. The format changes along with the
@@ -95,7 +95,8 @@ Units are millimeters, grams, and seconds; Z is up.
 - A flat part that slides from one body onto another one of the same height may catch on its edge. Adjacent solids of
   the same body are not affected.
 - A mate that cannot be satisfied is marked and gives up after five seconds.
-- Dividing a complex assembly into hundreds of loose bodies is slow: an impact may take several seconds to compute.
+- Dividing a complex assembly into loose bodies is slow: an impact may take seconds to compute. It takes hundreds of
+  simple parts, or tens of detailed ones with many round surfaces that fit each other, such as pins and bearings.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
 - Nothing is saved automatically.
@@ -104,6 +105,7 @@ Units are millimeters, grams, and seconds; Z is up.
 
     cargo test --release                                  # core
     cargo run --release --example spike                   # accuracy and speed in tight clearances
+    cargo run --release --example stress                  # random scenes, run it after changing the contacts
     cd web
     npm run shapes                                        # simple shapes made by the CAD kernel, in Node
     npm run models -- a.step b.step                       # import and physics on real models, in Node

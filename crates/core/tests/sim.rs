@@ -4,7 +4,7 @@ use gerasim_core::contact::{Pose, intersect};
 use gerasim_core::geom::{CollisionMesh, D3, Moments, Part, V3};
 use gerasim_core::shapes::*;
 use gerasim_core::sim::*;
-use glam::DQuat;
+use glam::{DQuat, Quat};
 
 const PLASTIC: Mass = Mass::Density(1000.0);
 
@@ -1388,23 +1388,6 @@ fn concave_corners_hold() {
     }
 }
 
-/// A solid with the given profile in the XZ plane, counterclockwise. It must be visible from its fourth point.
-fn extrude(profile: &[[f32; 2]], length: f32) -> Part {
-    let n = profile.len() as u32;
-    let side = |y: f32| profile.iter().map(move |[x, z]| V3::new(*x, y, *z));
-    let mut part = Part { verts: side(-length / 2.0).chain(side(length / 2.0)).collect(), ..Part::default() };
-    for i in 0..n {
-        let j = (i + 1) % n;
-        part.tris.extend([[i, j + n, j], [i, i + n, j + n]]);
-        part.faces.extend([i, i]);
-        if i != 3 && j != 3 {
-            part.tris.extend([[3, i, j], [3 + n, j + n, i + n]]);
-            part.faces.extend([100, 101]);
-        }
-    }
-    part
-}
-
 /// A square tray with the given half-width of the cavity, thickness of the walls, and depth.
 fn tray(half: f32, wall: f32, depth: f32) -> Part {
     let ring = |r: f32, z: f32| [[-r, -r], [r, -r], [r, r], [-r, r]].map(|[x, y]| V3::new(x, y, z));
@@ -2201,50 +2184,106 @@ fn thin_pins_do_not_gain_energy() {
     }
 }
 
-/// The edges of the overlapping blocks are in the planes of each other's faces and on the diagonals that these faces
-/// are divided by, which depend on the orientation.
+/// Compares the overlap test with the exact answer for shapes made of boxes, whose faces, edges, and diagonals are
+/// aligned with each other in all possible ways. Random placements would never find these cases.
 #[test]
-fn aligned_blocks_overlap() {
-    let mesh = CollisionMesh::new(&block(10.0, 10.0, 10.0));
-    let turns = [
-        DQuat::IDENTITY,
-        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
-        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
-        DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2),
+fn aligned_shapes_overlap() {
+    type Boxes = Vec<[[f32; 3]; 2]>;
+    // Some of them are single solids, and the others consist of several ones.
+    let solids = |boxes: &Boxes| boxes.iter().map(|[lo, hi]| cuboid((*lo).into(), (*hi).into())).collect();
+    let cube: Boxes = vec![[[-5.0; 3], [5.0; 3]]];
+    let slab: Boxes = vec![[[-8.0, -3.0, -1.0], [8.0, 3.0, 1.0]]];
+    let step: Boxes = vec![[[-6.0, -5.0, -4.0], [6.0, 5.0, 0.0]], [[-6.0, -5.0, 0.0], [0.0, 5.0, 4.0]]];
+    let angle = extrude(&[[-6.0, -4.0], [6.0, -4.0], [6.0, 0.0], [0.0, 0.0], [0.0, 4.0], [-6.0, 4.0]], 10.0);
+    let shapes: Vec<(&str, Vec<Part>, &Boxes)> = vec![
+        ("cube", solids(&cube), &cube),
+        ("slab", solids(&slab), &slab),
+        ("two solids", solids(&step), &step),
+        ("angle", vec![angle], &step),
     ];
-    for turn in turns {
-        for x in [0.0, 3.0, 5.0, 7.0, 9.9, 10.0, 12.0] {
-            for y in [0.0, 5.0, 7.0, 9.9, 10.0] {
-                for z in [0.0, 7.0, 10.0] {
-                    let pose = Pose { rotation: turn.as_quat(), translation: V3::new(x, y, z) };
-                    let expected = x < 10.0 && y < 10.0 && z < 10.0;
-                    assert_eq!(intersect(&mesh, &mesh, &pose), expected, "{turn}: {x}, {y}, {z}");
+    let meshes: Vec<_> = shapes.iter().map(|(_, parts, _)| CollisionMesh::new(parts)).collect();
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let turns = [
+        Quat::IDENTITY,
+        Quat::from_rotation_x(quarter),
+        Quat::from_rotation_y(quarter),
+        Quat::from_rotation_z(quarter),
+        Quat::from_rotation_z(2.0 * quarter),
+        Quat::from_rotation_x(quarter) * Quat::from_rotation_y(quarter),
+    ];
+    let mut counts = [0; 2];
+    for (i, (name1, _, boxes1)) in shapes.iter().enumerate() {
+        for (j, (name2, _, boxes2)) in shapes.iter().enumerate() {
+            for turn in turns {
+                let turned = |b: &[[f32; 3]; 2]| {
+                    let [a, b] = b.map(|p| (turn * V3::from(p)).round());
+                    [a.min(b), a.max(b)]
+                };
+                let boxes1: Vec<_> = boxes1.iter().map(|b| b.map(V3::from)).collect();
+                let boxes2: Vec<_> = boxes2.iter().map(turned).collect();
+                // The faces coincide, barely touch, or almost do.
+                let offsets = [0, 1, 2].map(|k| {
+                    let ends = |b: &Vec<[V3; 2]>| b.iter().flatten().map(|p| p[k]).collect::<Vec<_>>();
+                    let (a, b) = (ends(&boxes1), ends(&boxes2));
+                    let mut all: Vec<f32> = a.iter().flat_map(|a| b.iter().map(move |b| a - b)).collect();
+                    all.sort_by(f32::total_cmp);
+                    all.dedup();
+                    let near = all.iter().flat_map(|x| [-0.006, -0.001, 0.0, 0.001, 0.006].map(|d| x + d));
+                    near.chain([0.7]).collect::<Vec<_>>()
+                });
+                let total = offsets.iter().map(Vec::len).product::<usize>();
+                // There are too many combinations, so skip some of them in an irregular manner.
+                for n in (0..total).step_by((total / 1500).max(1) | 1) {
+                    let [nx, ny] = [offsets[0].len(), offsets[1].len()];
+                    let shift = V3::new(offsets[0][n % nx], offsets[1][n / nx % ny], offsets[2][n / nx / ny]);
+                    let depth = |a: &[V3; 2], b: &[V3; 2]| {
+                        (a[1].min(b[1] + shift) - a[0].max(b[0] + shift)).min_element()
+                    };
+                    let depths = boxes1.iter().flat_map(|a| boxes2.iter().map(move |b| depth(a, b)));
+                    let depth = depths.fold(f32::NEG_INFINITY, f32::max);
+                    if (0.0015..0.005).contains(&depth) {
+                        continue; // It may be considered either way.
+                    }
+                    let pose = Pose { rotation: turn, translation: shift };
+                    let found = intersect(&meshes[i], &meshes[j], &pose);
+                    counts[found as usize] += 1;
+                    assert_eq!(found, depth > 0.0015, "{name1}, {name2}, {turn}, {shift}: {depth}");
                 }
             }
         }
     }
+    assert!(counts.iter().all(|&n| n > 5000), "{counts:?}");
 }
 
-/// Saving and restoring does not change what happens next.
+/// Saving and restoring does not change what happens next, neither in the air nor in contact.
 #[test]
 fn restored_scene_continues_in_the_same_way() {
     let build = || {
         let mut sim = Sim::default();
+        let base = sim.drop_body(block(60.0, 60.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
         sim.drop_body(block(30.0, 40.0, 5.0), PLASTIC, [0.0; 2], 15.0).unwrap();
+        sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [12.0, 0.0], 5.0).unwrap();
         sim
     };
-    for steps in 1..60 {
+    let mut worst = 0.0_f64;
+    for steps in (1..200).step_by(3) {
         let mut sim = build();
         for _ in 0..steps {
             sim.step();
         }
-        let mut copy = copy(&sim, 1, build);
-        for _ in 0..3 {
+        let mut copy = copy(&sim, 3, build);
+        // This is what the application does.
+        copy.refresh();
+        for _ in 0..24 {
             sim.step();
             copy.step();
-            let [a, b] = [&sim, &copy].map(|s| s.state(0).unwrap());
-            assert!(a.velocity.distance(b.velocity) < 1.0e-6, "{steps}: {}, {}", a.velocity, b.velocity);
-            assert!(a.pose.0.distance(b.pose.0) < 1.0e-9, "{steps}: {}, {}", a.pose.0, b.pose.0);
+        }
+        for id in [1, 2] {
+            let [a, b] = [&sim, &copy].map(|s| s.state(id).unwrap());
+            let error = a.pose.0.distance(b.pose.0) + 10.0 * a.pose.1.angle_between(b.pose.1);
+            worst = worst.max(error);
         }
     }
+    assert!(worst < 1.0e-3, "{worst}");
 }

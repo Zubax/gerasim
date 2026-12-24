@@ -602,6 +602,30 @@ try {
   const saved = await roundTrip("mated parts");
   const item = (k: number) => page.locator("#parts li").nth(k);
   await item(0).locator(".name").click();
+  // Fixing a part makes the hand let it go even if it is only being picked up.
+  await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    viewer.fit([...viewer.bodies.keys()].slice(0, 1));
+  });
+  await page.waitForTimeout(100);
+  const promptHidden = () => page.evaluate(() => document.querySelector<HTMLElement>("#prompt")!.hidden === true);
+  const pickUpFirst = (toggles: number) =>
+    page.evaluate((toggles) => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      const box = viewer.canvas.getBoundingClientRect();
+      const { x, y } = viewer.bodies.values().next().value!.group.position.clone().project(viewer.camera);
+      const [clientX, clientY] = [box.x + ((x + 1) / 2) * box.width, box.y + ((1 - y) / 2) * box.height];
+      viewer.canvas.dispatchEvent(new PointerEvent("pointerdown", { button: 0, buttons: 1, shiftKey: true, clientX, clientY }));
+      for (let k = 0; k < toggles; k++) document.querySelector<HTMLElement>("#parts li.selected button")!.click();
+    }, toggles);
+  await pickUpFirst(2);
+  await page.waitForTimeout(300);
+  check(await promptHidden(), "a part that has been fixed is not held");
+  await pickUpFirst(0);
+  await page.waitForTimeout(300);
+  check(!(await promptHidden()), "it can be picked up again");
+  await page.keyboard.press("Escape");
+  await item(0).locator(".name").click();
   await item(0).locator("button").nth(0).click(); // Fix.
   await item(1).locator(".name").click();
   await item(1).locator("button").nth(0).click(); // Fix.
@@ -627,10 +651,18 @@ try {
   });
   check(direct > 1000, `saved into the chosen file: ${direct} bytes`);
   await shot("restored-mates");
+  // The page does not respond while the scene is being replaced.
+  await page.evaluate(() => {
+    const states: boolean[] = [];
+    Object.assign(window, { states });
+    new MutationObserver(() => states.push(document.body.inert === true)).observe(document.body, { attributeFilter: ["inert"] });
+  });
   await page.setInputFiles("#scene-file", saved);
   await page.click("dialog.confirm button.primary", { timeout: 10000 });
   await page.waitForFunction(() => !document.querySelector("dialog.confirm") && !document.querySelector(".toast.info"), null, { timeout: 10000 });
   check((await parts()) === 2 && (await page.locator("#mates li").count()) === 1, "the opened scene replaces the current one");
+  const states = await page.evaluate(() => (window as unknown as { states: boolean[] }).states);
+  check(String(states) === "true,false", `the page is inert in the meantime: ${states}`);
   // A value that is still being typed is saved too.
   await page.locator("#parts li .name").first().click();
   await page.locator("#parts li .edit input").fill("7");

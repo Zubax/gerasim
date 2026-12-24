@@ -803,8 +803,13 @@ impl Model {
                 return Err("the assembly structure is recursive".into());
             }
             let index = self.nodes.len() as u32;
-            // OpenCASCADE writes internal labels in place of missing names.
-            if node.name.is_empty() || node.name.starts_with("=>[") {
+            // OpenCASCADE writes internal labels in place of missing names, and Creo always writes the same phrase.
+            let is_generic = |name: &str| {
+                name.is_empty()
+                    || name.starts_with("=>[")
+                    || name.eq_ignore_ascii_case("Next assembly relationship")
+            };
+            if is_generic(&node.name) {
                 node.name = product_name(f, product);
             }
             for c in children.get(&product).into_iter().flatten().rev() {
@@ -1457,6 +1462,17 @@ mod tests {
         // The piece for the kernel must be a valid file with the same geometry.
         let piece = Model::parse(m.extract(&[0])).unwrap();
         assert_eq!((piece.nodes.len(), piece.items[0].hi), (1, item.hi));
+    }
+
+    /// The occurrences have no names of their own.
+    #[test]
+    fn generic_names() {
+        for name in ["", "=>[0:1:1:2]", "Next assembly relationship"] {
+            let text = ASSEMBLY.replace("'left'", &format!("'{name}'"));
+            let m = Model::parse(text.into()).unwrap();
+            let names: Vec<_> = m.nodes.iter().map(|n| &n.name[..]).collect();
+            assert_eq!(names, ["asm", "part", "right"]);
+        }
     }
 
     /// One of the instances has its own color.

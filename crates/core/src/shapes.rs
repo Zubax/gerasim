@@ -98,3 +98,20 @@ pub fn enclosure(size: V3, wall: f32, standoff: f32) -> Vec<Part> {
     }
     parts
 }
+
+/// A solid with the given profile in the XZ plane, counterclockwise. It must be visible from its fourth point.
+pub fn extrude(profile: &[[f32; 2]], length: f32) -> Part {
+    let n = profile.len() as u32;
+    let side = |y: f32| profile.iter().map(move |[x, z]| V3::new(*x, y, *z));
+    let mut part = Part { verts: side(-length / 2.0).chain(side(length / 2.0)).collect(), ..Part::default() };
+    for i in 0..n {
+        let j = (i + 1) % n;
+        part.tris.extend([[i, j + n, j], [i, i + n, j + n]]);
+        part.faces.extend([i, i]);
+        if i != 3 && j != 3 {
+            part.tris.extend([[3, i, j], [3 + n, j + n, i + n]]);
+            part.faces.extend([100, 101]);
+        }
+    }
+    part
+}

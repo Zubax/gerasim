@@ -51,12 +51,14 @@ async function open(request: ImportRequest & { type: "open" }): Promise<void> {
 }
 
 function summarize(): void {
+  const items = model.nodes.flatMap((node) => node.items.map((i) => model.items[i]!));
   send({
     type: "summary",
     summary: {
       components: groups("components").length,
       solids: groups("solids").length,
-      single: model.nodes.reduce((n, node) => n + node.items.length, 0) < 2,
+      faces: items.reduce((n, item) => n + (item.detail ? 0 : item.faces), 0),
+      single: items.length < 2,
       tolerance: model.tolerance,
       detailThickness: model.detailThickness,
       size: model.hi.map((h, k) => h - model.lo[k]!) as Vec3,

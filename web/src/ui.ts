@@ -56,13 +56,13 @@ export function prompt(message: string | null): void {
 }
 
 export function formatMass(grams: number): string {
-  if (grams >= 1000) return `${(grams / 1000).toPrecision(3)} kg`;
+  if (grams >= 1000) return `${Number((grams / 1000).toPrecision(3))} kg`;
   if (grams >= 0.1) return `${Number(grams.toPrecision(3))} g`;
   return `${Number((grams * 1000).toPrecision(3))} mg`;
 }
 
-/** The simulation is not going to keep up with the real time if there are more bodies than that. */
-const MANY_BODIES = 300;
+/** The simulation is not going to keep up with the real time if a model is divided and there are more of these. */
+const [MANY_BODIES, MANY_FACES] = [300, 5000];
 
 export interface ImportChoice {
   mass: MassSpec;
@@ -182,7 +182,8 @@ export function importDialog(name: string, onThickness: (value: number) => void)
     setSummary(s: Summary) {
       const size = s.size.map((x) => (x >= 100 ? x.toFixed(0) : x.toFixed(1))).join(" × ");
       facts.textContent = `${size} mm, ${s.solids} solid${s.solids === 1 ? "" : "s"}`;
-      const slow = (n: number) => (n > MANY_BODIES ? `${n}, slow` : String(n));
+      const isSlow = (n: number) => n > MANY_BODIES || (n > 1 && s.faces > MANY_FACES);
+      const slow = (n: number) => (isSlow(n) ? `${n}, slow` : String(n));
       components.label.querySelector("span")!.textContent = `Per component (${slow(s.components)})`;
       solids.label.querySelector("span")!.textContent = `Per solid (${slow(s.solids)})`;
       // The numbers may change when the shapes are examined closer, so do not rely on them.
