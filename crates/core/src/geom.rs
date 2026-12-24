@@ -243,11 +243,32 @@ impl CollisionMesh {
     pub fn new(parts: &[Part]) -> Self {
         let mut mesh = Self { cone_start: vec![0], composite: parts.len() > 1, ..Default::default() };
         let mut num_patches = 0;
+        let mut sources = vec![];
         for (i, part) in parts.iter().enumerate() {
             mesh.add_part(i as u32, part, &mut num_patches);
+            sources.resize(mesh.edges.len(), i as u32);
         }
         mesh.build_bvh();
+        if mesh.composite {
+            mesh.extend_edges(&sources);
+        }
         mesh
+    }
+
+    /// The corners between adjacent solids are like the ones of a single solid, see `Edge`. The part that every edge
+    /// belongs to is given.
+    fn extend_edges(&mut self, sources: &[u32]) {
+        let mut edges = std::mem::take(&mut self.edges);
+        for (edge, source) in edges.iter_mut().zip(sources) {
+            let dir = (edge.b - edge.a).normalize_or_zero();
+            for (end, out) in [(&mut edge.a, -dir), (&mut edge.b, dir)] {
+                let is_blocked = |t: &Tri| t.source[0] != *source && t.n.dot(out) < -FLAT_ANGLE;
+                if !self.visit_near(*end, SEAM, |t| !is_blocked(t)) {
+                    *end += out * CORNER;
+                }
+            }
+        }
+        self.edges = edges;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -507,8 +528,9 @@ impl CollisionMesh {
         if !self.composite || !self.is_shared(p, 2.0 * SEAM) {
             return true;
         }
-        // The point may be at the very edge of the face, so look around too.
-        std::iter::once(p).chain(around(p, n, 2.0 * SEAM)).any(|q| {
+        // The point may be at the very edge of the face, so look around too. It may even be a little behind the corner
+        // between two solids.
+        std::iter::once(p).chain(around(p, n, 2.0 * SEAM)).chain(around(p, n, CORNER)).any(|q| {
             let outside = q + n * SEAM;
             self.contains(q - n * SEAM) && !self.contains(outside) && !self.is_near(outside, 0.5 * SEAM)
         })
@@ -527,6 +549,11 @@ impl CollisionMesh {
 
     /// Visits the triangles within the given distance from the point until told to stop, which is also the result.
     fn visit_near(&self, p: V3, distance: f32, mut visit: impl FnMut(&Tri) -> bool) -> bool {
+        let limit = distance * distance;
+        let is_near = |t: &&Tri| {
+            // Most of the triangles are rejected by their bounding boxes.
+            p.clamp(t.lo, t.hi).distance_squared(p) <= limit && t.closest(p).distance_squared(p) <= limit
+        };
         let mut stack = vec![0_u32];
         while let Some(i) = stack.pop() {
             let Some(node) = self.nodes.get(i as usize) else { break };
@@ -535,10 +562,7 @@ impl CollisionMesh {
             }
             if node.count == 0 {
                 stack.extend([node.first, node.first + 1]);
-                continue;
-            }
-            let near = |t: &&Tri| t.closest(p).distance_squared(p) <= distance * distance;
-            if !self.leaf(node).iter().filter(near).all(&mut visit) {
+            } else if !self.leaf(node).iter().filter(is_near).all(&mut visit) {
                 return false;
             }
         }

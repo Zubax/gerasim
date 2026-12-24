@@ -755,6 +755,9 @@ function toggleContacts(): void {
   if (!showContacts) viewer.setContacts(new Float32Array());
 }
 
+// The list of parts covers a part of the view.
+viewer.obscured = () => (byId("side").hidden ? 0 : innerWidth - byId("side").getBoundingClientRect().left);
+
 const fit = () => viewer.fit(selected?.visible ? [selected.id] : undefined);
 
 function setUpPointer(): void {
@@ -813,6 +816,10 @@ function setUpKeyboard(): void {
       if (!e.repeat) byId(code === "KeyS" ? "save" : "open").click();
       return;
     }
+    // Otherwise the field would keep receiving the keys.
+    if ((code === "Enter" || code === "Escape") && e.target instanceof HTMLInputElement && !document.querySelector(":modal")) {
+      return e.target.blur();
+    }
     if (busy(e) || e.ctrlKey || e.metaKey || e.altKey) return;
     if (held && code in TURN_KEYS) {
       if (e.shiftKey && !e.repeat) turnHeld(code, Math.PI / 2);
@@ -825,6 +832,7 @@ function setUpKeyboard(): void {
       return;
     }
     if (e.repeat) return;
+    const remove = () => selected && removeBody(selected);
     const actions: Record<string, () => void> = {
       Escape: () => (held || picking ? release() : mating ? stopMating() : select(null)),
       Space: togglePause,
@@ -835,7 +843,8 @@ function setUpKeyboard(): void {
       Digit4: () => startMating("lock"),
       KeyC: toggleContacts,
       KeyF: fit,
-      Delete: () => selected && removeBody(selected),
+      Delete: remove,
+      Backspace: remove, // This is what the key is called on laptops made by Apple.
       F1: helpDialog,
     };
     const action = e.key === "?" ? helpDialog : actions[code];

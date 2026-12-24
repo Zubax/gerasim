@@ -51,6 +51,8 @@ export class Viewer {
   readonly bodies = new Map<number, BodyView>();
   readonly camera = new PerspectiveCamera(40, 1, 0.1, 20000);
   onFrame: (dt: number) => void = () => {};
+  /** Width of the area on the right that is covered with something, pixels. */
+  obscured: () => number = () => 0;
   private readonly scene = new Scene();
   private readonly renderer: WebGPURenderer;
   private readonly sun = new DirectionalLight(0xffffff, 2.6);
@@ -293,17 +295,22 @@ export class Viewer {
     const center = box.getCenter(new Vector3());
     // Find how far the camera has to be to see every corner.
     const vertical = Math.tan(((this.camera.fov / 2) * Math.PI) / 180);
+    const horizontal = vertical * this.camera.aspect;
     const inverse = this.camera.quaternion.clone().invert();
+    // The camera is going to be moved aside such that the center is in the middle of what is left of the view.
+    const covered = Math.min(this.obscured() / this.canvas.clientWidth, 0.5);
     const distances = boxes.flatMap(({ min, max }) =>
       Array.from({ length: 8 }, (_, k) => {
         const corner = new Vector3(k & 1 ? max.x : min.x, k & 2 ? max.y : min.y, k & 4 ? max.z : min.z);
         const p = corner.sub(center).applyQuaternion(inverse);
-        return p.z + Math.max(Math.abs(p.y), Math.abs(p.x) / this.camera.aspect) / vertical;
+        const [left, right] = [p.z - p.x / horizontal, p.z * (1 - 2 * covered) + p.x / horizontal];
+        return Math.max(p.z + Math.abs(p.y) / vertical, left / (1 - covered), right / (1 - covered));
       }),
     );
     center.z -= drop;
     const direction = this.camera.getWorldDirection(new Vector3());
-    this.navigation.look(center.clone().addScaledVector(direction, -1.1 * Math.max(...distances)), center);
+    const distance = 1.1 * Math.max(...distances);
+    this.navigation.look(center.clone().addScaledVector(direction, -distance), center, distance * horizontal * covered);
   }
 
   private resize(): void {

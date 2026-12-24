@@ -184,12 +184,35 @@ impl File {
         Some(DVec3::new(xyz.first()?.num()?, xyz.get(1)?.num()?, xyz.get(2)?.num()?))
     }
 
-    /// Center and radius of a `SPHERICAL_SURFACE`.
-    fn ball(&self, id: Id) -> Option<(DVec3, f64)> {
-        let e = self.entity(id);
-        let a = e.args("SPHERICAL_SURFACE")?;
-        let m = self.placement(arg_id(a, 1)?, 1.0)?;
-        Some((m.w_axis.truncate(), a.get(2)?.num()?))
+    /// Bounding box of an item that consists of closed surfaces. It may be too large if they are free-form ones.
+    fn closed_box(&self, item: Id) -> (DVec3, DVec3) {
+        let (mut lo, mut hi) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+        let mut include = |p: DVec3, r: DVec3| (lo, hi) = (lo.min(p - r), hi.max(p + r));
+        let (mut stack, mut seen) = (vec![item], HashSet::new());
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let e = self.entity(id);
+            let round = ["SPHERICAL_SURFACE", "TOROIDAL_SURFACE"].iter().find_map(|name| e.args(name));
+            if let Some(a) = round {
+                let radius = |i: usize| a.get(i).and_then(Arg::num).unwrap_or(0.0);
+                if let Some(m) = arg_id(a, 1).and_then(|p| self.placement(p, 1.0)) {
+                    // The axis of a ring; a ball is a ring whose larger radius is zero.
+                    let axis = m.z_axis.truncate();
+                    let (major, minor) = if a.len() > 3 { (radius(2), radius(3)) } else { (0.0, radius(2)) };
+                    let across = axis.to_array().map(|x| (1.0 - x * x).max(0.0).sqrt());
+                    include(m.w_axis.truncate(), DVec3::from(across) * major + minor);
+                }
+                continue;
+            }
+            // These are the control points of free-form surfaces, among other things.
+            if let Some(p) = self.point(id).filter(|_| e.name() == b"CARTESIAN_POINT") {
+                include(p, DVec3::ZERO);
+            }
+            self.references(id, |r| stack.push(r));
+        }
+        (lo, hi)
     }
 
     /// Placement and radii of a `CIRCLE` or an `ELLIPSE`.
@@ -871,7 +894,6 @@ impl Model {
                     }
                 }
             };
-            let mut balls = vec![];
             stack.push(item.id);
             while let Some(id) = stack.pop() {
                 let Some(mark) = stamp.get_mut(id as usize) else { continue };
@@ -903,10 +925,6 @@ impl Model {
                         }
                         extremes.into_iter().for_each(|p| add(p, &mut outermost));
                     }
-                    b"SPHERICAL_SURFACE" => {
-                        item.bulging = true;
-                        balls.extend(f.ball(id));
-                    }
                     b"CYLINDRICAL_SURFACE" | b"CONICAL_SURFACE" | b"SURFACE_OF_LINEAR_EXTRUSION" => {}
                     // Rational splines are written as complex entities.
                     b"" => item.bulging |= f.entity(id).args("B_SPLINE_SURFACE").is_some(),
@@ -921,13 +939,11 @@ impl Model {
             for p in outermost.iter().filter(|p| !p.is_nan()) {
                 (lo, hi) = (lo.min(p * item.scale), hi.max(p * item.scale));
             }
-            // A ball has no edges that would bound it, except for a seam.
-            let flat = |r: f64| !(hi - lo).cmpgt(DVec3::splat(1.0e-6 * r * item.scale)).all();
-            if balls.iter().any(|&(_, r)| flat(r)) {
-                for (center, r) in balls {
-                    let (l, h) = ((center - r) * item.scale, (center + r) * item.scale);
-                    (lo, hi) = (lo.min(l), hi.max(h));
-                }
+            // Closed surfaces, such as balls and rings, have no edges that would bound them, except for a seam.
+            let size = hi - lo;
+            if item.bulging && size.min_element() <= 1.0e-6 * size.max_element().max(0.0) {
+                let (l, h) = f.closed_box(item.id);
+                (lo, hi) = (lo.min(l * item.scale), hi.max(h * item.scale));
             }
             if lo.x <= hi.x {
                 (item.lo, item.hi) = (lo, hi);
@@ -1530,6 +1546,14 @@ mod tests {
             .replace("#90=(", "#110=SPHERICAL_SURFACE('',#30,2.);#90=(");
         let m = Model::parse(text.clone().into()).unwrap();
         assert!(m.items[0].lo.distance(DVec3::splat(-50.8)) < 1.0e-9, "{}", m.items[0].lo);
+        // A ring about the axis Y.
+        let ring = text.replace(
+            "#110=SPHERICAL_SURFACE('',#30,2.);",
+            "#110=TOROIDAL_SURFACE('',#111,2.,0.5);
+            #111=AXIS2_PLACEMENT_3D('',#60,#71,$);",
+        );
+        let m = Model::parse(ring.into()).unwrap();
+        assert!(m.items[0].hi.distance(DVec3::new(2.5, 0.5, 2.5) * 25.4) < 1.0e-9, "{}", m.items[0].hi);
         // The seam is flat up to the rounding errors.
         let text = text.replace("(1.,1.,1.)", "(1.,1.E-15,1.)");
         let m = Model::parse(text.into()).unwrap();

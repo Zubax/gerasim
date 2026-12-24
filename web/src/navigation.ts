@@ -64,11 +64,12 @@ export class Navigation {
     canvas.addEventListener("mousedown", (e) => e.button === 1 && e.preventDefault());
   }
 
-  /** Places the camera and the center of rotation, which gets to the middle of the view. */
-  look(position: Vector3, center: Vector3): void {
+  /** Places the camera and the center of rotation, which gets to the middle of the view or to the left of it. */
+  look(position: Vector3, center: Vector3, aside = 0): void {
     if (this.drag) this.drag.point = null; // It would bring the camera back.
     this.camera.position.copy(position);
     this.camera.lookAt(center);
+    this.camera.translateX(aside);
     this.setCenter(center);
   }
 

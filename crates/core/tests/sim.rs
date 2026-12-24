@@ -2064,24 +2064,15 @@ fn mate_that_gave_up_is_reported() {
     assert_eq!(sim.unsatisfied_mates(), [mate]);
 }
 
-/// A bar 20 mm long with the given counterclockwise profile in the plane XZ. All of the profile has to be visible from
-/// its first point.
-fn extrusion(profile: &[[f32; 2]]) -> Part {
-    let n = profile.len() as u32;
-    let ring = |y: f32| profile.iter().map(move |[x, z]| V3::new(*x, y, *z));
-    let sides = (0..n).map(|i| (i, (i + 1) % n)).flat_map(|(i, j)| [[i, j + n, j], [i, i + n, j + n]]);
-    let caps = (1..n - 1).flat_map(|k| [[0, k, k + 1], [n, k + 1 + n, k + n]]);
-    let tris = sides.chain(caps).collect();
-    Part { verts: ring(-10.0).chain(ring(10.0)).collect(), tris, ..Part::default() }
-}
-
 /// An edge lies in a crease and extends beyond its end, where the adjacent edges support it one by one.
 #[test]
 fn edge_does_not_sink_at_the_end_of_a_crease() {
     // A groove with an angle of 120 degrees, whose bottom is in the middle.
     let top = 4.0 + 8.0 / 3.0_f32.sqrt();
     let [left, right] = [[-8.0, top], [8.0, top]];
-    let groove = extrusion(&[[0.0, 4.0], left, [-20.0, top], [-20.0, 0.0], [20.0, 0.0], [20.0, top], right]);
+    let rest = [[-20.0, top], [-20.0, 0.0]];
+    let profile = [&[[20.0, 0.0], [20.0, top], right, [0.0, 4.0], left][..], &rest].concat();
+    let groove = extrude(&profile, 20.0);
     for k in 0..100 {
         let [x, y] = [k as f64 * 0.618, k as f64 * 0.414].map(|t| t.fract() * 2.0 - 1.0);
         let mut sim = Sim::default();

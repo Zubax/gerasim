@@ -485,6 +485,25 @@ try {
     return viewer.navigation.center.x - before;
   }, socket!);
   check(Math.abs(offset - 100) < 1e-3, `the camera finds a part that has just moved: ${offset.toFixed(3)}`);
+  // The list of parts must not cover it. The outline is estimated by the vertices.
+  const [rightmost, panel] = await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    viewer.fit();
+    viewer.camera.updateMatrixWorld();
+    const box = viewer.canvas.getBoundingClientRect();
+    const xs = [...viewer.bodies.values()].flatMap(({ meshes }) =>
+      meshes.flatMap((mesh) => {
+        const { position } = mesh.geometry.attributes;
+        return Array.from({ length: position!.count }, (_, k) => {
+          const p = viewer.camera.position.clone().fromBufferAttribute(position as never, k);
+          return box.x + ((mesh.localToWorld(p).project(viewer.camera).x + 1) / 2) * box.width;
+        });
+      }),
+    );
+    return [Math.max(...xs), document.querySelector("#side")!.getBoundingClientRect().left] as const;
+  });
+  check(rightmost < panel, `the panel does not cover the parts: ${rightmost.toFixed(0)}, ${panel.toFixed(0)}`);
+  await look(0);
   // The marks of the features are not a part of the body.
   const fitted = (id: number) =>
     page.evaluate((id) => {
@@ -613,6 +632,11 @@ try {
   await page.locator("#parts li .name").first().click();
   await page.locator("#parts li .edit input").dblclick();
   check(String(await camera2()) === String(steady), "a double click on the mass does not move the camera");
+  // The keys work after a number has been entered.
+  await page.locator("#parts li .edit input").press("Enter");
+  await page.keyboard.press("c");
+  check((await page.getAttribute("#contacts", "aria-pressed")) === "true", "the shortcuts work after entering a mass");
+  await page.keyboard.press("c");
   check(draftScene.bodies[0]!.mass === 7, `the last edit is saved: ${draftScene.bodies[0]!.mass} g`);
   await page.locator("#mates li button").last().click();
   check((await page.locator("#mates li").count()) === 0, "a restored mate can be removed");
