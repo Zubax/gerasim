@@ -859,9 +859,10 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
                 return false;
             }
             let p = a[i].lerp(a[j], (d[i] / (d[i] - d[j])).clamp(0.0, 1.0));
+            // It may be right at the edge of the triangle, especially if this is just a diagonal of a flat face.
             let within = (0..3).all(|k| {
                 let e = b[(k + 1) % 3] - b[k];
-                e.cross(p - b[k]).dot(n) > negligible * e.length()
+                e.cross(p - b[k]).dot(n) > -negligible * e.length()
             });
             // The shapes may be barely touching each other, but it is not known where the edge comes out.
             let end = if d[i] < d[j] { a[i] } else { a[j] };

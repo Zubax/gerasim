@@ -33,8 +33,10 @@ interface Drag {
   start: Vector2;
   last: Vector2;
   moved: boolean;
-  /** The point being dragged when panning; it takes some time to find it. */
+  /** The point being dragged when panning. It is an estimate until the actual one is found. */
   point: Vector3 | null;
+  /** See `Navigation.moves`; when the camera was moved by this drag, or when the drag began. */
+  moves: number;
 }
 
 export class Navigation {
@@ -48,6 +50,8 @@ export class Navigation {
   /** Wheel rotation that has not been processed yet. */
   private wheel = 0;
   private zooming = false;
+  /** How many times the camera has been moved. */
+  private moves = 0;
   private focus: { x: number; y: number; time: number; point: Vector3 } | null = null;
 
   constructor(
@@ -89,6 +93,7 @@ export class Navigation {
   setCenter(point: Vector3): void {
     this.center.copy(point);
     this.focus = null; // The camera may have moved too.
+    this.moves++;
     this.onChange();
   }
 
@@ -131,9 +136,19 @@ export class Navigation {
   /** What is under the cursor: a part, the ground, or just a point at the distance of the center. */
   private async locate(x: number, y: number): Promise<Vector3> {
     const { origin, direction } = this.ray(x, y);
-    const candidates = [await this.probe(x, y), this.ground(x, y)].filter((p) => p !== null);
+    const ground = this.ground(x, y);
+    const fallback = origin.clone().addScaledVector(direction, origin.distanceTo(this.center));
+    const candidates = [await this.probe(x, y), ground].filter((p) => p !== null);
     candidates.sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin));
-    return candidates[0] ?? origin.clone().addScaledVector(direction, origin.distanceTo(this.center));
+    return candidates[0] ?? fallback;
+  }
+
+  /** Same without asking the simulation, which may be busy: the ground, or a point at the distance of the center. */
+  private estimate({ x, y }: Vector2): Vector3 {
+    const { origin, direction } = this.ray(x, y);
+    const [ground, distance] = [this.ground(x, y), origin.distanceTo(this.center)];
+    if (ground && ground.distanceTo(origin) < distance) return ground;
+    return origin.addScaledVector(direction, distance);
   }
 
   /** Same, but nothing is returned if the camera has moved before the answer was found, so it is out of date. */
@@ -147,22 +162,16 @@ export class Navigation {
   private onDown(e: PointerEvent): void {
     if (this.drag) return;
     const at = new Vector2(e.clientX, e.clientY);
-    const drag: Drag = { button: e.button, start: at, last: at.clone(), moved: false, point: null };
+    const drag: Drag = { button: e.button, start: at, last: at.clone(), moved: false, point: null, moves: this.moves };
     this.drag = drag;
     this.canvas.setPointerCapture(e.pointerId);
-    if (e.button !== 0) void this.hold(drag);
-  }
-
-  /** Finds what is being dragged. */
-  private async hold(drag: Drag): Promise<void> {
-    let from = drag.start;
-    do {
-      drag.point = await this.locateNow(from.x, from.y);
-      // The drag may have ended already.
-      if (drag.point && drag.moved) this.pan(drag.point, drag.last);
-      // If something else has moved the camera, begin anew from where the cursor is now.
-      from = drag.last.clone();
-    } while (!drag.point && this.drag === drag);
+    if (e.button === 0) return;
+    void this.locate(at.x, at.y).then((point) => {
+      // Something else may have moved the camera in the meantime. This drag may have ended already.
+      if (drag.moves !== this.moves || (this.drag && this.drag !== drag)) return;
+      drag.point = point;
+      if (drag.moved) this.pan(drag, drag.last);
+    });
   }
 
   private onMove(e: PointerEvent): void {
@@ -172,7 +181,7 @@ export class Navigation {
     if (!drag.moved && now.distanceTo(drag.start) <= CLICK_TOLERANCE) return;
     drag.moved = true;
     if (drag.button === 0) this.orbit(now.clone().sub(drag.last));
-    else if (drag.point) this.pan(drag.point, now);
+    else this.pan(drag, now);
     drag.last = now;
   }
 
@@ -199,15 +208,18 @@ export class Navigation {
     const target = this.camera.getWorldDirection(new Vector3()).add(this.camera.position);
     this.camera.quaternion.setFromRotationMatrix(new Matrix4().lookAt(this.camera.position, target, UP));
     this.focus = null;
+    this.moves++;
     this.onChange();
   }
 
-  /** Keeps the point under the cursor; it becomes the center of rotation. */
-  private pan(point: Vector3, cursor: Vector2): void {
+  /** Keeps the dragged point under the cursor; it becomes the center of rotation. */
+  private pan(drag: Drag, cursor: Vector2): void {
+    const point = (drag.point ??= this.estimate(drag.last));
     const now = this.acrossView(cursor.x, cursor.y, point);
     if (!now) return;
     this.camera.position.add(point).sub(now);
     this.setCenter(point);
+    drag.moves = this.moves;
   }
 
   private onWheel(e: WheelEvent): void {
@@ -238,6 +250,7 @@ export class Navigation {
     this.wheel = 0;
     const next = Math.min(Math.max(wanted, Math.min(distance, MIN_DISTANCE)), Math.max(distance, MAX_DISTANCE));
     this.camera.position.addScaledVector(offset, (distance - next) / distance);
+    this.moves++;
     this.onChange();
   }
 }

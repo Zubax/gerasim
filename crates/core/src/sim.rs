@@ -189,6 +189,8 @@ pub struct State {
     pub past: (D3, DQuat),
     pub velocity: D3,
     pub spin: D3,
+    /// Velocity and spin at the previous step.
+    pub last: (D3, D3),
 }
 
 #[derive(Clone)]
@@ -414,7 +416,13 @@ impl Sim {
 
     pub fn state(&self, id: BodyId) -> Option<State> {
         let b = self.body(id)?;
-        Some(State { pose: (b.position, b.rotation), past: b.past, velocity: b.velocity, spin: b.spin })
+        Some(State {
+            pose: (b.position, b.rotation),
+            past: b.past,
+            velocity: b.velocity,
+            spin: b.spin,
+            last: b.last,
+        })
     }
 
     /// Continues the motion from the state obtained from `state`.
@@ -422,6 +430,7 @@ impl Sim {
         self.set_pose(id, state.pose.0, state.pose.1);
         if let Some(body) = self.body_mut(id) {
             (body.past, body.velocity, body.spin) = (state.past, state.velocity, state.spin);
+            body.last = state.last;
         }
     }
 

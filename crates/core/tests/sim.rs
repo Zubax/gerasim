@@ -1,5 +1,6 @@
 //! End-to-end checks of the simulated behavior. Lengths are in millimeters.
 
+use gerasim_core::contact::{Pose, intersect};
 use gerasim_core::geom::{CollisionMesh, D3, Moments, Part, V3};
 use gerasim_core::shapes::*;
 use gerasim_core::sim::*;
@@ -1044,7 +1045,8 @@ fn chips_do_not_tunnel() {
         let rotation = DQuat::from_scaled_axis(D3::new(random(3.0), random(3.0), random(3.0)));
         let pose = (D3::new(random(5.0), random(5.0), 45.0 + random(5.0)), rotation);
         let spin = D3::new(random(20.0), random(20.0), random(20.0));
-        sim.set_state(chip, State { pose, past: pose, velocity: D3::Z * -4400.0, spin });
+        let velocity = D3::Z * -4400.0;
+        sim.set_state(chip, State { pose, past: pose, velocity, spin, last: (velocity, spin) });
         // It may slide off the edge later.
         lost += (0..24).any(|_| {
             sim.step();
@@ -2195,6 +2197,54 @@ fn thin_pins_do_not_gain_energy() {
             let body = sim.body(upper).unwrap();
             let energy = body.velocity.length_squared() / 2.0 + 9806.65 * (body.position.z - start.z);
             assert!(energy < 1000.0, "{k}: {size}, {x}, {a}, {b}: {energy}");
+        }
+    }
+}
+
+/// The edges of the overlapping blocks are in the planes of each other's faces and on the diagonals that these faces
+/// are divided by, which depend on the orientation.
+#[test]
+fn aligned_blocks_overlap() {
+    let mesh = CollisionMesh::new(&block(10.0, 10.0, 10.0));
+    let turns = [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+        DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2),
+    ];
+    for turn in turns {
+        for x in [0.0, 3.0, 5.0, 7.0, 9.9, 10.0, 12.0] {
+            for y in [0.0, 5.0, 7.0, 9.9, 10.0] {
+                for z in [0.0, 7.0, 10.0] {
+                    let pose = Pose { rotation: turn.as_quat(), translation: V3::new(x, y, z) };
+                    let expected = x < 10.0 && y < 10.0 && z < 10.0;
+                    assert_eq!(intersect(&mesh, &mesh, &pose), expected, "{turn}: {x}, {y}, {z}");
+                }
+            }
+        }
+    }
+}
+
+/// Saving and restoring does not change what happens next.
+#[test]
+fn restored_scene_continues_in_the_same_way() {
+    let build = || {
+        let mut sim = Sim::default();
+        sim.drop_body(block(30.0, 40.0, 5.0), PLASTIC, [0.0; 2], 15.0).unwrap();
+        sim
+    };
+    for steps in 1..60 {
+        let mut sim = build();
+        for _ in 0..steps {
+            sim.step();
+        }
+        let mut copy = copy(&sim, 1, build);
+        for _ in 0..3 {
+            sim.step();
+            copy.step();
+            let [a, b] = [&sim, &copy].map(|s| s.state(0).unwrap());
+            assert!(a.velocity.distance(b.velocity) < 1.0e-6, "{steps}: {}, {}", a.velocity, b.velocity);
+            assert!(a.pose.0.distance(b.pose.0) < 1.0e-9, "{steps}: {}, {}", a.pose.0, b.pose.0);
         }
     }
 }

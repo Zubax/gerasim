@@ -76,15 +76,19 @@ struct File {
 
 impl File {
     fn new(text: Vec<u8>) -> Result<Self, String> {
-        let find = |what: &[u8], from: usize| memchr::memmem::find(&text[from..], what).map(|i| i + from);
-        let header = find(b"HEADER;", 0).ok_or("not a STEP file")?;
-        let data = find(b"DATA;", header).ok_or("no data section in the STEP file")?;
+        let header = memchr::memmem::find(&text, b"HEADER;").ok_or("not a STEP file")?;
+        // The same word may occur in the strings of the header.
+        let mut data = header;
+        while word(&text, data) != b"DATA" {
+            let end = statement_end(&text, data).ok_or("no data section in the STEP file")?;
+            data = skip_space(&text, end + 1);
+        }
         if text.len() > u32::MAX as usize {
             return Err("the file is too large".into());
         }
         let mut offsets = vec![0; text.len() / 32];
         let mut index: HashMap<_, Vec<Id>> = HashMap::new();
-        let mut pos = data + 5;
+        let mut pos = data;
         while let Some(end) = statement_end(&text, pos) {
             let start = skip_space(&text, pos);
             pos = end + 1;
@@ -404,7 +408,8 @@ fn parse_list(t: &[u8], mut i: usize) -> (Vec<Arg<'_>>, usize) {
                 i += w.len();
                 let parsed = std::str::from_utf8(w).ok().and_then(|s| s.parse().ok());
                 match parsed {
-                    Some(x) if w[0] != b'.' => out.push(Arg::Num(x)),
+                    // Some words are numbers too, such as `INF`.
+                    Some(x) if !w[0].is_ascii_alphabetic() => out.push(Arg::Num(x)),
                     _ => out.push(Arg::Word(w)),
                 }
             }
@@ -779,6 +784,7 @@ impl Model {
         roots.sort_unstable();
         roots.dedup();
         let mut seen_items: HashMap<Id, u32> = HashMap::new();
+        let mut seen_places: HashSet<(u32, u32)> = HashSet::new();
         let root = |product| {
             let node = Node {
                 name: String::new(),
@@ -853,7 +859,10 @@ impl Model {
                                 self.items.push(new_item(f, item, context, scale));
                                 self.items.len() as u32 - 1
                             });
-                            self.nodes[node as usize].items.push(i);
+                            // Related representations may refer to the same solid.
+                            if seen_places.insert((node, i)) {
+                                self.nodes[node as usize].items.push(i);
+                            }
                         }
                         _ => {}
                     }
@@ -1381,6 +1390,21 @@ mod tests {
         assert_eq!(args[0], Arg::Str(b"x;''y"));
         assert_eq!(args[1], Arg::List(vec![Arg::Ref(1), Arg::Num(0.25), Arg::Word(b".T.")]));
         assert_eq!(args[2..], [Arg::None, Arg::None]);
+        assert_eq!(parse_list(b".5,-.5E1,INF)", 0).0, [Arg::Num(0.5), Arg::Num(-5.0), Arg::Word(b"INF")]);
+    }
+
+    /// The header mentions the data, and two related representations contain the same solid.
+    #[test]
+    fn redundant_representations() {
+        let text = ASSEMBLY.replace("'a;b'", "'PCB DATA; REV B'").replace(
+            "#90=(",
+            "#95=SHAPE_DEFINITION_REPRESENTATION(#14,#96);#96=SHAPE_REPRESENTATION('',(#30,#50),#90);
+             #97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#96,#16);
+             #90=(",
+        );
+        let m = Model::parse(text.into()).unwrap();
+        let items: Vec<_> = m.nodes.iter().map(|n| n.items.len()).collect();
+        assert_eq!(items, [0, 1, 1]);
     }
 
     /// Two instances of a one-inch tetrahedron, one of them turned and shifted.

@@ -121,8 +121,6 @@ let mating: {
   next: [number, number] | null;
 } | null = null;
 let paused = false;
-/** A scene is being replaced, so it has to remain paused. */
-let restoring = false;
 let showContacts = false;
 let numSlots = 0;
 
@@ -375,7 +373,8 @@ async function openScene(file: File): Promise<boolean> {
     // It must not move until it is displayed.
     wasPaused = paused;
     setPaused(true);
-    restoring = true;
+    // Whatever the user does would affect the new scene instead of the one that is still visible.
+    document.body.inert = true;
     await restoreScene(reply.scene);
     setPaused(reply.scene.paused);
     sceneName = file.name.replace(/\.[^.]*$/, "");
@@ -385,7 +384,7 @@ async function openScene(file: File): Promise<boolean> {
     toast(`${file.name}: ${(error as Error).message}`);
     return false;
   } finally {
-    [sceneBusy, restoring] = [false, false];
+    sceneBusy = document.body.inert = false;
     status.remove();
   }
 }
@@ -432,7 +431,8 @@ function updateRow(body: Body): void {
   const button = (name: IconName, label: string, title: string, active: boolean, action: () => void) =>
     Object.assign(iconButton(name, label, title, action), { ariaPressed: String(active) });
   const fix = button("pin", "Fix", "Fix", body.fixed, () => {
-    if (held?.body === body) release();
+    // This also makes the simulation let it go, even if it has just been picked up.
+    if (held?.body === body || picking) release();
     body.fixed = !body.fixed;
     void physics.call.setFixed(body.id, body.fixed);
     updateRow(body);
@@ -617,6 +617,11 @@ async function pickFace(ray: Ray, kind: MateKind, color: number): Promise<Pick |
   const normal = new Vector3(...surface.direction).transformDirection(matrix);
   // The mark is above the thin layers that may cover the face.
   let lift = body.detailThickness;
+  if (surface.kind === "axis") {
+    // It must not get to the axis of a hole.
+    const radius = new Vector3(...hit.point).sub(position).cross(normal).length();
+    lift = Math.min(lift, radius / 4);
+  }
   if (surface.kind === "plane" && part.surface) {
     // A surface has two sides at some distance from it, or it may be inside out; take the side that is visible.
     const offset = new Vector3(...hit.point).sub(position).dot(normal);
@@ -744,10 +749,6 @@ function setPaused(value: boolean): void {
   byId("pause").replaceChildren(icon(paused ? "play" : "pause"), paused ? "Resume" : "Pause");
 }
 
-function togglePause(): void {
-  if (!restoring) setPaused(!paused);
-}
-
 function toggleContacts(): void {
   showContacts = !showContacts;
   byId("contacts").ariaPressed = String(showContacts);
@@ -808,7 +809,7 @@ function keyOf(e: KeyboardEvent): string {
 
 function setUpKeyboard(): void {
   const busy = (e: Event) =>
-    (e.target instanceof Element && e.target.closest("input, select, textarea")) || document.querySelector(":modal");
+    (e.target instanceof Element && e.target.closest("input, select, textarea")) || document.querySelector(":modal, body[inert]");
   window.addEventListener("keydown", (e) => {
     const code = keyOf(e);
     if ((e.ctrlKey || e.metaKey) && (code === "KeyS" || code === "KeyO") && !document.querySelector(":modal")) {
@@ -835,7 +836,7 @@ function setUpKeyboard(): void {
     const remove = () => selected && removeBody(selected);
     const actions: Record<string, () => void> = {
       Escape: () => (held || picking ? release() : mating ? stopMating() : select(null)),
-      Space: togglePause,
+      Space: () => setPaused(!paused),
       KeyG: toggleGrip,
       Digit1: () => startMating("coaxial"),
       Digit2: () => startMating("coplanar"),
@@ -907,7 +908,7 @@ function setUpButtons(): void {
     coplanar: () => startMating("coplanar"),
     parallel: () => startMating("parallel"),
     lock: () => startMating("lock"),
-    pause: togglePause,
+    pause: () => setPaused(!paused),
     contacts: toggleContacts,
     fit,
     help: helpDialog,

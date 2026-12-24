@@ -256,12 +256,14 @@ impl World {
         self.sim.mates().collect()
     }
 
-    /// Position and rotation of the body, the same at the previous step, linear and angular velocity.
+    /// Position and rotation of the body, the same at the previous step, linear and angular velocity, the same at the
+    /// previous step.
     pub fn state(&self, id: u32) -> Vec<f64> {
         let Some(s) = self.sim.state(id) else { return vec![] };
         let pose = |(p, q): (D3, DQuat)| p.to_array().into_iter().chain(q.to_array());
-        let motion = s.velocity.to_array().into_iter().chain(s.spin.to_array());
-        pose(s.pose).chain(pose(s.past)).chain(motion).collect()
+        let motion = |v: D3, w: D3| v.to_array().into_iter().chain(w.to_array());
+        let motions = motion(s.velocity, s.spin).chain(motion(s.last.0, s.last.1));
+        pose(s.pose).chain(pose(s.past)).chain(motions).collect()
     }
 
     /// Continues from the given state, see `state`.
@@ -272,6 +274,8 @@ impl World {
             past: pose(&state[7..]),
             velocity: d3(&state[14..]),
             spin: d3(&state[17..]),
+            // Some of the saved scenes do not have it.
+            last: state.get(20..26).map(|s| (d3(s), d3(&s[3..]))).unwrap_or_default(),
         };
         self.sim.set_state(id, state);
     }

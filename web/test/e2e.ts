@@ -463,6 +463,17 @@ try {
   await page.waitForTimeout(100);
   await page.mouse.up({ button: "right" });
   check(String(pressed) !== String(looked) && String(await camera2()) !== String(pressed), "consecutive drags work");
+  // None of the drags is lost, even if the answers come after all of them have ended.
+  const shifts: number[] = [];
+  for (const count of [1, 2]) {
+    await look(0);
+    const from = await camera2();
+    await delayProbe();
+    for (let k = 0; k < count; k++) await quickDrag();
+    await page.waitForTimeout(600);
+    shifts.push(Math.hypot(...(await camera2()).map((c, k) => c - from[k]!)));
+  }
+  check(Math.abs(shifts[1]! / shifts[0]! - 2) < 0.2, `two quick drags are twice as long as one: ${shifts}`);
   await look(0);
 
   // The parts are too far from each other to be picked in one view, so look at each of them.
