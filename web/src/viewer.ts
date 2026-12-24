@@ -279,8 +279,12 @@ export class Viewer {
     const box = new Box3();
     const boxes: Box3[] = [];
     for (const id of ids) {
+      const body = this.bodies.get(id);
+      if (!body) continue;
+      // The pose may be newer than what has been drawn.
+      body.group.updateWorldMatrix(true, true);
       const own = new Box3();
-      this.bodies.get(id)?.meshes.forEach((m) => own.expandByObject(m));
+      body.meshes.forEach((m) => own.expandByObject(m));
       if (own.isEmpty()) continue;
       boxes.push(own);
       box.union(own);

@@ -337,6 +337,23 @@ fn open_surfaces() {
         assert!((gap - 2.05).abs() < 0.01, "{reversed}: {gap}");
     }
 
+    // The thickness is the same everywhere, even next to a bend between faces of very different sizes.
+    let (w, l, h) = (20.0, 10.0, 2.0);
+    let verts = [[0.0, 0.0, 0.0], [w, 0.0, 0.0], [w, l, 0.0], [0.0, l, 0.0], [0.0, 0.0, h], [0.0, l, h]];
+    let tris = vec![[0, 1, 2], [0, 2, 3], [0, 3, 5], [0, 5, 4]];
+    let bent = Part { verts: verts.map(V3::from).to_vec(), tris, surface: true, ..Part::default() };
+    let mut sim = Sim::default();
+    let bent = sim.drop_body(vec![bent], PLASTIC, [0.0; 2], 5.0).unwrap();
+    let (body, center) = (sim.body(bent).unwrap(), V3::new(0.0, l / 2.0 + 0.3, 0.0));
+    let cast = |from: V3, along: D3| {
+        let hit = sim.raycast(body.point(body.origin + center + from), along).unwrap();
+        center + from + along.as_vec3() * hit.distance as f32
+    };
+    for z in [0.1, 0.5, 1.0, 1.9] {
+        let [a, b] = [-1.0, 1.0].map(|x| cast(V3::new(5.0 * x, 0.0, z), D3::X * -x as f64).x);
+        assert!((b - a - 0.1).abs() < 1.0e-3, "{z}: {a}, {b}");
+    }
+
     // A closed surface may be inside out.
     let mut ball = cylinder(5.0, 0.0, 10.0, 32);
     ball.tris.iter_mut().for_each(|t| t.swap(0, 1));
@@ -1858,9 +1875,14 @@ fn unrelated_changes_do_not_restart_mates() {
     sim.release();
     assert!(on_floor(&sim), "{}", position(&sim, part));
 
-    // It tries again if it is changed itself, gives up again, and notices that the obstacle has gone.
+    // It tries again if it is changed itself, gives up again no matter what happens elsewhere, and notices that
+    // the obstacle has gone.
     sim.set_mate_distance(mate, 0.5);
-    run(&mut sim, 7.0);
+    for k in 0..7 {
+        run(&mut sim, 1.0);
+        sim.set_fixed(other, k % 2 == 0);
+    }
+    run(&mut sim, 1.0);
     assert!(on_floor(&sim) && sim.is_idle(), "{}", position(&sim, part));
     sim.remove_body(obstacle);
     run(&mut sim, 2.0);
@@ -1994,4 +2016,38 @@ fn sheet_does_not_sink_next_to_post() {
             }
         }
     }
+}
+
+/// The edges of the overlapping solids are exactly aligned, so they do not pass through the faces of each other.
+#[test]
+fn aligned_overlap_is_not_missed() {
+    for depth in [0.003, 0.005, 0.02, 0.5] {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let cube = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [30.0, 0.0], 0.0).unwrap();
+        sim.set_pose(cube, D3::new(30.0, 0.0, 15.0 - depth), DQuat::IDENTITY);
+        let faces = (feature(base, V3::Z * 5.0, V3::Z), feature(cube, V3::Z * -5.0, -V3::Z));
+        sim.add_mate(MateKind::Coaxial, faces.0, faces.1).unwrap();
+        run(&mut sim, 2.0);
+        assert!((position(&sim, cube).z - 15.0).abs() < 0.01, "{depth}: {}", position(&sim, cube));
+    }
+}
+
+/// The obstacle is so low that the mate almost holds, but it is not enforced anymore.
+#[test]
+fn mate_that_gave_up_is_reported() {
+    let mut sim = Sim::default();
+    let base = vec![
+        cuboid(V3::new(-20.0, -20.0, 0.0), V3::new(20.0, 20.0, 5.0)),
+        cuboid(V3::new(-10.0, -10.0, 5.0), V3::new(10.0, 10.0, 5.03)),
+    ];
+    let base = sim.drop_body(base, PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(base, true);
+    let lid = sim.drop_body(block(30.0, 30.0, 5.0), PLASTIC, [0.0; 2], 10.0).unwrap();
+    let top = feature(base, sim.body(base).unwrap().origin + V3::new(15.0, 0.0, 5.0), V3::Z);
+    let mate = sim.add_mate(MateKind::Coplanar, top, feature(lid, V3::Z * -2.5, -V3::Z)).unwrap();
+    run(&mut sim, 7.0);
+    assert!((position(&sim, lid).z - 7.53).abs() < 0.005, "{}", position(&sim, lid));
+    assert_eq!(sim.unsatisfied_mates(), [mate]);
 }

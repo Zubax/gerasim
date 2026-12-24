@@ -42,7 +42,11 @@ export interface SavedMate {
   kind: MateKind;
   /** Indices of the bodies. */
   bodies: [number, number];
+  /** What was in the way when the mate gave up; indices of the bodies too. */
+  obstacles?: number[];
   distance: number;
+  /** It is marked as conflicting. */
+  conflict?: boolean;
 }
 
 const ARRAYS = { Float32Array, Uint32Array, Uint16Array, Int8Array };

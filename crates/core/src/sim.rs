@@ -315,14 +315,15 @@ impl Sim {
         self.bodies.iter_mut().flatten().for_each(Body::wake);
     }
 
-    /// Has to be called whenever some of the bodies have been changed from the outside. The mates that have given
-    /// up because of them try again.
+    /// Has to be called whenever some of the bodies are being changed from the outside. The mates that depend on them
+    /// try again, even if they have given up.
     fn touch(&mut self, ids: &[BodyId]) {
         self.wake_all();
-        for mate in self.mates.iter_mut().flatten() {
-            if mate.is_active() || mate.bodies.iter().chain(&mate.obstacles).any(|b| ids.contains(b)) {
-                mate.elapsed = 0.0;
-                mate.obstacles.clear();
+        for i in 0..self.mates.len() {
+            let Some(mate) = self.mates[i].as_ref().filter(|m| m.settling) else { continue };
+            let current = if mate.is_active() { self.connected(mate.bodies) } else { mate.bodies.to_vec() };
+            if current.iter().chain(&mate.obstacles).any(|b| ids.contains(b)) {
+                self.mates[i].iter_mut().for_each(|m| (m.elapsed, m.obstacles) = (0.0, vec![]));
             }
         }
     }
@@ -338,7 +339,7 @@ impl Sim {
             let id = found[i];
             i += 1;
             // Nothing is transferred through a fixed body.
-            if i > ids.len() && self.body(id).is_none_or(|b| b.fixed) {
+            if self.body(id).is_none_or(|b| b.fixed) {
                 continue;
             }
             for [a, b] in links.iter().filter(|l| l.contains(&id)) {
@@ -355,6 +356,7 @@ impl Sim {
         if self.grab.as_ref().is_some_and(|g| g.body == id) {
             self.grab = None;
         }
+        self.touch(&[id]);
         for mate in &mut self.mates {
             if mate.as_ref().is_some_and(|m| m.bodies.contains(&id)) {
                 *mate = None;
@@ -364,7 +366,6 @@ impl Sim {
             *slot = None;
         }
         self.pairs.retain(|k, _| !k.contains(&id));
-        self.touch(&[id]);
     }
 
     pub fn set_mass(&mut self, id: BodyId, mass: Mass) {
@@ -396,6 +397,7 @@ impl Sim {
 
     /// Moves the body to the given place, at rest.
     pub fn set_pose(&mut self, id: BodyId, position: D3, rotation: DQuat) {
+        self.touch(&[id]);
         if let Some(body) = self.body_mut(id) {
             let turn = body.rotation.angle_between(rotation);
             let displacement = position.distance(body.position) + turn * body.radius;
@@ -407,7 +409,6 @@ impl Sim {
             if displacement > 1.0e-3 {
                 self.pairs.retain(|k, _| !k.contains(&id));
             }
-            self.touch(&[id]);
         }
     }
 

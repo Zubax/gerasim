@@ -150,9 +150,10 @@ const api: PhysicsApi = {
         world.set_fixed(id, fixed);
         world.set_pickable(id, visible);
       }
-      const mateIds = mates.map((m) =>
-        world.restore_mate(JSON.stringify({ ...m, bodies: m.bodies.map((i) => ids[i]) })),
-      );
+      const mateIds = mates.map((m) => {
+        const [mated, obstacles] = [m.bodies, m.obstacles ?? []].map((list) => list.map((i) => ids[i]));
+        return world.restore_mate(JSON.stringify({ ...m, bodies: mated, obstacles }));
+      });
       for (let i = 0; i < contacts.length; ) {
         const [a, b, count] = contacts.subarray(i, i + 3) as unknown as [number, number, number];
         world.restore_contacts(ids[a]!, ids[b]!, contacts.subarray(i + 3, i + 3 + 7 * count));

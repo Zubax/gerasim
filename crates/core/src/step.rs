@@ -533,7 +533,7 @@ impl Model {
     /// The classification is based on bounding boxes, which may be deceptive. Given the mesh of a host,
     /// finds its details whose outermost points do not actually lie on or inside of it.
     pub fn detached(&self, host: (u32, u32), mesh: &CollisionMesh) -> Vec<u32> {
-        self.select_details(host, mesh, |item, on_host| {
+        self.select_details(host, mesh, |item, _, on_host| {
             !item.samples.iter().all(|p| on_host(*p, self.detail_thickness))
         })
     }
@@ -542,47 +542,48 @@ impl Model {
     /// `is_supported`. The complex ones are presumed to be prints, coatings, and the like, which are not worth
     /// the time.
     pub fn spanning(&self, host: (u32, u32), mesh: &CollisionMesh) -> Vec<u32> {
-        self.select_details(host, mesh, |item, on_host| {
-            item.bytes <= MAX_COVER_SIZE && !self.openings(item, on_host).is_empty()
+        self.select_details(host, mesh, |item, scale, on_host| {
+            item.bytes <= MAX_COVER_SIZE && !self.openings(item, scale, on_host).is_empty()
         })
     }
 
     /// Whether the detail does not cover any openings of the host, except for small ones.
     pub fn is_supported(&self, host: (u32, u32), mesh: &CollisionMesh, detail: u32, shape: &Part) -> bool {
         let shape = CollisionMesh::new(std::slice::from_ref(shape));
-        let covers = |p: &DVec3| shape.is_near(p.as_vec3(), self.detail_thickness as f32);
-        let covering = self.select_details(host, mesh, |item, on_host| {
+        let covering = self.select_details(host, mesh, |item, scale, on_host| {
+            let covers = |p: &DVec3| shape.is_near(p.as_vec3(), (self.detail_thickness / scale) as f32);
             std::ptr::eq(item, &self.items[detail as usize])
-                && self.openings(item, on_host).iter().any(covers)
+                && self.openings(item, scale, on_host).iter().any(covers)
         });
         covering.is_empty()
     }
 
     /// Points in the plane of a thin layer, within its bounding box, that are far from the host.
-    fn openings(&self, item: &Item, on_host: &dyn Fn(DVec3, f64) -> bool) -> Vec<DVec3> {
+    fn openings(&self, item: &Item, scale: f64, on_host: &dyn Fn(DVec3, f64) -> bool) -> Vec<DVec3> {
         let reach = OPENING.max(self.detail_thickness);
         let size = item.hi - item.lo;
-        let count = size.to_array().map(|x| (x / reach).ceil().clamp(1.0, 256.0) as u32);
+        let count = size.to_array().map(|x| (x * scale / reach).ceil().clamp(1.0, 256.0) as u32);
         let at = |k: usize, i: u32| item.lo[k] + size[k] * (i as f64 + 0.5) / count[k] as f64;
         let grid = (0..count[0])
             .flat_map(|x| (0..count[1]).flat_map(move |y| (0..count[2]).map(move |z| [x, y, z])));
         grid.map(|i| DVec3::from([0, 1, 2].map(|k| at(k, i[k])))).filter(|&p| !on_host(p, reach)).collect()
     }
 
-    /// Finds the details of the host that meet the condition. It is given a function that tells whether a point
-    /// of the detail is inside of the host or within the given distance from it, mm.
+    /// Finds the details of the host that meet the condition. It is given the scale of the detail, and a function that
+    /// tells whether a point of the detail is inside of the host or within the given distance from it, mm.
     fn select_details(
         &self,
         host: (u32, u32),
         mesh: &CollisionMesh,
-        condition: impl Fn(&Item, &dyn Fn(DVec3, f64) -> bool) -> bool,
+        condition: impl Fn(&Item, f64, &dyn Fn(DVec3, f64) -> bool) -> bool,
     ) -> Vec<u32> {
         let from_root = self.nodes[host.0 as usize].placement.inverse();
         let scale = scale_of(&from_root);
         let details = self.hosts.iter().filter(|h| h.host == host).map(|h| h.detail);
         let selected = details.filter(|(node, item)| {
-            let m = from_root * self.nodes[*node as usize].placement;
-            condition(&self.items[*item as usize], &|p, distance| {
+            let placement = &self.nodes[*node as usize].placement;
+            let m = from_root * *placement;
+            condition(&self.items[*item as usize], scale_of(placement), &|p, distance| {
                 let p = m.transform_point3(p).as_vec3();
                 mesh.is_near(p, (distance * scale) as f32) || mesh.contains(p)
             })
@@ -675,9 +676,19 @@ impl Model {
                 reps.entry(def).or_default().push(rep);
             }
         }
+        // Component occurrence -> relationship that places it.
+        let mut placed: HashMap<Id, Id> = HashMap::new();
+        for &cdsr in f.all("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
+            let e = f.entity(cdsr);
+            let (Some(rel), Some(pds)) = (arg_id(e.first(), 0), arg_id(e.first(), 1)) else { continue };
+            if let Some(def) = arg_id(f.entity(pds).first(), 2) {
+                placed.insert(def, rel);
+            }
+        }
         // Representations that describe the same product.
+        let placing: HashSet<Id> = placed.values().copied().collect();
         let mut same: HashMap<Id, Vec<Id>> = HashMap::new();
-        for &srr in f.all("SHAPE_REPRESENTATION_RELATIONSHIP") {
+        for &srr in f.all("SHAPE_REPRESENTATION_RELATIONSHIP").iter().filter(|r| !placing.contains(r)) {
             let e = f.entity(srr);
             if let (Some(a), Some(b)) = (arg_id(e.first(), 2), arg_id(e.first(), 3)) {
                 same.entry(a).or_default().push(b);
@@ -697,15 +708,6 @@ impl Model {
         };
         reps.values_mut().for_each(expand);
 
-        // Component occurrence -> relationship that places it.
-        let mut placed: HashMap<Id, Id> = HashMap::new();
-        for &cdsr in f.all("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
-            let e = f.entity(cdsr);
-            let (Some(rel), Some(pds)) = (arg_id(e.first(), 0), arg_id(e.first(), 1)) else { continue };
-            if let Some(def) = arg_id(f.entity(pds).first(), 2) {
-                placed.insert(def, rel);
-            }
-        }
         struct Child {
             product: Id,
             name: String,
@@ -1630,6 +1632,7 @@ mod tests {
             m.items.len() as u32 - 1
         };
         let (cube, layer) = (item([10.0; 3]), item([5.0, 5.0, 0.12]));
+        let cover = item([60.0, 60.0, 0.6]);
         let root = m.nodes[0].clone();
         let node = |items: Vec<u32>, scale: f64| {
             let placement = DMat4::from_scale(DVec3::splat(scale));
@@ -1640,5 +1643,34 @@ mod tests {
             m.classify(0.1);
             assert_eq!(m.items[layer as usize].detail, expected, "{scale}");
         }
+        // A cover of a hole is modeled ten times larger than it is.
+        let on_top =
+            DMat4::from_translation(DVec3::new(0.0, 0.0, 10.0)) * DMat4::from_scale(DVec3::splat(0.1));
+        m.nodes = vec![node(vec![cube], 1.0), Node { placement: on_top, ..node(vec![cover], 1.0) }];
+        m.classify(0.1);
+        let mut frame = crate::shapes::plate_with_hole(3.0, 2.4, 0.0, 10.0, 48);
+        frame.verts.iter_mut().for_each(|v| *v += glam::Vec3::new(3.0, 3.0, 0.0));
+        let frame = CollisionMesh::new(&[frame]);
+        assert_eq!(m.spanning((0, cube), &frame), [cover]);
+        let shape = crate::shapes::cuboid(glam::Vec3::ZERO, glam::Vec3::new(60.0, 60.0, 0.6));
+        assert!(!m.is_supported((0, cube), &frame, cover, &shape));
+    }
+
+    /// The components are placed without a transformation, by relationships that look like the ones between
+    /// the representations of the same product.
+    #[test]
+    fn plain_placements() {
+        let i = ASSEMBLY.find("#25=(").unwrap();
+        let j = i + ASSEMBLY[i..].find(';').unwrap();
+        let text = ASSEMBLY.replace(
+            &ASSEMBLY[i..j],
+            "#25=SHAPE_REPRESENTATION_RELATIONSHIP('','',#16,#6);#28=PRODUCT_DEFINITION_SHAPE('','',#21);
+             #29=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#40,#28);
+             #40=SHAPE_REPRESENTATION_RELATIONSHIP('','',#16,#6)",
+        );
+        let m = Model::parse(text.into()).unwrap();
+        let items: Vec<_> = m.nodes.iter().map(|n| n.items.len()).collect();
+        assert_eq!(items, [0, 1, 1]);
+        assert!(m.nodes.iter().all(|n| n.placement == DMat4::IDENTITY));
     }
 }

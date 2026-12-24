@@ -65,7 +65,7 @@ pub struct Mate {
     #[serde(default)]
     pub elapsed: f64,
     /// The bodies that were connected to these ones when it gave up.
-    #[serde(skip)]
+    #[serde(default)]
     pub obstacles: Vec<BodyId>,
     /// The axes are being aligned either way, whichever is nearer. This is only used while looking for a placement.
     #[serde(skip)]
@@ -485,11 +485,13 @@ impl Sim {
 
     /// The mates that contradict something, so the bodies are not where they should be.
     pub fn unsatisfied_mates(&self) -> Vec<MateId> {
+        // It is only possible to give up on what does not hold, even if it is not visible.
         let holds = |m: &Mate| {
-            self.place(m).is_none_or(|place| {
-                let (shift, turn) = m.error(place);
-                shift.length() < 0.05 && turn.length() < 0.005
-            })
+            m.is_active()
+                && self.place(m).is_none_or(|place| {
+                    let (shift, turn) = m.error(place);
+                    shift.length() < 0.05 && turn.length() < 0.005
+                })
         };
         let mates = self.mates.iter().enumerate();
         mates.filter(|(_, m)| m.as_ref().is_some_and(|m| !holds(m))).map(|(id, _)| id as MateId).collect()

@@ -121,6 +121,8 @@ let mating: {
   next: [number, number] | null;
 } | null = null;
 let paused = false;
+/** A scene is being replaced, so it has to remain paused. */
+let restoring = false;
 let showContacts = false;
 let numSlots = 0;
 
@@ -345,7 +347,13 @@ async function captureScene(): Promise<Scene> {
       const common = { name, parts, render, tolerance, detailThickness, fixed, visible };
       return { ...common, file: files.indexOf(items), ...states.get(id)! };
     }),
-    mates: [...savedMates.values()].map((m) => ({ ...m, bodies: m.bodies.map((id) => index.get(id)!) as [number, number] })),
+    mates: [...savedMates].map(([id, m]) => ({
+      ...m,
+      bodies: m.bodies.map((id) => index.get(id)!) as [number, number],
+      // Some of these may have been removed.
+      obstacles: m.obstacles!.map((id) => index.get(id)).filter((i) => i !== undefined),
+      conflict: mates.get(id)?.row.classList.contains("conflict"),
+    })),
     contacts,
     view,
     paused: wasPaused,
@@ -367,6 +375,7 @@ async function openScene(file: File): Promise<boolean> {
     // It must not move until it is displayed.
     wasPaused = paused;
     setPaused(true);
+    restoring = true;
     await restoreScene(reply.scene);
     setPaused(reply.scene.paused);
     sceneName = file.name.replace(/\.[^.]*$/, "");
@@ -376,7 +385,7 @@ async function openScene(file: File): Promise<boolean> {
     toast(`${file.name}: ${(error as Error).message}`);
     return false;
   } finally {
-    sceneBusy = false;
+    [sceneBusy, restoring] = [false, false];
     status.remove();
   }
 }
@@ -394,7 +403,10 @@ async function restoreScene({ files, bodies: saved, mates: savedMates, contacts,
     viewer.setVisible(body.id, body.visible);
     return body;
   });
-  savedMates.forEach((m, i) => addMate(ids.mates[i]!, m.kind, added[m.bodies[0]]!, added[m.bodies[1]]!, m.distance));
+  savedMates.forEach((m, i) => {
+    const [a, b] = m.bodies.map((k) => added[k]!);
+    addMate(ids.mates[i]!, m.kind, a!, b!, m.distance, m.conflict);
+  });
   updatePoses();
   viewer.navigation.state = view;
 }
@@ -672,7 +684,7 @@ async function chooseFace(current: NonNullable<typeof mating>, ray: Ray): Promis
   }
 }
 
-function addMate(id: number, kind: MateKind, a: Body, b: Body, offset = 0): void {
+function addMate(id: number, kind: MateKind, a: Body, b: Body, offset = 0, conflict = false): void {
   const label = `${MATES[kind].name}: ${a.name}, ${b.name}`;
   const row = el("li", null, el("span", { className: "name", title: label }, label));
   if (kind === "coplanar") {
@@ -693,9 +705,13 @@ function addMate(id: number, kind: MateKind, a: Body, b: Body, offset = 0): void
     }),
   );
   byId("mates").append(row);
-  mates.set(id, { bodies: [a.id, b.id], row, conflicts: 0 });
+  row.classList.toggle("conflict", conflict);
+  mates.set(id, { bodies: [a.id, b.id], row, conflicts: conflict ? MAX_CONFLICTS + 1 : 0 });
   updatePanels();
 }
+
+/** How many times in a row a mate may be reported as not satisfied yet before it is marked. */
+const MAX_CONFLICTS = 5;
 
 /**
  * Marks the mates that have not been satisfied for a while, or when everything has come to rest. While paused, a mate
@@ -705,7 +721,7 @@ function showConflicts(ids: number[], idle: boolean): void {
   for (const [id, mate] of mates) {
     if (paused && ids.includes(id)) continue;
     mate.conflicts = ids.includes(id) ? mate.conflicts + 1 : 0;
-    mate.row.classList.toggle("conflict", mate.conflicts > (idle ? 0 : 5));
+    mate.row.classList.toggle("conflict", mate.conflicts > (idle ? 0 : MAX_CONFLICTS));
   }
 }
 
@@ -724,6 +740,10 @@ function setPaused(value: boolean): void {
   byId("pause").replaceChildren(icon(paused ? "play" : "pause"), paused ? "Resume" : "Pause");
 }
 
+function togglePause(): void {
+  if (!restoring) setPaused(!paused);
+}
+
 function toggleContacts(): void {
   showContacts = !showContacts;
   byId("contacts").ariaPressed = String(showContacts);
@@ -731,7 +751,7 @@ function toggleContacts(): void {
   if (!showContacts) viewer.setContacts(new Float32Array());
 }
 
-const fit = () => viewer.fit(selected ? [selected.id] : undefined);
+const fit = () => viewer.fit(selected?.visible ? [selected.id] : undefined);
 
 function setUpPointer(): void {
   const { canvas, navigation } = viewer;
@@ -803,7 +823,7 @@ function setUpKeyboard(): void {
     if (e.repeat) return;
     const actions: Record<string, () => void> = {
       Escape: () => (held || picking ? release() : mating ? stopMating() : select(null)),
-      Space: () => setPaused(!paused),
+      Space: togglePause,
       KeyG: toggleGrip,
       Digit1: () => startMating("coaxial"),
       Digit2: () => startMating("coplanar"),
@@ -874,7 +894,7 @@ function setUpButtons(): void {
     coplanar: () => startMating("coplanar"),
     parallel: () => startMating("parallel"),
     lock: () => startMating("lock"),
-    pause: () => setPaused(!paused),
+    pause: togglePause,
     contacts: toggleContacts,
     fit,
     help: helpDialog,

@@ -112,6 +112,7 @@ try {
   const describe = async () => ({
     parts: await page.locator("#parts li").allTextContents(),
     mates: await page.locator("#mates li").allTextContents(),
+    conflicts: await page.locator("#mates li").evaluateAll((all) => all.map((m) => m.classList.contains("conflict"))),
     // Whether the parts are fixed or hidden, and whether everything is paused.
     toggles: await page.locator("#parts li [aria-pressed], #pause").evaluateAll((all) => all.map((b) => b.ariaPressed)),
     ...(await page.evaluate(() => {
@@ -145,6 +146,7 @@ try {
     const after = await describe();
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     check(same(before.parts, after.parts) && same(before.mates, after.mates), `${what}: the same parts and mates: ${after.parts.length}, ${after.mates.length}`);
+    check(same(before.conflicts, after.conflicts), `${what}: the same conflicts: ${after.conflicts}`);
     check(same(before.toggles, after.toggles), `${what}: the same switches: ${after.toggles}`);
     check(same(before.meshes, after.meshes), `${what}: the same meshes: ${after.meshes}`);
     const error = (a: number[], b: number[]) => Math.max(...a.map((x, k) => Math.abs(x - b[k]!)));
@@ -457,6 +459,18 @@ try {
   const away = Math.atan2(center[1]! - camera[1]!, center[0]! - camera[0]!);
   const wall = await place(socket!, [0.5 * Math.cos(away), 0.5 * Math.sin(away), 5.8]);
   await page.click("#coaxial");
+  // The pose may have just changed.
+  const offset = await page.evaluate((id) => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    const { position } = viewer.bodies.get(id)!.group;
+    viewer.fit([id]);
+    const before = viewer.navigation.center.x;
+    position.x += 100;
+    viewer.fit([id]);
+    position.x -= 100;
+    return viewer.navigation.center.x - before;
+  }, socket!);
+  check(Math.abs(offset - 100) < 1e-3, `the camera finds a part that has just moved: ${offset.toFixed(3)}`);
   // The marks of the features are not a part of the body.
   const fitted = (id: number) =>
     page.evaluate((id) => {
@@ -546,8 +560,16 @@ try {
   await item(0).locator(".name").click();
   await item(0).locator("button").nth(0).click(); // Fix.
   await item(1).locator(".name").click();
+  await item(1).locator("button").nth(0).click(); // Fix.
   await item(1).locator("button").nth(1).click(); // Hide.
+  await page.keyboard.press("f");
+  const fittedToSelected = await camera2();
   await page.keyboard.press("Escape");
+  await page.keyboard.press("f");
+  const jump = Math.hypot(...(await camera2()).map((c, k) => c - fittedToSelected[k]!));
+  check(jump < 1e-3, `the camera does not look at what is hidden: ${jump}`);
+  await flip.click();
+  await conflicts(1);
   await page.click("#pause");
   await roundTrip("fixed, hidden, paused");
   // Chrome lets the user choose the file; use one that is private to the page instead.

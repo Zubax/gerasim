@@ -3,6 +3,7 @@
 //!
 //! All lengths are in millimeters and all masses in grams.
 
+use glam::DMat3;
 use std::collections::HashMap;
 
 pub type V3 = glam::Vec3;
@@ -102,8 +103,9 @@ pub struct CollisionMesh {
 /// Additional distance by which the concave facets are moved away, mm, such that a pin of the same nominal
 /// diameter does not touch them because of the rounding errors. It does not exceed the deviation of the mesh.
 const CLEARANCE: f32 = 0.003;
-/// Distance from the surface to the points that represent the solids, mm.
-const SAMPLE_DEPTH: f32 = 0.01;
+/// Distance from the surface to the points that represent the solids, mm. It has to be less than the depth of new
+/// contacts, so that nothing is too deep for a contact but too shallow for an overlap.
+const SAMPLE_DEPTH: f32 = 0.0005;
 /// Largest number of these points per solid.
 const SAMPLES: usize = 12;
 /// Thickness given to the surfaces that do not enclose any volume, mm.
@@ -155,7 +157,8 @@ impl Part {
     fn add_shell(&mut self, shell: &[u32], tris: &[[u32; 3]]) {
         // Every edge of a closed surface is traversed the same number of times in both directions.
         let mut edges: HashMap<(u32, u32), (i32, u32)> = HashMap::new();
-        let mut normals: HashMap<u32, (V3, f32)> = HashMap::new();
+        // Sums over the adjacent triangles: normals multiplied by themselves, and just normals, weighted by the area.
+        let mut normals: HashMap<u32, (DMat3, D3)> = HashMap::new();
         let (mut area, mut volume) = (0.0, 0.0);
         let origin = self.verts[tris[shell[0] as usize][0] as usize];
         for &i in shell {
@@ -164,9 +167,11 @@ impl Part {
             let normal = (b - a).cross(c - a);
             area += normal.length() / 2.0;
             volume += a.dot(b.cross(c)) / 6.0;
+            let (weight, n) = (normal.length() as f64, normal.normalize_or_zero().as_dvec3());
+            let product = DMat3::from_cols(n * n.x, n * n.y, n * n.z) * weight;
             for k in 0..3 {
-                let sum = normals.entry(t[k]).or_default();
-                *sum = (sum.0 + normal, sum.1 + normal.length());
+                let sum = normals.entry(t[k]).or_insert((DMat3::ZERO, D3::ZERO));
+                *sum = (sum.0 + product, sum.1 + n * weight);
                 let (a, b) = (t[k], t[(k + 1) % 3]);
                 let edge = edges.entry((a.min(b), a.max(b))).or_default();
                 *edge = (edge.0 + if a < b { 1 } else { -1 }, i);
@@ -189,9 +194,13 @@ impl Part {
         let mut sides: HashMap<u32, [u32; 2]> = HashMap::with_capacity(normals.len());
         let mut normals: Vec<_> = normals.into_iter().collect();
         normals.sort_unstable_by_key(|(v, _)| *v);
-        for (v, (n, total)) in normals {
-            // At a corner, the shift has to be longer to maintain the distance from all of the faces.
-            let miter = n.normalize_or_zero() * (total / n.length()).clamp(1.0, 3.0) * (SHEET / 2.0);
+        for (v, (products, sum)) in normals {
+            // The shift that maintains the distance from all of the adjacent faces is longer than it at a corner.
+            // If there is a choice, it is the shortest one.
+            let total = products.col(0).x + products.col(1).y + products.col(2).z;
+            let miter = (products + DMat3::from_diagonal(D3::splat(1.0e-5 * total))).inverse() * sum;
+            let miter = if miter.is_finite() { miter.clamp_length_max(3.0).as_vec3() } else { V3::ZERO };
+            let miter = miter * (SHEET / 2.0);
             let (first, p) = (self.verts.len() as u32, self.verts[v as usize]);
             self.verts.extend([p + miter, p - miter]);
             sides.insert(v, [first, first + 1]);
