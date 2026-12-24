@@ -149,12 +149,19 @@ export class Navigation {
     const drag: Drag = { button: e.button, start: at, last: at.clone(), moved: false, point: null };
     this.drag = drag;
     this.canvas.setPointerCapture(e.pointerId);
-    if (e.button === 0) return;
-    void this.locateNow(e.clientX, e.clientY).then((point) => {
-      drag.point = point;
+    if (e.button !== 0) void this.hold(drag);
+  }
+
+  /** Finds what is being dragged. */
+  private async hold(drag: Drag): Promise<void> {
+    let from = drag.start;
+    do {
+      drag.point = await this.locateNow(from.x, from.y);
       // The drag may have ended already.
-      if (point && drag.moved) this.pan(point, drag.last);
-    });
+      if (drag.point && drag.moved) this.pan(drag.point, drag.last);
+      // If something else has moved the camera, begin anew from where the cursor is now.
+      from = drag.last.clone();
+    } while (!drag.point && this.drag === drag);
   }
 
   private onMove(e: PointerEvent): void {

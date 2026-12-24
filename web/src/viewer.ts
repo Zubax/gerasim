@@ -208,8 +208,7 @@ export class Viewer {
   }
 
   /**
-   * Makes a colored overlay of a face; the matrix maps the item to the body. The overlay is lifted above
-   * the thin layers that may cover the face.
+   * Makes a colored overlay of a face, lifted above it by the given distance; the matrix maps the item to the body.
    */
   makeFaceOverlay(body: number, mesh: ItemMesh, face: number, matrix: Matrix4, lift: number, color: number): () => void {
     const group = this.bodies.get(body)?.group;

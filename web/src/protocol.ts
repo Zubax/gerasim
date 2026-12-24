@@ -150,10 +150,11 @@ export interface PhysicsApi {
   };
   setFixed(id: number, fixed: boolean): void;
   setMass(id: number, mass: MassSpec): number;
-  /** Bodies that are not pickable are transparent to `raycast`. */
+  /** Bodies that are not pickable are transparent to `raycast` and `pickUp`. */
   setPickable(id: number, pickable: boolean): void;
   raycast(origin: Vec3, direction: Vec3): PickHit | null;
-  grab(id: number, anchor: Vec3): boolean;
+  /** Takes the body that the ray hits by that point at once, before it moves. Tells whether it can be held. */
+  pickUp(origin: Vec3, direction: Vec3): (PickHit & { held: boolean }) | null;
   moveGrab(target: Vec3): void;
   /** Turning takes a firm grip. */
   turnGrab(rotation: Vec3): void;

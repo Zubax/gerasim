@@ -95,7 +95,7 @@ pub struct CollisionMesh {
     pub cone_start: Vec<u32>,
     pub cone_dirs: Vec<V3>,
     pub nodes: Vec<Node>,
-    /// Several points inside of every solid, right under its largest faces.
+    /// Several points right under the largest faces of every solid. They may be outside if it is very thin.
     pub samples: Vec<V3>,
     /// The largest one among the parts, see `Part::deviation`.
     pub deviation: f32,
@@ -106,9 +106,10 @@ pub struct CollisionMesh {
 /// Additional distance by which the concave facets are moved away, mm, such that a pin of the same nominal
 /// diameter does not touch them because of the rounding errors. It does not exceed the deviation of the mesh.
 const CLEARANCE: f32 = 0.003;
-/// Distance from the surface to the points that represent the solids, mm. It has to be less than the depth of new
-/// contacts, so that nothing is too deep for a contact but too shallow for an overlap.
-const SAMPLE_DEPTH: f32 = 0.0005;
+/// Distances from the surface to the points that represent the solids, mm. The first one is less than the depth of new
+/// contacts, so that nothing is too deep for a contact but too shallow for an overlap. The other one is for the solids
+/// whose surfaces coincide.
+const SAMPLE_DEPTHS: [f32; 2] = [0.0005, 0.01];
 /// Largest number of these points per solid.
 const SAMPLES: usize = 12;
 /// How far behind a concave edge the features may be to be supported by the adjacent faces, mm.
@@ -120,7 +121,7 @@ const SHEET: f32 = 0.1;
 
 /// Several points around the given one in the plane with the given normal. The directions are arbitrary, so that they
 /// are unlikely to be along any edges.
-pub(crate) fn around(p: V3, n: V3, distance: f32) -> impl Iterator<Item = V3> {
+fn around(p: V3, n: V3, distance: f32) -> impl Iterator<Item = V3> {
     const COUNT: usize = 8;
     let (u, v) = n.any_orthonormal_pair();
     (0..COUNT).map(move |k| {
@@ -345,9 +346,9 @@ impl CollisionMesh {
         }
         let mut largest: Vec<_> = largest.into_values().collect();
         largest.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        self.samples.extend(largest.iter().take(SAMPLES).map(|&(_, t)| {
+        self.samples.extend(largest.iter().take(SAMPLES).flat_map(|&(_, t)| {
             let [a, b, c] = idx[t].map(|i| verts[i as usize]);
-            (a + b + c) / 3.0 - normals[t] * SAMPLE_DEPTH
+            SAMPLE_DEPTHS.map(|depth| (a + b + c) / 3.0 - normals[t] * depth)
         }));
         self.deviation = self.deviation.max(part.deviation);
 

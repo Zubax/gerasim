@@ -518,14 +518,13 @@ async function pickUp(x: number, y: number): Promise<void> {
   picking = attempt;
   try {
     const ray = viewer.navigation.ray(x, y);
-    const hit = await cast(ray);
-    const body = hit && bodies.get(hit.body);
-    if (!body || attempt.cancelled) return;
-    if (body.fixed) return toast(`${body.name} is fixed`, "info");
-    if (!(await physics.call.grab(body.id, hit.point))) return;
+    const hit = await physics.call.pickUp(ray.origin.toArray(), ray.direction.toArray());
+    if (!hit) return;
     // The part may have been removed or fixed in the meantime, in which case the grab is void.
-    if (attempt.cancelled || !body.visible) return void physics.call.release();
-    if (!bodies.has(body.id) || body.fixed) return;
+    const body = bodies.get(hit.body);
+    if (attempt.cancelled || !body?.visible) return void (hit.held && physics.call.release());
+    if (!hit.held) return toast(`${body.name} is fixed`, "info");
+    if (body.fixed) return;
     held = { body, target: ray.origin.addScaledVector(ray.direction, hit.distance), firm: false };
     select(body);
     updateHighlight(body);
@@ -616,16 +615,21 @@ async function pickFace(ray: Ray, kind: MateKind, color: number): Promise<Pick |
   const matrix = new Matrix4().makeTranslation(...body.origin).multiply(new Matrix4().fromArray(part.matrix));
   const position = new Vector3(...surface.point).applyMatrix4(matrix);
   const normal = new Vector3(...surface.direction).transformDirection(matrix);
+  // The mark is above the thin layers that may cover the face.
+  let lift = body.detailThickness;
   if (surface.kind === "plane" && part.surface) {
     // A surface has two sides at some distance from it, or it may be inside out; take the side that is visible.
     const offset = new Vector3(...hit.point).sub(position).dot(normal);
     position.addScaledVector(normal, offset);
     const [from, to] = [position, position.clone().add(normal)].map((p) => viewer.toWorld(body.id, p.toArray()));
-    if (to!.sub(from!).dot(ray.direction) > 0) normal.negate();
+    if (to!.sub(from!).dot(ray.direction) > 0) {
+      normal.negate();
+      lift = -lift;
+    }
   }
   const [point, direction] = [position.toArray(), normal.toArray()];
   const feature = { body: body.id, point, direction, facing: surface.kind === "plane" };
-  const clear = [viewer.makeFaceOverlay(body.id, mesh, face, matrix, body.detailThickness, color)];
+  const clear = [viewer.makeFaceOverlay(body.id, mesh, face, matrix, lift, color)];
   if (kind === "coaxial" || kind === "parallel") {
     // Show what is going to be aligned.
     const length = 6 * new Vector3(...hit.point).distanceTo(new Vector3(...point)) + viewer.pixelSize(viewer.toWorld(body.id, point)) * 80;

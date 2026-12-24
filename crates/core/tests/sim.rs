@@ -1477,6 +1477,17 @@ fn fine_mesh_reveals_interference() {
     }
 }
 
+/// What does not move has no contacts.
+#[test]
+fn fixed_bodies_have_no_contacts() {
+    let mut sim = Sim::default();
+    let cube = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    run(&mut sim, 1.0);
+    assert!(!sim.contacts().is_empty());
+    sim.set_fixed(cube, true);
+    assert!(sim.contacts().is_empty());
+}
+
 /// Whatever is held by a mate stops by itself, and does not start moving either.
 #[test]
 fn mated_parts_stop() {
@@ -2021,7 +2032,8 @@ fn sheet_does_not_sink_next_to_post() {
 /// The edges of the overlapping solids are exactly aligned, so they do not pass through the faces of each other.
 #[test]
 fn aligned_overlap_is_not_missed() {
-    for depth in [0.003, 0.005, 0.02, 0.5] {
+    // The solids coincide in the end.
+    for depth in [0.003, 0.005, 0.02, 0.5, 10.0] {
         let mut sim = Sim::default();
         let base = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
         sim.set_fixed(base, true);
@@ -2167,4 +2179,31 @@ fn slow_push_wakes_up() {
     }
     let up = sim.body(tower).unwrap().rotation * D3::Z;
     assert!(up.z < 0.5, "{up}");
+}
+
+/// Thin pins that hit each other at full speed must not be thrown away.
+#[test]
+fn thin_pins_do_not_gain_energy() {
+    for k in 0..400 {
+        let [x, a, b] = match k {
+            0 => [0.633, 0.5, 0.667],
+            _ => [0.618, 0.414, 0.732].map(|t| (k as f64 * t).fract()),
+        };
+        let size = [0.3_f32, 0.6, 1.0][k % 3];
+        let turn = |t: f64| DQuat::from_rotation_y(t * std::f64::consts::FRAC_PI_2);
+        let mut sim = Sim::default();
+        let lower = sim.drop_body(block(size, 30.0, size), PLASTIC, [0.0; 2], 5.0).unwrap();
+        sim.set_fixed(lower, true);
+        let at = position(&sim, lower);
+        sim.set_pose(lower, at, turn(a));
+        let upper = sim.drop_body(block(size, 30.0, size), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let start = at + D3::new((2.0 * x - 1.0) * size as f64, 0.0, 12.0);
+        sim.set_pose(upper, start, turn(b));
+        for _ in 0..60 {
+            sim.step();
+            let body = sim.body(upper).unwrap();
+            let energy = body.velocity.length_squared() / 2.0 + 9806.65 * (body.position.z - start.z);
+            assert!(energy < 1000.0, "{k}: {size}, {x}, {a}, {b}: {energy}");
+        }
+    }
 }

@@ -28,6 +28,8 @@ export interface NodeInfo {
   items: number[];
   /** Colors of the items that are different in this occurrence. */
   colors: [number, Color][];
+  /** Same for the individual faces: the item, the index of the face, and the color. */
+  faceColors: [number, number, Color][];
 }
 
 /** A solid or a surface model in the coordinate system of its product. */

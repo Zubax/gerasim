@@ -1208,7 +1208,9 @@ impl Sim {
     /// Positions of the contacts that carry load, for display.
     pub fn contacts(&self) -> Vec<f32> {
         let mut out = vec![];
-        for (key, pair) in &self.pairs {
+        // What does not move is not simulated, so its contacts are not up to date.
+        let movable = |key: &[BodyId; 2]| key.iter().any(|&id| self.body(id).is_some_and(Body::dynamic));
+        for (key, pair) in self.pairs.iter().filter(|(key, _)| movable(key)) {
             let Some(body) = self.body(key[0]) else { continue };
             for c in pair.contacts.iter().filter(|c| c.impulse > 0.0) {
                 out.extend(body.point(c.p1).as_vec3().to_array());

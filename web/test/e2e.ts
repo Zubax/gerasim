@@ -436,20 +436,34 @@ try {
   await page.waitForTimeout(200);
   check(String(await camera2()) !== String(released), "a quick drag is not lost");
   // The answer comes after the camera has been moved elsewhere.
-  await page.evaluate(() => {
-    const { navigation } = (window as unknown as Exposed).gerasim.viewer;
-    const { probe } = navigation;
-    navigation.probe = async (x, y) => {
-      navigation.probe = probe;
-      await new Promise((r) => setTimeout(r, 300));
-      return probe(x, y);
-    };
-  });
+  const delayProbe = () =>
+    page.evaluate(() => {
+      const { navigation } = (window as unknown as Exposed).gerasim.viewer;
+      const { probe } = navigation;
+      navigation.probe = async (x, y) => {
+        navigation.probe = probe;
+        await new Promise((r) => setTimeout(r, 300));
+        return probe(x, y);
+      };
+    });
+  await delayProbe();
   await quickDrag();
   await look(0);
   const looked = await camera2();
   await page.waitForTimeout(600);
   check(String(await camera2()) === String(looked), "a late answer does not move the camera");
+  // The next drag begins before the previous one takes effect, which moves the camera.
+  await delayProbe();
+  await quickDrag();
+  await page.mouse.move(700, 450);
+  await page.mouse.down({ button: "right" });
+  await page.waitForTimeout(600);
+  const pressed = await camera2();
+  await page.mouse.move(800, 450, { steps: 3 });
+  await page.waitForTimeout(100);
+  await page.mouse.up({ button: "right" });
+  check(String(pressed) !== String(looked) && String(await camera2()) !== String(pressed), "consecutive drags work");
+  await look(0);
 
   // The parts are too far from each other to be picked in one view, so look at each of them.
   await look(0);

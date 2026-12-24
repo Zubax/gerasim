@@ -436,6 +436,9 @@ fn decode(s: &[u8]) -> String {
     out + rest
 }
 
+/// Red, green, blue, and opacity.
+pub type Color = [f32; 4];
+
 /// A solid or a surface model in the coordinate system of its product.
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -457,9 +460,9 @@ pub struct Item {
     /// One of the vertices, if there are any.
     pub probe: Option<DVec3>,
     /// Red, green, blue, and opacity.
-    pub color: Option<[f32; 4]>,
+    pub color: Option<Color>,
     /// Colors of the individual faces by their index.
-    pub face_colors: Vec<(u32, [f32; 4])>,
+    pub face_colors: Vec<(u32, Color)>,
     /// The item is a thin layer on or inside of a larger solid, so it is irrelevant for collisions.
     pub detail: bool,
     bytes: usize,
@@ -475,7 +478,9 @@ pub struct Node {
     pub placement: DMat4,
     pub items: Vec<u32>,
     /// Colors of the items that are different in this occurrence.
-    pub colors: Vec<(u32, [f32; 4])>,
+    pub colors: Vec<(u32, Color)>,
+    /// Same for the individual faces: the item, the index of the face, and the color. The last one takes precedence.
+    pub face_colors: Vec<(u32, u32, Color)>,
     /// `NEXT_ASSEMBLY_USAGE_OCCURRENCE` that it has been made of.
     occurrence: Option<Id>,
 }
@@ -558,15 +563,23 @@ impl Model {
         covering.is_empty()
     }
 
-    /// Points in the plane of a thin layer, within its bounding box, that are far from the host.
+    /// Points in the plane of a thin layer, within its bounding box, under and around which there is no host.
     fn openings(&self, item: &Item, scale: f64, on_host: &dyn Fn(DVec3, f64) -> bool) -> Vec<DVec3> {
-        let reach = OPENING.max(self.detail_thickness);
+        const DIRECTIONS: usize = 8;
+        let reach = OPENING / scale;
         let size = item.hi - item.lo;
-        let count = size.to_array().map(|x| (x * scale / reach).ceil().clamp(1.0, 256.0) as u32);
+        let count = size.to_array().map(|x| (x / reach).ceil().clamp(1.0, 256.0) as u32);
         let at = |k: usize, i: u32| item.lo[k] + size[k] * (i as f64 + 0.5) / count[k] as f64;
         let grid = (0..count[0])
             .flat_map(|x| (0..count[1]).flat_map(move |y| (0..count[2]).map(move |z| [x, y, z])));
-        grid.map(|i| DVec3::from([0, 1, 2].map(|k| at(k, i[k])))).filter(|&p| !on_host(p, reach)).collect()
+        let grid = grid.map(|i| DVec3::from([0, 1, 2].map(|k| at(k, i[k]))));
+        let [u, v] = [1, 2].map(|k| DVec3::AXES[(size.min_position() + k) % 3]);
+        let around = (0..DIRECTIONS).map(|k| {
+            let (sin, cos) = (k as f64 * std::f64::consts::TAU / DIRECTIONS as f64).sin_cos();
+            (u * cos + v * sin) * reach
+        });
+        let around: Vec<DVec3> = std::iter::once(DVec3::ZERO).chain(around).collect();
+        grid.filter(|p| around.iter().all(|d| !on_host(p + d, self.detail_thickness))).collect()
     }
 
     /// Finds the details of the host that meet the condition. It is given the scale of the detail, and a function that
@@ -750,6 +763,7 @@ impl Model {
                 placement: DMat4::IDENTITY,
                 items: vec![],
                 colors: vec![],
+                face_colors: vec![],
                 occurrence: None,
             };
             (product, node, 0)
@@ -771,6 +785,7 @@ impl Model {
                     placement: node.placement * c.placement,
                     items: vec![],
                     colors: vec![],
+                    face_colors: vec![],
                     occurrence: Some(c.occurrence),
                 };
                 stack.push((c.product, child, depth + 1));
@@ -800,6 +815,7 @@ impl Model {
                                     placement: original.placement * m,
                                     items: vec![],
                                     colors: vec![],
+                                    face_colors: vec![],
                                     occurrence: None,
                                 });
                                 queue.extend(mapped.into_iter().map(|rep| (rep, instance, level + 1)));
@@ -823,6 +839,16 @@ impl Model {
         }
         if self.items.is_empty() {
             return Err("no solids found".into());
+        }
+        // The same component may be both mapped into the shape of the assembly and described as its occurrence.
+        let is_mapped = |n: &Node| n.occurrence.is_none() && n.parent.is_some();
+        let place = |n: &Node| n.placement.to_cols_array().map(|x| (x * 1.0e4).round() as i64);
+        let occurrences = self.nodes.iter().filter(|n| !is_mapped(n));
+        let known: HashSet<_> =
+            occurrences.flat_map(|n| n.items.iter().map(move |&item| (item, place(n)))).collect();
+        for node in self.nodes.iter_mut().filter(|n| is_mapped(n)) {
+            let place = place(node);
+            node.items.retain(|&item| !known.contains(&(item, place)));
         }
         Ok(())
     }
@@ -914,7 +940,7 @@ impl Model {
         let f = &self.file;
         let items: HashMap<Id, usize> = self.items.iter().enumerate().map(|(i, x)| (x.id, i)).collect();
         let mut faces: Option<HashMap<Id, (usize, u32)>> = None;
-        let mut cache: HashMap<Id, Option<[f32; 4]>> = HashMap::new();
+        let mut cache: HashMap<Id, Option<Color>> = HashMap::new();
         // A style may be limited to one of the occurrences, which is specified by its own representation.
         let mut contexts: HashMap<Id, Id> = HashMap::new();
         for &sdr in f.all("SHAPE_DEFINITION_REPRESENTATION") {
@@ -930,7 +956,8 @@ impl Model {
             let limited = f.type_name(style) == b"PRESENTATION_STYLE_BY_CONTEXT";
             contexts.get(&arg_id(f.entity(style).first(), 1).filter(|_| limited)?).copied()
         };
-        let mut special: HashMap<(Id, u32), [f32; 4]> = HashMap::new();
+        let mut special: HashMap<(Id, u32), Color> = HashMap::new();
+        let mut special_faces: HashMap<(Id, u32), Vec<(u32, Color)>> = HashMap::new();
         for &id in f.all("STYLED_ITEM").iter().chain(f.all("OVER_RIDING_STYLED_ITEM")) {
             let e = f.entity(id);
             let (Some(styles), Some(target)) = (e.first().get(1), arg_id(e.first(), 2)) else { continue };
@@ -940,8 +967,9 @@ impl Model {
                 .filter_map(Arg::id)
                 .find_map(|s| *cache.entry(s).or_insert_with(|| style_color(f, s)));
             let Some(color) = color else { continue };
+            let occurrence = styles.list().iter().filter_map(Arg::id).find_map(context);
             if let Some(&i) = items.get(&target) {
-                match styles.list().iter().filter_map(Arg::id).find_map(context) {
+                match occurrence {
                     Some(occurrence) => _ = special.insert((occurrence, i as u32), color),
                     None => self.items[i].color = Some(color),
                 }
@@ -956,22 +984,27 @@ impl Model {
                     map
                 });
                 if let Some(&(i, k)) = faces.get(&target) {
-                    self.items[i].face_colors.push((k, color));
+                    match occurrence {
+                        Some(o) => special_faces.entry((o, i as u32)).or_default().push((k, color)),
+                        None => self.items[i].face_colors.push((k, color)),
+                    }
                 }
             }
         }
-        if special.is_empty() {
+        if special.is_empty() && special_faces.is_empty() {
             return;
         }
         for n in 0..self.nodes.len() {
-            let color = |&item: &u32| {
+            let (mut colors, mut face_colors) = (vec![], vec![]);
+            for &item in &self.nodes[n].items {
                 // The assembly overrides the colors of its parts.
                 let above = std::iter::successors(Some(n), |&n| self.nodes[n].parent.map(|p| p as usize));
-                let colors = above.filter_map(|n| special.get(&(self.nodes[n].occurrence?, item)));
-                Some((item, *colors.last()?))
-            };
-            let colors = self.nodes[n].items.iter().filter_map(color).collect();
-            self.nodes[n].colors = colors;
+                let above = above.filter_map(|n| Some((self.nodes[n].occurrence?, item)));
+                colors.extend(above.clone().filter_map(|key| special.get(&key)).last().map(|c| (item, *c)));
+                let faces = above.filter_map(|key| special_faces.get(&key)).flatten();
+                face_colors.extend(faces.map(|&(face, color)| (item, face, color)));
+            }
+            (self.nodes[n].colors, self.nodes[n].face_colors) = (colors, face_colors);
         }
     }
 
@@ -1265,7 +1298,7 @@ fn unit_in_mm(f: &File, unit: Id, depth: u32) -> Option<f64> {
     Some(value * unit_in_mm(f, args.iter().find_map(Arg::id)?, depth + 1)?)
 }
 
-fn style_color(f: &File, style: Id) -> Option<[f32; 4]> {
+fn style_color(f: &File, style: Id) -> Option<Color> {
     let mut stack = vec![(style, false)];
     let (mut surface, mut other, mut alpha) = (None, None, 1.0);
     let mut budget = 200;
@@ -1401,6 +1434,33 @@ mod tests {
         assert_eq!(colors, [&[][..], &[], &[(0, [0.0, 0.0, 1.0, 1.0])]]);
     }
 
+    /// The color of a face may be different too.
+    #[test]
+    fn face_colors_of_occurrences() {
+        let text = ASSEMBLY.replace(
+            "#90=(",
+            "#75=OVER_RIDING_STYLED_ITEM('',(#76),#53,#82);#76=PRESENTATION_STYLE_BY_CONTEXT((#84),#78);
+             #77=SHAPE_DEFINITION_REPRESENTATION(#23,#78);#78=SHAPE_REPRESENTATION('',(#31),#90);
+             #90=(",
+        );
+        let m = Model::parse(text.into()).unwrap();
+        assert_eq!(m.items[0].face_colors, [(1, [0.0, 0.0, 1.0, 1.0])]);
+        let colors: Vec<_> = m.nodes.iter().map(|n| &n.face_colors[..]).collect();
+        assert_eq!(colors, [&[][..], &[], &[(0, 1, [1.0, 0.5, 0.0, 1.0])]]);
+    }
+
+    /// The assembly describes the placement of its component in two ways.
+    #[test]
+    fn redundant_placements() {
+        let text = ASSEMBLY.replace(
+            "#30,#31),#90)",
+            "#100),#90);#100=MAPPED_ITEM('',#101,#31);#101=REPRESENTATION_MAP(#30,#16",
+        );
+        let m = Model::parse(text.into()).unwrap();
+        let names: Vec<_> = m.nodes.iter().filter(|n| !n.items.is_empty()).map(|n| &n.name[..]).collect();
+        assert_eq!(names, ["right"]);
+    }
+
     /// A millimeter assembly that maps a part defined in inches, whose origin is off by one inch.
     #[test]
     fn mapped_units() {
@@ -1451,6 +1511,14 @@ mod tests {
         let mut ring = crate::shapes::plate_with_hole(2.9, 2.5, 10.0, 10.05, 48);
         ring.verts.iter_mut().for_each(|v| *v += glam::Vec3::new(3.0, 3.0, 0.0));
         assert!(m.is_supported((0, cube), &frame, on_cube, &ring));
+        // The bottom of the opening is near, but not near enough.
+        let bottom = crate::shapes::cuboid(glam::Vec3::ZERO, glam::Vec3::new(6.0, 6.0, 9.5));
+        let mut rim = crate::shapes::plate_with_hole(3.0, 2.4, 9.5, 10.0, 48);
+        rim.verts.iter_mut().for_each(|v| *v += glam::Vec3::new(3.0, 3.0, 0.0));
+        let recess = CollisionMesh::new(&[bottom, rim]);
+        assert_eq!(m.spanning((0, cube), &recess).first(), Some(&on_cube));
+        assert!(!m.is_supported((0, cube), &recess, on_cube, &cover));
+        assert!(m.is_supported((0, cube), &recess, on_cube, &ring));
         m.classify(0.0);
         assert!(m.hosts.is_empty());
     }
@@ -1587,7 +1655,7 @@ mod tests {
     fn mapped_relationship() {
         let text = ASSEMBLY.replace(
             "#30,#31),#90)",
-            "#100),#90);#100=MAPPED_ITEM('',#101,#31);#101=REPRESENTATION_MAP(#30,#102);
+            "#100),#90);#100=MAPPED_ITEM('',#101,#30);#101=REPRESENTATION_MAP(#30,#102);
              #102=SHAPE_REPRESENTATION('',(#30),#90);#103=SHAPE_REPRESENTATION_RELATIONSHIP('','',#102,#16",
         );
         let m = Model::parse(text.into()).unwrap();
@@ -1656,7 +1724,7 @@ mod tests {
         assert!(!m.is_supported((0, cube), &frame, cover, &shape));
     }
 
-    /// The components are placed without a transformation, by relationships that look like the ones between
+    /// A component is placed without a transformation, by a relationship that looks like the ones between
     /// the representations of the same product.
     #[test]
     fn plain_placements() {
@@ -1666,11 +1734,12 @@ mod tests {
             &ASSEMBLY[i..j],
             "#25=SHAPE_REPRESENTATION_RELATIONSHIP('','',#16,#6);#28=PRODUCT_DEFINITION_SHAPE('','',#21);
              #29=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#40,#28);
-             #40=SHAPE_REPRESENTATION_RELATIONSHIP('','',#16,#6)",
+             #40=(REPRESENTATION_RELATIONSHIP('','',#16,#6)
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#26)SHAPE_REPRESENTATION_RELATIONSHIP())",
         );
         let m = Model::parse(text.into()).unwrap();
         let items: Vec<_> = m.nodes.iter().map(|n| n.items.len()).collect();
         assert_eq!(items, [0, 1, 1]);
-        assert!(m.nodes.iter().all(|n| n.placement == DMat4::IDENTITY));
+        assert_eq!(m.nodes[2].placement, DMat4::IDENTITY);
     }
 }

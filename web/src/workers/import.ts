@@ -2,7 +2,7 @@
 // assembles the results into bodies.
 
 import type { MeshOptions } from "../kernel.ts";
-import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type Vec3 } from "../model.ts";
+import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type NodeInfo, type Vec3 } from "../model.ts";
 import type { BodyPlan, Extent, ImportEvent, ImportRequest, RenderMesh, Split } from "../protocol.ts";
 import init, { StepFile } from "../wasm/gerasim_wasm.js";
 import type { KernelInit, KernelJob, KernelReply } from "./kernel.ts";
@@ -278,8 +278,7 @@ function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
       .filter(({ item }) => !model.items[item]!.solid === surface)
       .map(({ node, item }) => {
         const mesh = meshes.get(item)!;
-        const own = model.nodes[node]!.colors.find(([i]) => i === item)?.[1];
-        const colors = faceColors(model.items[item]!, mesh, own);
+        const colors = faceColors(model.items[item]!, mesh, item, model.nodes[node]!);
         const faces = [...colors.keys()].filter((f) => colors[f]![3] < 0.99 === transparent);
         const size = (f: number) => (mesh.faceStarts[f + 1]! - mesh.faceStarts[f]!) * 3;
         return { node, mesh, colors, faces, indices: faces.reduce((n, f) => n + size(f), 0) };
@@ -323,11 +322,13 @@ function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
   return out;
 }
 
-/** Colors of the faces in the order of the mesh, given the color of this occurrence if it has its own. */
-function faceColors(item: ItemInfo, mesh: ItemMesh, own?: Color): Color[] {
+/** Colors of the faces of an occurrence of the item in the order of the mesh. */
+function faceColors(item: ItemInfo, mesh: ItemMesh, index: number, node: NodeInfo): Color[] {
   // If the kernel has dropped or divided some of the faces, it is not known which of them is which.
   const exact = mesh.faceIds.at(-1)! + 1 === item.faces;
-  const special = new Map(exact ? item.faceColors : []);
+  const own = node.colors.find(([i]) => i === index)?.[1];
+  const ownFaces = node.faceColors.filter(([i]) => i === index).map(([, face, color]) => [face, color] as const);
+  const special = new Map(exact ? [...item.faceColors, ...ownFaces] : []);
   const common = own ?? item.color ?? (exact ? undefined : item.faceColors[0]?.[1]) ?? DEFAULT_COLOR;
   return [...mesh.faceIds].map((id) => special.get(id) ?? common);
 }

@@ -11,7 +11,7 @@
 //! there although they were separate initially. This doubles as continuous collision detection, and it lets
 //! the parts that are modeled overlapping pass through each other instead of exploding.
 
-use crate::geom::{CORNER, CollisionMesh, EdgeKind, NONE, Node, Tri, V3, around};
+use crate::geom::{CORNER, CollisionMesh, EdgeKind, NONE, Node, Tri, V3};
 use glam::{Mat3, Quat};
 
 /// Sine of the angle by which a feature may fail to support a contact direction. It keeps nearly
@@ -257,16 +257,14 @@ impl Query<'_> {
         let Some((m1, m2, pos21)) = self.shapes.filter(|_| self.separate && c.dist > -MAX_LOST_DEPTH) else {
             return false;
         };
-        // There has to be a common volume between the features, otherwise these are the outer sides of thin shapes that
-        // touch each other. Parts that push each other sideways overlap by micrometers too.
-        let size = (-0.15 * c.dist).min(0.005);
-        let is_common = |p: V3| {
-            let q = pos21.point(p);
-            m1.contains(p) && m2.contains(q) && !m1.is_near(p, size) && !m2.is_near(q, size)
-        };
-        // It is off to the side if the features meet at the very end of one of them.
-        let middle = c.p1 + c.n * (c.dist * 0.5);
-        is_common(middle) || around(middle, c.n, 3.0 * size).any(is_common)
+        // The entire segment between the features has to be inside of both, otherwise these are the outer sides
+        // of thin shapes that touch each other.
+        let at = |k: f32| c.p1 + c.n * (c.dist * k);
+        // Parts that push each other sideways overlap by micrometers too.
+        let grazing = (-0.25 * c.dist).min(0.005);
+        [0.1, 0.9].iter().all(|&k| m1.contains(at(k)) && m2.contains(pos21.point(at(k))))
+            && !m1.is_near(at(0.5), grazing)
+            && !m2.is_near(pos21.point(at(0.5)), grazing)
     }
 
     fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh) {
@@ -897,8 +895,12 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
     // Some of the solids may be entirely inside of the other shape.
     let inside = |outer: &CollisionMesh, inner: &CollisionMesh, pose: &Pose| {
         let (center, half) = outer.bounds();
-        inner.samples.iter().map(|&p| pose.point(p)).any(|p| {
-            (p - center).abs().cmple(half).all() && outer.contains(p) && !outer.is_near(p, negligible)
+        inner.samples.iter().any(|&sample| {
+            let p = pose.point(sample);
+            (p - center).abs().cmple(half).all()
+                && outer.contains(p)
+                && !outer.is_near(p, negligible)
+                && inner.contains(sample)
         })
     };
     inside(m1, m2, pos12) || inside(m2, m1, &pos21)

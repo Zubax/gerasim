@@ -181,7 +181,10 @@ const api: PhysicsApi = {
     hit.free();
     return { body, part, triangle, distance, point };
   },
-  grab: (id, anchor) => world.grab(id, new Float32Array(anchor)),
+  pickUp(origin, direction) {
+    const hit = api.raycast(origin, direction);
+    return hit && { ...hit, held: world.grab(hit.body, new Float32Array(hit.point)) };
+  },
   moveGrab: (target) => world.move_grab(new Float64Array(target)),
   turnGrab: (rotation) => world.turn_grab(new Float64Array(rotation)),
   grip: (firm) => world.grip(firm),

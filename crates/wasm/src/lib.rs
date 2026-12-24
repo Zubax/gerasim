@@ -17,6 +17,7 @@ struct NodeInfo<'a> {
     placement: [f64; 16],
     items: &'a [u32],
     colors: &'a [(u32, [f32; 4])],
+    face_colors: &'a [(u32, u32, [f32; 4])],
 }
 
 #[derive(Serialize)]
@@ -107,6 +108,7 @@ impl StepFile {
                     placement: n.placement.to_cols_array(),
                     items: &n.items,
                     colors: &n.colors,
+                    face_colors: &n.face_colors,
                 })
                 .collect(),
             items: m
