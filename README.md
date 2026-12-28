@@ -49,9 +49,12 @@ context menu changes the opacity of what is selected, hides or isolates it; whol
 removed.
 
 *Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle or by entering its
-position; it stays in the world when the parts move. The button in the list applies it to another selection.
+position; it stays in the world when the parts move. While being moved, it sticks to the directions of the axes, and to
+the flat faces of the parts, unless Alt is held. The button in the list applies it to another selection.
 
-*Measure* gives distances and angles between two features, or the size of one if it is clicked twice. It snaps to
+*Measure* displays the size of the feature that is clicked, such as the diameter of a circle, the length of an edge, or
+the area of a flat face. The next click turns this into the distance or the angle between the two features; click
+the same one again, or stop the tool, to keep the size. It snaps to
 corners, edges, their middles, centers of arcs, axes, flat faces, and the points where the extensions of nearby
 edges meet, such as corners that have been rounded or beveled. The measurements follow the parts.
 
@@ -59,6 +62,9 @@ The import dialog defines the mass (by density or directly), the division into b
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
 displayed but do not collide and are not counted in the mass. The former is suggested based on the size of the
 model, and both of them are larger for complex ones.
+
+*Undo* brings back how everything was before the last change, including the positions of the parts if the change could
+affect them.
 
 *Save* writes the whole scene into a `.gerasim` file: the parts with their meshes, positions, and masses, the
 mates, the cuts, the measurements, and the view. *Open* restores it without the original STEP files. The format
