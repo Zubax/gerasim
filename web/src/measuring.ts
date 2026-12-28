@@ -97,11 +97,11 @@ function makeTool() {
   const show = (anchor: Anchor | null) => {
     if (!first) return prompt(anchor ? describe(anchor) : HINT);
     if (!isPresent(first.anchor)) return;
-    if (!anchor) {
+    if (!anchor || isSame(first.anchor, anchor)) {
       const hint = compute([first.anchor]) ? "click the other feature, or the same one for its size" : "click the other feature";
       return prompt(`${describe(first.anchor)} · ${hint}`);
     }
-    const result = isSame(first.anchor, anchor) ? compute([anchor]) : compute([first.anchor, anchor]);
+    const result = compute([first.anchor, anchor]);
     prompt([`${describe(first.anchor)} – ${describe(anchor)}`, result && formatMeasurement(result)].filter(Boolean).join(": "));
   };
   const self = {

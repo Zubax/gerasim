@@ -209,7 +209,10 @@ function buildRow(cut: Cut): void {
     if (!activeTool()) activate(cut);
   };
   const turnTo = (axis: Vector3) => {
-    const sign = cut.cut.plane.normal.dot(axis) < 0 ? -1 : 1;
+    // Keep the same side; if there is no such one, remove what is in front.
+    const along = cut.cut.plane.normal.dot(axis);
+    const view = viewer.camera.getWorldDirection(new Vector3());
+    const sign = (Math.abs(along) > 0.1 ? along : axis.dot(view)) < 0 ? -1 : 1;
     cut.handle.quaternion.setFromUnitVectors(Z, axis.clone().multiplyScalar(sign));
     edited();
   };

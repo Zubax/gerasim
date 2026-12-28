@@ -246,6 +246,12 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Escape");
   await page.waitForTimeout(100);
 
+  await row("base").click();
+  await row("front").click({ modifiers: ["Shift"] });
+  await expectRows("a range that ends with an expanded group", "body rig", "inner base selected", "inner front selected", "inner block", "inner pin", "inner back");
+  check((await page.locator("#properties h2").textContent()) === "2 selected", "the parts of a group are not counted");
+  await page.keyboard.press("Escape");
+
   // The keys apply to what has just been clicked, even if the simulation has not answered yet.
   const at = await place(top);
   await page.evaluate(({ x, y }) => {
@@ -290,6 +296,8 @@ await run(4183, async (page, url) => {
   await row("front").click();
   await page.click("#cut");
   await page.locator("#cuts li").getByText("X", { exact: true }).click();
+  // It removes what is in front of the camera.
+  await page.locator("#cuts").getByTitle("Flip").click();
   await page.locator("#cuts input").fill("-5");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(150);

@@ -229,14 +229,34 @@ export function itemOf({ source, node }: Body): Item {
   return { source, node };
 }
 
+/** All of the nodes below the given one. */
+export function descendants({ source, node }: Item): number[] {
+  return source.children[node]!.flatMap((child) => [child, ...descendants({ source, node: child })]);
+}
+
+/** The nodes from the selected one down to the given one; nothing if it is not selected on its own or within a group. */
+export function selectedAncestors({ source, node }: Item): number[] {
+  const path: number[] = [];
+  for (let i: number | null = node; i !== null; i = source.tree[i]!.parent) path.unshift(i);
+  const first = path.findIndex((i) => selection.has(keyOf({ source, node: i })));
+  return first < 0 ? [] : path.slice(first);
+}
+
 /** Incremented by every selection. */
 export let numSelections = 0;
 
-/** Selects the items instead of everything that has been selected, or along with it. */
+/**
+ * Selects the items instead of everything that has been selected, or along with it. If a node is selected, the ones below
+ * it are not selected on their own.
+ */
 export function select(items: Item[], add = false): void {
   numSelections++;
   if (!add) selection.clear();
-  for (const item of items) selection.set(keyOf(item), item);
+  for (const item of items) {
+    if (selectedAncestors(item).length) continue;
+    for (const node of descendants(item)) selection.delete(keyOf({ source: item.source, node }));
+    selection.set(keyOf(item), item);
+  }
   refresh();
 }
 

@@ -4,6 +4,8 @@ import { canDivide, divideSelected, fit, removeSelected, toggleFixed, toggleVisi
 import {
   type Body,
   type Item,
+  descendants,
+  selectedAncestors,
   bodies,
   inOrder,
   keyOf,
@@ -101,12 +103,11 @@ function click(key: string, e: MouseEvent): void {
     const keys = [...rows.keys()];
     const [from, to] = [keys.indexOf(anchor), keys.indexOf(key)].sort((a, b) => a - b) as [number, number];
     const range = new Set(keys.slice(from, to + 1));
-    // A group is not selected unless all of its rows are.
-    const isWhole = ({ source, node }: Item): boolean =>
-      source.children[node]!.every((child) => {
-        const row = rows.get(keyOf({ source, node: child }));
-        return !row || (range.has(keyOf(row.item)) && isWhole(row.item));
-      });
+    // The range may end inside of a group, and then the group as a whole is not selected.
+    const isWhole = (item: Item): boolean => {
+      const inside = descendants(item).map((node) => keyOf({ source: item.source, node })).filter((k) => rows.has(k));
+      return inside.every((k) => range.has(k)) || !inside.some((k) => range.has(k));
+    };
     const items = [...range].map((k) => rows.get(k)!.item);
     return select(items.filter(isWhole), e.ctrlKey || e.metaKey);
   }
@@ -114,7 +115,6 @@ function click(key: string, e: MouseEvent): void {
   if (!(e.ctrlKey || e.metaKey)) return select([item]);
   const selected = selectedAncestors(item);
   if (!selected.length) return select([item], true);
-  for (const node of descendants(item)) selection.delete(keyOf({ source: item.source, node }));
   // Its neighbors in the group stay selected.
   for (const node of selected) {
     selection.delete(keyOf({ source: item.source, node }));
@@ -123,18 +123,6 @@ function click(key: string, e: MouseEvent): void {
     }
   }
   select([], true);
-}
-
-function descendants({ source, node }: Item): number[] {
-  return source.children[node]!.flatMap((child) => [child, ...descendants({ source, node: child })]);
-}
-
-/** The nodes from the selected one down to the given one; nothing if it is not selected on its own or within a group. */
-function selectedAncestors({ source, node }: Item): number[] {
-  const path: number[] = [];
-  for (let i: number | null = node; i !== null; i = source.tree[i]!.parent) path.unshift(i);
-  const first = path.findIndex((i) => selection.has(keyOf({ source, node: i })));
-  return first < 0 ? [] : path.slice(first);
 }
 
 /** Updates the rows without replacing them. */
