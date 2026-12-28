@@ -1,5 +1,6 @@
 // The tools that take over the clicks. There is only one at a time.
 
+import { stateChanged } from "./app.ts";
 import { byId, prompt } from "./ui.ts";
 
 export interface Tool {
@@ -7,11 +8,14 @@ export interface Tool {
   button: string;
   hover(x: number, y: number): void;
   click(x: number, y: number): void;
+  /** The parts may have been hidden, removed, or become other bodies. */
+  check(): void;
   /** Removes whatever it shows. */
   stop(): void;
 }
 
 let current: Tool | null = null;
+stateChanged.connect(() => current?.check());
 
 export function activeTool(): Tool | null {
   return current;

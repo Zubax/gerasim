@@ -73,8 +73,8 @@ pub struct Body {
     /// g
     pub mass: f64,
     pub fixed: bool,
-    /// What rays do not hit, for every part: `HIDDEN` or the cuts that apply to it, one bit for each. The missing
-    /// ones are entirely visible.
+    /// What rays do not hit, for every part: `HIDDEN` or the cuts that apply to it, one bit for each, and
+    /// perhaps `OPEN`. The missing ones are entirely visible.
     masks: Vec<u32>,
     pub asleep: bool,
     /// Placement of the frame of the body in the world.

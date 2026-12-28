@@ -36,8 +36,12 @@ await run(4183, async (page, url) => {
       }),
     );
   const expectRows = async (what: string, ...expected: string[]) => {
-    await page.waitForTimeout(150);
-    const found = await rows();
+    // The simulation may be slow to answer.
+    let found = await rows();
+    for (let k = 0; k < 50 && String(found) !== String(expected); k++) {
+      await page.waitForTimeout(50);
+      found = await rows();
+    }
     check(String(found) === String(expected), `${what}: ${found.join(", ")}`);
   };
   const row = (name: string, k = 0) => page.locator("#parts li", { has: page.locator(".name", { hasText: name }) }).nth(k);
@@ -76,6 +80,13 @@ await run(4183, async (page, url) => {
     return readFileSync(await download.path());
   };
   const measurements = () => page.locator("#measurements li .name").allTextContents();
+  /** Checks the last one of the given number of measurements. */
+  const expectMeasured = async (count: number, expected: string, what: string) => {
+    const isReady = (n: number) => document.querySelectorAll("#measurements li").length === n;
+    await page.waitForFunction(isReady, count, { timeout: 5000 }).catch(() => {});
+    const found = await measurements();
+    check(found.length === count && found.at(-1) === expected, `${what}: ${found}`);
+  };
 
   await page.keyboard.press("Space");
   await page.setInputFiles("#files", makeRig());
@@ -187,17 +198,17 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("5");
   await click([10, 5, 14]);
   await click([30, 5, 14]);
-  check(String(await measurements()) === "20 mm", `the beveled corner is found: ${await measurements()}`);
+  await expectMeasured(1, "20 mm", "the beveled corner is found");
   await click([15, 5, 14]);
   await click([10, 20, 14]);
-  check((await measurements()).at(-1) === "90°", `angle between the edges: ${await measurements()}`);
+  await expectMeasured(2, "90°", "angle between the edges");
   const rim: Point = [40, 12, 16];
   await click(rim);
   await click(rim);
-  check((await measurements()).at(-1) === "⌀ 6 mm", `size of a circle: ${await measurements()}`);
+  await expectMeasured(3, "⌀ 6 mm", "size of a circle");
   await click([40, 15, 16]);
   await click([40, 50, 16]);
-  check((await measurements()).at(-1) === "35 mm", `distance between the centers: ${await measurements()}`);
+  await expectMeasured(4, "35 mm", "distance between the centers");
   await page.keyboard.press("5");
   await shot(page, "measurements");
 

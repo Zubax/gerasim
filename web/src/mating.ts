@@ -1,6 +1,6 @@
 // The tools that make mates, and the list of the mates.
 
-import { type Body, type Source, bodies, bodyDisturbed, inOrder, opacityAt, physics, setMateOwners, stateChanged, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, bodies, inOrder, opacityAt, physics, setMateOwners, structureChanged, viewer } from "./app.ts";
 import { type FacePick, pickFace, showFace } from "./faces.ts";
 import type { Surface, Vec3 } from "./model.ts";
 import type { FeatureSpec, MateKind } from "./protocol.ts";
@@ -44,13 +44,6 @@ export function toggleMating(kind: MateKind): void {
 
 const HOVER = 0xe08600;
 const [FIRST, SECOND] = [0x2f6fed, 0x18a558];
-
-/** Stops the last tool if it does not make sense anymore. */
-let onDisturbed: (body: Body) => void = () => {};
-bodyDisturbed.connect((body) => onDisturbed(body));
-/** The same, but only a part of the body may have been hidden. */
-let onHidden: () => void = () => {};
-stateChanged.connect(() => onHidden());
 
 function makeTool(kind: MateKind): Tool {
   const { name, accepts, hint } = MATES[kind];
@@ -108,19 +101,20 @@ function makeTool(kind: MateKind): Tool {
       const ray = viewer.navigation.ray(x, y);
       clicks = clicks.then(() => choose(ray));
     },
+    check() {
+      // The mark appears again when the pointer moves.
+      hovered?.();
+      hovered = null;
+      if (!first) return;
+      const { body, part } = first.pick;
+      if (opacityAt(body.source, part) === 0 || body.source.owners[part] !== body) useTool(null);
+    },
     stop() {
       hovered?.();
       first?.clear();
       hovered = first = null;
     },
   };
-  onHidden = () => {
-    // The mark appears again when the pointer moves.
-    hovered?.();
-    hovered = null;
-    if (isActive(self) && first && opacityAt(first.pick.body.source, first.pick.part) === 0) useTool(null);
-  };
-  onDisturbed = (body) => isActive(self) && first?.pick.body === body && useTool(null);
   // The button is not pressed until the tool is in use.
   queueMicrotask(() => isActive(self) && ask());
   return self;

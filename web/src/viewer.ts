@@ -39,17 +39,9 @@ import { POSE_SIZE, type RenderMesh } from "./protocol.ts";
 import { type Range, gather, rangesOf } from "./render.ts";
 import { slice } from "./section.ts";
 
-/** How a part is displayed. */
-export interface Style {
-  /** The part is not displayed at all if this is zero. */
-  opacity: number;
-  highlight: number;
-  cuts: CutPlane[];
-}
-
-/** More translucent parts of a body than this are not sorted, because it would be slow. */
-const MAX_SORTED = 400;
-const DEFAULT_STYLE: Style = { opacity: 1, highlight: 0, cuts: [] };
+/** If there are about this many translucent parts, those of the same body are not sorted, because it would be slow. */
+const MAX_SORTED = 500;
+const DEFAULT_LOOK: Look = { opacity: 1, highlight: 0, cuts: [] };
 
 interface Layer {
   mesh: RenderMesh;
@@ -88,7 +80,9 @@ export interface BodyView {
   outlines: LineSegments<BufferGeometry, LineBasicNodeMaterial>[];
   /** What contains the above. */
   content: Object3D;
-  styles: ReadonlyMap<number, Style>;
+  /** What is cut is not in the group; the matrices are relative to it. */
+  cut: { object: Object3D; matrix: Matrix4 }[];
+  styles: ReadonlyMap<number, Look>;
   /** Bounding boxes of the parts in the frame of the body. */
   boxes: Map<number, Box3>;
   /** Radius of the bounding sphere about the origin of the group. */
@@ -176,7 +170,11 @@ export class Viewer {
       this.centerMark.position.copy(this.navigation.center);
       this.centerMark.scale.setScalar(this.pixelSize(this.navigation.center));
       this.camera.updateMatrixWorld();
-      this.bodies.forEach((b) => b.sections.forEach((s) => updateSection(b, s)));
+      for (const body of this.bodies.values()) {
+        body.sections.forEach((s) => updateSection(body, s));
+        body.group.updateMatrix();
+        for (const { object, matrix } of body.cut) object.matrix.multiplyMatrices(body.group.matrix, matrix);
+      }
       this.beforeRender.forEach((f) => f());
       this.renderer.render(this.scene, this.camera);
     });
@@ -203,7 +201,7 @@ export class Viewer {
     const [group, content] = [new Group(), new Group()];
     group.add(content);
     this.scene.add(group);
-    const lists = { layers: [], meshes: [], outlines: [], sections: [], styles: new Map<number, Style>(), boxes: new Map<number, Box3>() };
+    const lists = { layers: [], meshes: [], outlines: [], sections: [], cut: [], styles: new Map<number, Look>(), boxes: new Map<number, Box3>() };
     this.bodies.set(id, { group, content, radius: 0, origin, solids, ...lists });
   }
 
@@ -234,13 +232,13 @@ export class Viewer {
   }
 
   /** Changes the look of the parts of a body; the ones that are not given are opaque. */
-  setStyles(id: number, styles: ReadonlyMap<number, Style>): void {
+  setStyles(id: number, styles: ReadonlyMap<number, Look>): void {
     const body = this.bodies.get(id);
     if (!body) return;
     // Highlighting everything is frequent and does not need new geometry.
     const parts = [...body.boxes.keys()];
-    const rest = (map: ReadonlyMap<number, Style>, part: number) => {
-      const { opacity, cuts } = map.get(part) ?? DEFAULT_STYLE;
+    const rest = (map: ReadonlyMap<number, Look>, part: number) => {
+      const { opacity, cuts } = map.get(part) ?? DEFAULT_LOOK;
       return { opacity, cuts };
     };
     const same = (a: ReturnType<typeof rest>, b: typeof a) =>
@@ -258,6 +256,30 @@ export class Viewer {
     this.display(body, body.layers);
   }
 
+  /** Contain the objects that are cut by the same planes. */
+  private readonly cutGroups = new Map<string, ClippingGroup>();
+
+  /**
+   * Adds an object to a body and cuts it. Every clipping group has its own shaders, and it takes a while to make them,
+   * so the bodies share these groups, and the objects have to be moved separately.
+   */
+  private place(body: BodyView, object: Object3D, cuts: CutPlane[]): void {
+    if (!cuts.length) return void body.content.add(object);
+    const key = cuts.map((c) => this.numberOf(c)).join();
+    let group = this.cutGroups.get(key);
+    if (!group) {
+      group = new ClippingGroup();
+      group.clippingPlanes = cuts.map((c) => c.plane);
+      group.clipShadows = true;
+      this.cutGroups.set(key, group);
+      this.scene.add(group);
+    }
+    group.add(object);
+    object.updateMatrix();
+    object.matrixAutoUpdate = false;
+    body.cut.push({ object, matrix: object.matrix.clone() });
+  }
+
   private readonly cutNumbers = new Map<CutPlane, number>();
 
   private numberOf(cut: CutPlane): number {
@@ -270,11 +292,11 @@ export class Viewer {
   private display(body: BodyView, layers: Layer[]): void {
     const looks = new Map<string, { look: Look; parts: Set<number> }>();
     const parts = [...body.boxes.keys()];
-    const isTranslucent = (part: number) => (body.styles.get(part) ?? DEFAULT_STYLE).opacity < 1;
+    const isTranslucent = (part: number) => (body.styles.get(part) ?? DEFAULT_LOOK).opacity < 1;
     // These have to be drawn from the farthest to the nearest one, so each of them is an object.
-    const sorted = parts.filter(isTranslucent).length <= MAX_SORTED;
+    const sorted = parts.filter(isTranslucent).length * this.bodies.size <= MAX_SORTED;
     for (const part of parts) {
-      const look = body.styles.get(part) ?? DEFAULT_STYLE;
+      const look = body.styles.get(part) ?? DEFAULT_LOOK;
       if (look.opacity <= 0) continue;
       const key = [sorted && look.opacity < 1 ? part : "", look.opacity, look.highlight, ...look.cuts.map((c) => this.numberOf(c))].join();
       const entry = looks.get(key);
@@ -282,9 +304,7 @@ export class Viewer {
       else looks.set(key, { look, parts: new Set([part]) });
     }
     for (const { look, parts } of looks.values()) {
-      const container = new ClippingGroup();
-      container.clippingPlanes = look.cuts.map((c) => c.plane);
-      container.clipShadows = true;
+      const container = new Group();
       container.position.set(...body.origin);
       for (const layer of layers) {
         const chosen = layer.ranges.filter((r) => parts.has(r.part));
@@ -315,7 +335,7 @@ export class Viewer {
         container.add(outline);
         body.outlines.push(outline);
       }
-      if (container.children.length) body.content.add(container);
+      if (container.children.length) this.place(body, container, look.cuts);
     }
     // The sections do not depend on the layers.
     for (const { look, parts } of layers === body.layers ? looks.values() : []) {
@@ -328,10 +348,9 @@ export class Viewer {
         surface.frustumCulled = outline.frustumCulled = false;
         outline.renderOrder = 1;
         // The other planes cut these too.
-        const container = new ClippingGroup();
-        container.clippingPlanes = look.cuts.filter((c) => c !== cut).map((c) => c.plane);
+        const container = new Group();
         container.add(surface, outline);
-        body.content.add(container);
+        this.place(body, container, look.cuts.filter((c) => c !== cut));
         body.sections.push({ cut, parts: solid, surface, outline, state: "" });
       }
     }
@@ -354,6 +373,13 @@ export class Viewer {
     body.outlines = [];
     body.sections = [];
     body.content.clear();
+    body.cut.forEach(({ object }) => object.removeFromParent());
+    body.cut = [];
+    for (const [key, group] of this.cutGroups) {
+      if (group.children.length) continue;
+      group.removeFromParent();
+      this.cutGroups.delete(key);
+    }
   }
 
   setShowEdges(show: boolean): void {
@@ -470,7 +496,7 @@ export class Viewer {
     if (!body) return [];
     // The pose may be newer than what has been drawn.
     body.group.updateWorldMatrix(true, true);
-    const isShown = (part: number) => (parts?.has(part) ?? true) && (body.styles.get(part) ?? DEFAULT_STYLE).opacity > 0;
+    const isShown = (part: number) => (parts?.has(part) ?? true) && (body.styles.get(part) ?? DEFAULT_LOOK).opacity > 0;
     return [...body.boxes].filter(([part]) => isShown(part)).map(([, box]) => box.clone().applyMatrix4(body.group.matrixWorld));
   }
 

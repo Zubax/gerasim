@@ -284,8 +284,8 @@ impl World {
         self.sim.set_state(id, state);
     }
 
-    /// What `raycast` ignores, for every part of the body: the highest bit is set if it is hidden, and the others
-    /// tell which of the cuts apply to it.
+    /// What `raycast` ignores, for every part of the body: the highest bit is set if it is hidden, the next
+    /// one if it is hollow, and the others tell which of the cuts apply to it.
     pub fn set_masks(&mut self, id: u32, masks: &[u32]) {
         self.sim.set_masks(id, masks.to_vec());
     }

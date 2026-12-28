@@ -2,13 +2,13 @@
 // The tools and the panels are built on top of this and get notified about the changes.
 
 import "./requirements.ts";
-import type { CutPlane } from "./materials.ts";
+import type { CutPlane, Look } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { PhysicsClient } from "./physics.ts";
 import { HIDDEN, OPEN, type RenderMesh, type SourceData } from "./protocol.ts";
 import { extractParts, rangesOf } from "./render.ts";
 import { byId } from "./ui.ts";
-import { type Solid, type Style, Viewer } from "./viewer.ts";
+import { type Solid, Viewer } from "./viewer.ts";
 import { Matrix4 } from "three/webgpu";
 
 /** An imported file. */
@@ -341,7 +341,7 @@ function maskOf(source: Source, parts: number[]): Uint32Array<ArrayBuffer> {
 function restyle(body: Body, selected = partSet(selection.values())): void {
   const { source, parts, id } = body;
   const own = selected.get(source);
-  const styles = new Map<number, Style>();
+  const styles = new Map<number, Look>();
   const mask = maskOf(source, parts);
   parts.forEach((part) => {
     const opacity = opacityAt(source, part);

@@ -296,10 +296,6 @@ function setUpButtons(): void {
       button.blur(); // Otherwise the space bar would press it again.
     };
   }
-  // The same goes for the buttons in the panel.
-  byId("side").addEventListener("click", (e) => {
-    if (e.target instanceof Element) e.target.closest("button")?.blur();
-  });
 }
 
 viewer.onFrame = (dt) => {

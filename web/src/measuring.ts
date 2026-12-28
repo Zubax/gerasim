@@ -1,7 +1,7 @@
 // The tool that measures distances and angles, and the list of what has been measured.
 
 import { Vector3 } from "three/webgpu";
-import { type Body, type Source, opacityAt, stateChanged, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, opacityAt, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
 import { type Mark, makeMark } from "./marks.ts";
 import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
@@ -45,7 +45,12 @@ function showAnchor(anchor: Anchor, color: number): () => void {
   const dots = shape.kind === "point" ? [shape.point] : shape.kind === "circle" ? [shape.point] : [];
   mark.set(lines, dots);
   const clear = [() => mark.dispose()];
-  if (face !== undefined) clear.push(showFace(body, part, face, color));
+  if (face !== undefined) {
+    // The mark is above the thin layers, but it must not get to the axis of a hole.
+    const limit = shape.kind === "line" && shape.radius !== undefined ? shape.radius / 4 : Infinity;
+    const lift = source.parts[part]!.surface ? 0 : Math.min(source.detailThickness, limit);
+    clear.push(showFace(body, part, face, color, lift));
+  }
   viewer.invalidate();
   return () => {
     clear.forEach((f) => f());
@@ -125,11 +130,12 @@ function makeTool() {
       first?.clear();
       first = null;
     },
-    /** The part may have been hidden, removed, or become another body. */
     check() {
       const isLost = ({ anchor, body }: Picked) => !isShown(anchor) || anchor.source.owners[anchor.part] !== body;
       if (hovered && isLost(hovered)) leave();
-      if (first && isLost(first)) self.stop();
+      if (!first || !isLost(first)) return;
+      self.stop();
+      prompt(HINT);
     },
   };
   return self;
@@ -230,8 +236,6 @@ viewer.beforeRender.push(() => {
 structureChanged.connect(() => {
   for (const entry of entries) if (!entry.anchors.every(isPresent)) remove(entry);
 });
-
-stateChanged.connect(() => tool && isActive(tool) && tool.check());
 
 export function saveMeasurements(indexOf: (source: Source) => number) {
   return [...entries].map(({ anchors }) => anchors.map(({ source, ...rest }) => ({ ...rest, source: indexOf(source) })));

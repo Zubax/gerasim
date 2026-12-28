@@ -10,8 +10,9 @@ export interface CutPlane {
   version: number;
 }
 
+/** How a part is displayed. */
 export interface Look {
-  /** Below one. */
+  /** The part is not displayed at all if this is zero. */
   opacity: number;
   highlight: number;
   cuts: CutPlane[];
