@@ -3,7 +3,7 @@
 //!
 //! All lengths are in millimeters and all masses in grams.
 
-use glam::DMat3;
+use glam::{DMat3, Mat3};
 use std::collections::HashMap;
 
 pub type V3 = glam::Vec3;
@@ -28,7 +28,7 @@ pub enum EdgeKind {
 
 /// A convex edge, the only kind that can take part in an edge-edge contact. If it ends in a corner, it is extended
 /// behind the other face, such that whatever lies in the corner is always supported by both of the faces.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Edge {
     pub a: V3,
     pub b: V3,
@@ -37,6 +37,18 @@ pub struct Edge {
     pub n1: V3,
     /// The largest of the adjacent faces.
     pub half_width: f32,
+}
+
+impl Edge {
+    pub fn moved(&self, rotation: &Mat3, translation: V3) -> Self {
+        Self {
+            a: *rotation * self.a + translation,
+            b: *rotation * self.b + translation,
+            n0: *rotation * self.n0,
+            n1: *rotation * self.n1,
+            half_width: self.half_width,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug)]

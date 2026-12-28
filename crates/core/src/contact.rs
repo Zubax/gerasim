@@ -11,7 +11,7 @@
 //! there although they were separate initially. This doubles as continuous collision detection, and it lets
 //! the parts that are modeled overlapping pass through each other instead of exploding.
 
-use crate::geom::{CORNER, CollisionMesh, EdgeKind, NONE, Node, Tri, V3};
+use crate::geom::{CORNER, CollisionMesh, Edge, EdgeKind, NONE, Node, Tri, V3};
 use glam::{Mat3, Quat};
 
 /// Sine of the angle by which a feature may fail to support a contact direction. It keeps nearly
@@ -46,11 +46,13 @@ const HISTORY_DEPTH: f32 = 0.02;
 const MAX_DEPTH: f32 = 2.0;
 /// Deepest penetration at which a contact that has not been noticed in time may appear, mm.
 const MAX_LOST_DEPTH: f32 = 0.5;
-/// The nearby triangles are looked for within the distance that the shapes may cover relative to each other over this many
+/// The nearby features are looked for within the distance that the shapes may cover relative to each other over this many
 /// steps, but not less and not more than given, mm.
 const FORESIGHT: f32 = 6.0;
 const MIN_FORESIGHT: f32 = 0.1;
 const MAX_FORESIGHT: f32 = 0.8;
+/// How much the shapes may turn relative to each other before the features are looked for again, rad.
+const MAX_TURN: f32 = 0.03;
 /// How often to check if the shapes that used to overlap have been separated, steps.
 const RECHECK_PERIOD: u32 = 60;
 
@@ -147,19 +149,22 @@ struct Past {
     dist: f32,
 }
 
-/// Pairs of triangles that may touch each other. They are looked for seldom, because the parts of an assembly mostly move
-/// together.
+/// Pairs of features that may touch each other. They are looked for seldom, because the parts of an assembly mostly move
+/// together. A corner is given by four times the index of its triangle plus its index in the triangle.
 #[derive(Clone, Debug, Default)]
 struct Neighbors {
     /// Relative pose for which they were found.
     anchor: Option<Pose>,
     /// How much any point may move relative to the other shape before they have to be found again.
     slack: f32,
-    /// Triangles of the second shape, each followed by the end of its range in the list of the triangles of the first one.
-    groups: Vec<(u32, u32)>,
-    others: Vec<u32>,
-    /// The second one and the first one; this is only used while they are being found.
-    pairs: Vec<(u32, u32)>,
+    /// Same for the relative rotation, including the tolerance on the angles.
+    turn: f32,
+    /// Corners of the first shape and triangles of the second one.
+    corners1: Vec<(u32, u32)>,
+    /// Corners of the second shape and triangles of the first one.
+    corners2: Vec<(u32, u32)>,
+    /// Edges of the second shape and of the first one.
+    edges: Vec<(u32, u32)>,
 }
 
 impl Neighbors {
@@ -168,11 +173,13 @@ impl Neighbors {
         m1: &CollisionMesh,
         m2: &CollisionMesh,
         pose: &Pose,
-        slack: f32,
+        (slack, turn): (f32, f32),
         stack: &mut Vec<(u32, u32)>,
     ) {
-        (self.anchor, self.slack) = (Some(*pose), slack);
-        self.pairs.clear();
+        (self.anchor, self.slack, self.turn) = (Some(*pose), slack, turn);
+        self.corners1.clear();
+        self.corners2.clear();
+        self.edges.clear();
         let rot = Mat3::from_quat(pose.rotation);
         let abs = rot.abs();
         let inv = rot.transpose();
@@ -181,10 +188,7 @@ impl Neighbors {
         let far = slack * 1.5;
         let slack = V3::splat(slack);
         let has_features = |t: &Tri| t.own_v != [NONE; 3] || t.own_e != [NONE; 3];
-        let apart = |a: &[V3; 3], p: V3, n: V3| {
-            let d = a.map(|v| (v - p).dot(n));
-            d.iter().all(|d| *d > far) || d.iter().all(|d| *d < -far)
-        };
+        let supports = |cone: &[V3], n: V3| cone.iter().all(|d| d.dot(n) >= -turn);
         descend(m1, m2, stack, |a, b| {
             let d = rot * b.center + pose.translation - a.center;
             if (d.abs() - (a.half + abs * b.half + slack)).max_element() > 0.0
@@ -192,42 +196,59 @@ impl Neighbors {
             {
                 return false;
             }
-            if a.count > 0 && b.count > 0 {
-                let (lo, hi) = (a.center - a.half - slack, a.center + a.half + slack);
-                for (i2, t2) in (b.first..).zip(m2.leaf(b)) {
-                    let v2 = t2.v.map(|v| rot * v + pose.translation);
-                    let (lo2, hi2) = (v2[0].min(v2[1]).min(v2[2]), v2[0].max(v2[1]).max(v2[2]));
-                    if lo2.cmpgt(hi).any() || hi2.cmplt(lo).any() {
+            if a.count == 0 || b.count == 0 {
+                return true;
+            }
+            let (lo, hi) = (a.center - a.half - slack, a.center + a.half + slack);
+            for (i2, t2) in (b.first..).zip(m2.leaf(b)) {
+                let v2 = t2.v.map(|v| rot * v + pose.translation);
+                let (lo2, hi2) = (v2[0].min(v2[1]).min(v2[2]), v2[0].max(v2[1]).max(v2[2]));
+                if lo2.cmpgt(hi).any() || hi2.cmplt(lo).any() {
+                    continue;
+                }
+                let (lo2, hi2, n2) = (lo2 - slack, hi2 + slack, rot * t2.n);
+                let featured = has_features(t2);
+                for (i1, t1) in (a.first..).zip(m1.leaf(a)) {
+                    if t1.lo.cmpgt(hi2).any() || t1.hi.cmplt(lo2).any() || !(featured || has_features(t1)) {
                         continue;
                     }
-                    let (lo2, hi2, n2) = (lo2 - slack, hi2 + slack, rot * t2.n);
-                    let featured = has_features(t2);
-                    for (i1, t1) in (a.first..).zip(m1.leaf(a)) {
-                        if t1.lo.cmpgt(hi2).any()
-                            || t1.hi.cmplt(lo2).any()
-                            || !(featured || has_features(t1))
-                            || apart(&t1.v, v2[0], n2)
-                            || apart(&v2, t1.v[0], t1.n)
+                    let d1 = t1.v.map(|v| (v - v2[0]).dot(n2));
+                    let d2 = v2.map(|v| (v - t1.v[0]).dot(t1.n));
+                    let apart = |d: &[f32; 3]| d.iter().all(|d| *d > far) || d.iter().all(|d| *d < -far);
+                    if apart(&d1) || apart(&d2) {
+                        continue;
+                    }
+                    for k in 0..3 {
+                        if t1.own_v[k] != NONE
+                            && d1[k].abs() <= far
+                            && is_above(t1.v[k], &v2, n2, far)
+                            && supports(m1.cone(t1.own_v[k]), n2)
                         {
-                            continue;
+                            self.corners1.push((i1 * 4 + k as u32, i2));
                         }
-                        self.pairs.push((i2, i1));
+                        if t2.own_v[k] != NONE
+                            && d2[k].abs() <= far
+                            && is_above(v2[k], &t1.v, t1.n, far)
+                            && supports(m2.cone(t2.own_v[k]), inv * t1.n)
+                        {
+                            self.corners2.push((i2 * 4 + k as u32, i1));
+                        }
+                    }
+                    for e2 in t2.own_e.into_iter().filter(|e| *e != NONE) {
+                        let g = m2.edges[e2 as usize].moved(&rot, pose.translation);
+                        for e1 in t1.own_e.into_iter().filter(|e| *e != NONE) {
+                            if may_cross(&m1.edges[e1 as usize], &g, far, turn) {
+                                self.edges.push((e2, e1));
+                            }
+                        }
                     }
                 }
             }
             true
         });
-        self.pairs.sort_unstable();
-        self.groups.clear();
-        self.others.clear();
-        for &(i2, i1) in &self.pairs {
-            self.others.push(i1);
-            let end = self.others.len() as u32;
-            match self.groups.last_mut().filter(|g| g.0 == i2) {
-                Some(group) => group.1 = end,
-                None => self.groups.push((i2, end)),
-            }
-        }
+        self.corners1.sort_unstable();
+        self.corners2.sort_unstable();
+        self.edges.sort_unstable();
     }
 }
 
@@ -370,136 +391,100 @@ impl Query<'_> {
 
     /// The region is the box where the contacts are.
     fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh, region: (V3, V3)) {
-        let rot = Mat3::from_quat(pos12.rotation);
-        let inv = rot.transpose();
         let pad = MARGIN.max(BIRTH_DEPTH) + self.ws.past_depth.min(MAX_DEPTH);
         let motion = self.past.bound(region).max(self.next.bound(region));
         let mut neighbors = std::mem::take(&mut self.ws.neighbors);
-        let moved = neighbors.anchor.map(|anchor| Field::past(&anchor, pos12).bound(region));
-        if moved.is_none_or(|moved| moved + pad + motion > neighbors.slack) {
+        let is_valid = neighbors.anchor.is_some_and(|anchor| {
+            let moved = Field::past(&anchor, pos12).bound(region);
+            let turned = anchor.rotation.angle_between(pos12.rotation);
+            moved + pad + motion <= neighbors.slack && turned + self.tolerance <= neighbors.turn
+        });
+        if !is_valid {
             let foresight = (FORESIGHT * motion).clamp(MIN_FORESIGHT, MAX_FORESIGHT);
-            neighbors.find(m1, m2, pos12, pad + motion + foresight, &mut self.ws.stack);
-        }
-        let mut start = 0;
-        for &(i2, end) in &neighbors.groups {
-            let others = &neighbors.others[start as usize..end as usize];
-            start = end;
-            // Sweep the triangle from the previous position to the next one.
-            let t2 = &m2.tris[i2 as usize];
-            let v2 = t2.v.map(|v| rot * v + pos12.translation);
-            let (lo, hi) = (v2[0].min(v2[1]).min(v2[2]), v2[0].max(v2[1]).max(v2[2]));
-            let (center, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
-            let (past, next) = (self.past.at(center), self.next.at(center));
-            let slack = self.next.spread(half) + self.past.spread(half) + V3::splat(pad);
-            let lo = lo + past.min(next).min(V3::ZERO) - slack;
-            let hi = hi + past.max(next).max(V3::ZERO) + slack;
-            let slack = slack.length();
-            let limits = [-slack - past.length(), slack + next.length()];
-            let n2 = rot * t2.n;
-            for &i1 in others {
-                let t1 = &m1.tris[i1 as usize];
-                if t1.lo.cmpgt(hi).any() || t1.hi.cmplt(lo).any() {
-                    continue;
-                }
-                self.tri_tri(m1, m2, t1, t2, v2, n2, &rot, &inv, pos12, limits);
-            }
-        }
-        self.ws.neighbors = neighbors;
-        self.resolve_ambiguity(pos12, m1, m2);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    fn tri_tri(
-        &mut self,
-        m1: &CollisionMesh,
-        m2: &CollisionMesh,
-        t1: &Tri,
-        t2: &Tri,
-        v2: [V3; 3],
-        n2: V3,
-        rot: &Mat3,
-        inv: &Mat3,
-        pos12: &Pose,
-        [lo, hi]: [f32; 2],
-    ) {
-        let outside = |d: [f32; 3]| {
-            let above = d[0] > hi && d[1] > hi && d[2] > hi;
-            let below = d[0] < lo && d[1] < lo && d[2] < lo;
-            above || below
-        };
-        let d1 = t1.v.map(|v| (v - v2[0]).dot(n2));
-        if outside(d1) {
-            return;
-        }
-        let d2 = v2.map(|v| (v - t1.v[0]).dot(t1.n));
-        if outside(d2) {
-            return;
+            let limits = (pad + motion + foresight, self.tolerance + MAX_TURN);
+            neighbors.find(m1, m2, pos12, limits, &mut self.ws.stack);
         }
 
+        let rot = Mat3::from_quat(pos12.rotation);
+        let inv = rot.transpose();
         let tolerance = self.tolerance;
         let supports = |cone: &[V3], n: V3| cone.iter().all(|d| d.dot(n) >= -tolerance);
-        for i in 0..3 {
-            let v = t1.own_v[i];
-            if v != NONE
-                && d1[i] < hi
-                && d1[i] > lo
+        // Distances beyond these cannot change into a contact.
+        let limits = |past: V3, next: V3| {
+            let slack = 2.0 * pad;
+            -slack - 1.1 * past.length()..slack + 1.1 * next.length()
+        };
+        let mut last = NONE;
+        let (mut p, mut q, mut range) = (V3::ZERO, V3::ZERO, 0.0..0.0);
+        for &(corner, i2) in &neighbors.corners1 {
+            let (t1, k) = (&m1.tris[corner as usize / 4], corner as usize % 4);
+            if corner != last {
+                last = corner;
+                p = t1.v[k];
+                q = inv * (p - pos12.translation);
+                range = limits(self.past.at(p), self.next.at(p));
+            }
+            let t2 = &m2.tris[i2 as usize];
+            let dist = (q - t2.v[0]).dot(t2.n);
+            let v = t1.own_v[k];
+            if range.contains(&dist)
+                && let Some(extended) = inside(q, &t2.v, t2.n, &t2.edge_kind, dist, self.reach)
+                && let n2 = rot * t2.n
                 && supports(m1.cone(v), n2)
-                && let Some(extended) = inside(t1.v[i], &v2, n2, &t2.edge_kind, d1[i], self.reach)
             {
                 let fid = [FID_VERTEX | v, FID_FACE | t2.patch];
-                let (p1, n, dist) = (t1.v[i], -n2, d1[i]);
                 // The face used to be elsewhere and at a different angle.
-                let base = v2[0] + self.past.at(v2[0]);
-                let past_dist = (p1 - base).dot(n2 + self.past.linear * n2);
+                let base = rot * t2.v[0] + pos12.translation;
+                let base = base + self.past.at(base);
+                let past_dist = (p - base).dot(n2 + self.past.linear * n2);
                 let half_width = t2.half_width;
-                self.push(Candidate { p1, n, dist, past_dist, fid, extended, half_width });
+                self.push(Candidate { p1: p, n: -n2, dist, past_dist, fid, extended, half_width });
             }
         }
-        let n1_in2 = *inv * t1.n;
-        for i in 0..3 {
-            let v = t2.own_v[i];
-            if v != NONE
-                && d2[i] < hi
-                && d2[i] > lo
-                && supports(m2.cone(v), n1_in2)
-                && let Some(extended) = inside(v2[i], &t1.v, t1.n, &t1.edge_kind, d2[i], self.reach)
+        last = NONE;
+        for &(corner, i1) in &neighbors.corners2 {
+            let (t2, k) = (&m2.tris[corner as usize / 4], corner as usize % 4);
+            if corner != last {
+                last = corner;
+                p = rot * t2.v[k] + pos12.translation;
+                range = limits(self.past.at(p), self.next.at(p));
+            }
+            let t1 = &m1.tris[i1 as usize];
+            let dist = (p - t1.v[0]).dot(t1.n);
+            let v = t2.own_v[k];
+            if range.contains(&dist)
+                && let Some(extended) = inside(p, &t1.v, t1.n, &t1.edge_kind, dist, self.reach)
+                && supports(m2.cone(v), inv * t1.n)
             {
                 let fid = [FID_FACE | t1.patch, FID_VERTEX | v];
-                let p1 = v2[i] - t1.n * d2[i];
-                let dist = d2[i];
-                let past_dist = dist + self.past.at(v2[i]).dot(t1.n);
+                let p1 = p - t1.n * dist;
+                let past_dist = dist + self.past.at(p).dot(t1.n);
                 let half_width = t1.half_width;
                 self.push(Candidate { p1, n: t1.n, dist, past_dist, fid, extended, half_width });
             }
         }
-        if t1.own_e == [NONE; 3] || t2.own_e == [NONE; 3] {
-            return;
-        }
-        for e2 in t2.own_e {
-            if e2 == NONE {
-                continue;
+        last = NONE;
+        let mut g = Edge::default();
+        for &(e2, e1) in &neighbors.edges {
+            if e2 != last {
+                last = e2;
+                g = m2.edges[e2 as usize].moved(&rot, pos12.translation);
+                let (center, half) = ((g.a + g.b) * 0.5, (g.b - g.a).abs() * 0.5);
+                let displacement = |f: &Field| f.at(center).abs() + f.spread(half);
+                range = limits(displacement(&self.past), displacement(&self.next));
             }
-            let g = &m2.edges[e2 as usize];
-            let (c, d) = (rot * g.a + pos12.translation, rot * g.b + pos12.translation);
-            let (g0, g1) = (rot * g.n0, rot * g.n1);
-            for e1 in t1.own_e {
-                if e1 == NONE {
-                    continue;
-                }
-                let f = &m1.edges[e1 as usize];
-                if let Some((p1, n, dist, extended)) =
-                    edge_edge(f.a, f.b, f.n0, f.n1, c, d, g0, g1, tolerance, self.reach)
-                    && dist < hi
-                    && dist > lo
-                {
-                    let fid = [FID_EDGE | e1, FID_EDGE | e2];
-                    let past_dist = dist + self.past.at(p1).dot(n);
-                    let half_width = f.half_width.max(g.half_width);
-                    self.push(Candidate { p1, n, dist, past_dist, fid, extended, half_width });
-                }
+            let f = &m1.edges[e1 as usize];
+            if let Some((p1, n, dist, extended)) = edge_edge(f, &g, tolerance, self.reach)
+                && range.contains(&dist)
+            {
+                let fid = [FID_EDGE | e1, FID_EDGE | e2];
+                let past_dist = dist + self.past.at(p1).dot(n);
+                let half_width = f.half_width.max(g.half_width);
+                self.push(Candidate { p1, n, dist, past_dist, fid, extended, half_width });
             }
         }
+        self.ws.neighbors = neighbors;
+        self.resolve_ambiguity(pos12, m1, m2);
     }
 
     /// A vertex that is slightly below several faces of a convex corner is only pushed out through the nearest
@@ -730,23 +715,53 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32, reach: f
     (nearest <= limit).then_some(nearest > reach)
 }
 
-/// Contact between two convex edges with the given adjacent face normals.
+/// Whether the projection of the point on the plane of the triangle is inside of it or not farther than given from it.
+fn is_above(p: V3, tri: &[V3; 3], n: V3, far: f32) -> bool {
+    (0..3).all(|i| {
+        let out = (tri[(i + 1) % 3] - tri[i]).cross(n);
+        (p - tri[i]).dot(out) <= far * out.length()
+    })
+}
+
+/// Whether the edges may form a contact after they move by the given distance and turn by the given angle.
+fn may_cross(e1: &Edge, e2: &Edge, far: f32, turn: f32) -> bool {
+    let (u, v, w) = (e1.b - e1.a, e2.b - e2.a, e1.a - e2.a);
+    let (uu, vv, uv, uw, vw) = (u.dot(u), v.dot(v), u.dot(v), u.dot(w), v.dot(w));
+    let square = uu * vv - uv * uv;
+    let s = if square > 1.0e-6 * uu * vv { ((uv * vw - uw * vv) / square).clamp(0.0, 1.0) } else { 0.5 };
+    let t = ((uv * s + vw) / vv).clamp(0.0, 1.0);
+    let s = ((uv * t - uw) / uu).clamp(0.0, 1.0);
+    let nearest = (w + u * s - v * t).length();
+    let sine = (square / (uu * vv)).max(0.0).sqrt();
+    if sine < 4.0 * turn {
+        // The direction of the contact may be any. The nearest points are not reliable if they are parallel.
+        return nearest <= 2.0 * far;
+    }
+    if nearest > far {
+        return false;
+    }
+    // The normal turns faster than the edges do if the angle between them is small.
+    let turn = turn * (1.0 + 1.0 / sine);
+    let n = u.cross(v).normalize();
+    let within = |n: V3, e: &Edge| {
+        let along = (e.b - e.a).normalize();
+        e.n0.cross(n).dot(along) >= -turn && n.cross(e.n1).dot(along) >= -turn
+    };
+    [n, -n].iter().any(|&n| {
+        n.dot(e1.n0 + e1.n1) >= -2.0 * turn
+            && n.dot(e2.n0 + e2.n1) <= 2.0 * turn
+            && within(n, e1)
+            && within(-n, e2)
+    })
+}
+
+/// Contact between two convex edges.
 /// Returns the point on the first edge, the normal from the first to the second, the distance, and whether
 /// the edges are extended, see `Candidate::extended`.
-#[allow(clippy::too_many_arguments)]
 #[inline]
-fn edge_edge(
-    a: V3,
-    b: V3,
-    n0: V3,
-    n1: V3,
-    c: V3,
-    d: V3,
-    m0: V3,
-    m1: V3,
-    tolerance: f32,
-    reach: f32,
-) -> Option<(V3, V3, f32, bool)> {
+fn edge_edge(e1: &Edge, e2: &Edge, tolerance: f32, reach: f32) -> Option<(V3, V3, f32, bool)> {
+    let Edge { a, b, n0, n1, .. } = *e1;
+    let Edge { a: c, b: d, n0: m0, n1: m1, .. } = *e2;
     let (u, v, w) = (b - a, d - c, c - a);
     let cross = u.cross(v);
     let sq = cross.length_squared();
