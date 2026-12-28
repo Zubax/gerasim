@@ -569,16 +569,6 @@ impl CollisionMesh {
         true
     }
 
-    /// First intersection of a ray with the mesh: distance and triangle.
-    pub fn raycast(&self, origin: V3, dir: V3, max: f32) -> Option<(f32, u32)> {
-        let mut best = None;
-        self.cast(origin, dir, max, |distance, t| {
-            best = Some((distance, t));
-            distance
-        });
-        best
-    }
-
     /// Reports the intersections of a ray with the triangles. `hit` returns the distance beyond which they
     /// are not needed anymore.
     pub(crate) fn cast(&self, origin: V3, dir: V3, mut limit: f32, mut hit: impl FnMut(f32, u32) -> f32) {

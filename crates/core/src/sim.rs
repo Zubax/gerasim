@@ -220,7 +220,7 @@ pub struct Hit {
 
 /// See `Body::masks`. There may be fewer cuts than there are other bits.
 pub const HIDDEN: u32 = 1 << 31;
-/// The part is hollow, so one can see its inside through the cuts.
+/// The part is hollow, so its inside is visible too.
 pub const OPEN: u32 = 1 << 30;
 
 #[derive(Default)]
@@ -562,7 +562,8 @@ impl Sim {
         (from, to)
     }
 
-    /// The first visible point along the ray, whose direction is a unit vector.
+    /// The first visible point along the ray, whose direction is a unit vector. If the ray begins inside of a solid, the
+    /// latter is not visible.
     pub fn raycast(&self, origin: D3, direction: D3) -> Option<Hit> {
         let mut best: Option<Hit> = None;
         for (id, body) in self.bodies.iter().enumerate() {
@@ -582,10 +583,16 @@ impl Sim {
                     });
                 }
             };
+            let leaves = |tri: u32| body.mesh.tris[tri as usize].n.dot(d) > 0.0;
             if body.masks.iter().all(|&m| m == 0) {
-                if let Some((distance, tri)) = body.mesh.raycast(o, d, limit) {
-                    found(distance, tri, false);
-                }
+                let mut limit = limit;
+                body.mesh.cast(o, d, limit, |distance, tri| {
+                    if !leaves(tri) {
+                        found(distance, tri, false);
+                        limit = distance;
+                    }
+                    limit
+                });
                 continue;
             }
             // The nearest intersection with every part after the ray has got to what is left of it.
@@ -598,7 +605,9 @@ impl Sim {
             let mut nearest: BTreeMap<u32, (f32, u32)> = BTreeMap::new();
             body.mesh.cast(o, d, f32::MAX, |distance, tri| {
                 let part = body.mesh.tris[tri as usize].source[0];
-                if mask(part) & HIDDEN == 0 && distance as f64 >= range(part, tri).0 {
+                let (from, _) = range(part, tri);
+                let is_inside = from <= 0.0 && leaves(tri) && mask(part) & OPEN == 0;
+                if mask(part) & HIDDEN == 0 && distance as f64 >= from && !is_inside {
                     let best = nearest.entry(part).or_insert((distance, tri));
                     if distance < best.0 {
                         *best = (distance, tri);
@@ -610,7 +619,7 @@ impl Sim {
                 let (from, to) = range(part, tri);
                 // If the ray leaves the part without entering it, it has got in through the cut.
                 let open = mask(part) & OPEN != 0;
-                let on_cut = !open && from > 0.0 && body.mesh.tris[tri as usize].n.dot(d) > 0.0;
+                let on_cut = !open && from > 0.0 && leaves(tri);
                 let distance = if on_cut { from } else { distance as f64 };
                 if distance <= to {
                     found(distance as f32, tri, on_cut);

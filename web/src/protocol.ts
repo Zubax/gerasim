@@ -225,7 +225,7 @@ export interface PhysicsStats {
 }
 
 export const HIDDEN = 2 ** 31;
-/** One can see the inside of the part through the cuts. */
+/** The inside of the part is visible too. */
 export const OPEN = 2 ** 30;
 export const MAX_CUTS = 8;
 

@@ -2390,6 +2390,24 @@ fn split_body_keeps_contacts() {
     }
 }
 
+/// The solid that the ray begins in is not visible, unless it is hollow.
+#[test]
+fn rays_leave_solids() {
+    let mut sim = Sim::default();
+    let ahead = sim.add_body(block(10.0, 10.0, 10.0), PLASTIC, D3::X * 50.0).unwrap();
+    let around = sim.add_body(block(10.0, 10.0, 10.0), PLASTIC, D3::ZERO).unwrap();
+    for masks in [0, 1] {
+        // Neither of the cuts removes anything.
+        sim.set_cuts(vec![(D3::X, 100.0)]);
+        [ahead, around].iter().for_each(|id| sim.set_masks(*id, vec![masks]));
+        let hit = sim.raycast(D3::ZERO, D3::X).unwrap();
+        assert!(hit.body == ahead && (hit.distance - 45.0).abs() < 1.0e-4, "{}", hit.distance);
+        assert!(sim.raycast(D3::ZERO, -D3::X).is_none());
+    }
+    sim.set_masks(around, vec![OPEN]);
+    assert_eq!(sim.raycast(D3::ZERO, D3::X).unwrap().body, around);
+}
+
 /// Rays pass through what is hidden or cut away.
 #[test]
 fn rays_respect_cuts() {

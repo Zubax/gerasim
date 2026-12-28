@@ -349,7 +349,7 @@ function maskOf(source: Source, parts: number[]): Uint32Array<ArrayBuffer> {
   return Uint32Array.from(parts, (part) => {
     if (opacityAt(source, part) === 0) return HIDDEN;
     const { mask } = cutsOf(source, part);
-    return mask && source.parts[part]!.surface ? mask + OPEN : mask;
+    return source.parts[part]!.surface ? mask + OPEN : mask;
   });
 }
 
