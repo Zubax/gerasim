@@ -3,7 +3,7 @@
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
 import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
-import { type PartSet, type Source, bodies, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
+import { type PartSet, type Source, allParts, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
@@ -66,7 +66,12 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   c.addEventListener("change", () => viewer.invalidate());
   c.addEventListener("mouseDown", () => {
     faces = active ? findFaces(active.parts ?? allParts()) : [];
-    checkpoint("look");
+    const [cancel, cut, version] = [checkpoint("look"), active, active?.cut.version];
+    const finish = () => {
+      c.removeEventListener("mouseUp", finish);
+      if (cut?.cut.version === version) cancel();
+    };
+    c.addEventListener("mouseUp", finish);
   });
   c.addEventListener("objectChange", () => {
     if (!active) return;
@@ -121,11 +126,6 @@ export function removeActiveCut(): boolean {
   checkpoint("look");
   remove(active);
   return true;
-}
-
-function allParts(): PartSet {
-  const sources = new Set([...bodies.values()].map((b) => b.source));
-  return new Map([...sources].map((s) => [s, new Set(s.parts.keys())]));
 }
 
 function boxesOf({ parts }: Pick<Cut, "parts">) {

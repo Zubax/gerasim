@@ -1,5 +1,6 @@
 // Runs the simulation in real time and publishes the poses through shared memory.
 
+import { loadModule } from "../loading.ts";
 import type { ItemMesh, Vec3 } from "../model.ts";
 import {
   type MassSpec,
@@ -249,7 +250,7 @@ addEventListener("message", async ({ data }: MessageEvent<{ shared: SharedArrayB
   if ("shared" in data) {
     shared = sharedPoses(data.shared);
     try {
-      const module = await WebAssembly.compileStreaming(fetch(moduleUrl));
+      const module = await loadModule(moduleUrl);
       const { memory } = await init({ module_or_path: module });
       world = new World();
       stepTime = 1000 / world.rate;

@@ -89,6 +89,7 @@ class Projection {
   private readonly matrix: Matrix4;
   private readonly box = viewer.canvas.getBoundingClientRect();
   private readonly near: number;
+  private readonly behind: number;
   private readonly inverse: Matrix4;
   private readonly eye: Vector3;
   /** Of the rays, if they are parallel. */
@@ -98,6 +99,7 @@ class Projection {
     viewer.navigation.update();
     const { camera } = viewer;
     this.near = camera.near;
+    this.behind = viewer.navigation.behind;
     this.inverse = camera.matrixWorldInverse.clone();
     this.eye = camera.position.clone();
     this.direction = viewer.navigation.orthographic ? camera.getWorldDirection(new Vector3()) : null;
@@ -130,7 +132,7 @@ class Projection {
 
   /** Along the ray, see `rayTo`. */
   distance(p: Vec3): number {
-    return this.direction ? this.depth(p) - this.near : this.eye.distanceTo(new Vector3(...p));
+    return this.direction ? this.depth(p) + this.behind : this.eye.distanceTo(new Vector3(...p));
   }
 
   /** The origin and the direction of the ray that passes through the point, same as `Navigation.ray`. */

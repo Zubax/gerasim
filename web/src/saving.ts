@@ -1,18 +1,17 @@
 // Saves scenes and opens them again.
 
-import { type Source, addBody, addSource, bodies, forgetBody, inOrder, physics, sources, structureChanged, viewer } from "./app.ts";
-import { deactivateCut, removeCuts, restoreCuts, saveCuts } from "./cuts.ts";
+import { addBody, addSource, bodies, forgetBody, inOrder, physics, structureChanged, viewer } from "./app.ts";
+import { deactivateCut, removeCuts, restoreCuts } from "./cuts.ts";
 import { release } from "./holding.ts";
 import { importing } from "./importing.ts";
-import { clearHistory } from "./history.ts";
-import { type MatedPart, addMate } from "./mating.ts";
-import { removeMeasurements, restoreMeasurements, saveMeasurements } from "./measuring.ts";
+import { captureLook, clearHistory } from "./history.ts";
+import { removeMeasurements, restoreMeasurements } from "./measuring.ts";
 import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
 import { EXTENSION, type Scene } from "./scene.ts";
 import { useTool } from "./tools.ts";
 import { confirmDialog, el, progressToast, toast } from "./ui.ts";
 import type { SceneReply, SceneRequest } from "./workers/scene.ts";
-import { capture, describe } from "./world.ts";
+import { capture, describe, listMates } from "./world.ts";
 
 /** Name of the scene that has been opened or saved. */
 let sceneName = "scene";
@@ -90,11 +89,9 @@ export async function saveScene(): Promise<void> {
 async function captureScene(): Promise<Scene> {
   // Everything has to be of the same moment, even if the user changes something in the meantime.
   const moment = capture();
-  const files = [...sources].map((source) => ({ source, opacity: [...source.opacity], hidden: [...source.hidden] }));
-  const indexOf = (source: Source) => files.findIndex((f) => f.source === source);
-  const [view, paused, cuts, measurements] = [viewer.navigation.state, isPaused(), saveCuts(indexOf), saveMeasurements(indexOf)];
-  const [showEdges, showGrid] = [viewer.showEdges, viewer.showGrid];
-  const world = await describe(moment, indexOf);
+  const { files, cuts, measurements } = captureLook();
+  const [view, paused, showEdges, showGrid] = [viewer.navigation.state, isPaused(), viewer.showEdges, viewer.showGrid];
+  const world = await describe(moment, (source) => files.findIndex((f) => f.source === source));
   return {
     sources: files.map(({ source, ...look }) => {
       const { name, items, parts, tree, tolerance, detailThickness } = source;
@@ -162,10 +159,7 @@ async function restoreScene(scene: Scene): Promise<void> {
     addBody({ ...ids.bodies[i]!, source: files[source]!, parts, render, fixed, mass });
   });
   structureChanged.emit();
-  scene.mates.forEach((m, i) => {
-    const parts = m.parts.map((part, k) => ({ source: files[scene.bodies[m.bodies[k]!]!.source]!, part }));
-    addMate(ids.mates[i]!, m.kind, parts as [MatedPart, MatedPart], m.distance, m.conflict);
-  });
+  listMates(scene, ids.mates, files);
   updatePoses();
   clearHistory();
   restoreCuts(scene.cuts, files);

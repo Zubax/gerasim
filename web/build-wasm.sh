@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the simulation core for the browser. Requires Rust with the wasm32-unknown-unknown target and
-# wasm-bindgen-cli of the same version as in Cargo.lock.
+# Builds the simulation core for the browser. Requires Rust with the components listed in rust-toolchain.toml, which rustup
+# installs on its own, and wasm-bindgen-cli of the same version as in Cargo.lock.
 set -eu
 cd "$(dirname "$0")/.."
 # The standard library is only distributed without the support of threads, and building it is an unstable feature.

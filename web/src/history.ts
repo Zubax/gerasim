@@ -30,7 +30,7 @@ const PAUSE = 1000;
 const past: Step[] = [];
 const future: Step[] = [];
 
-function captureLook(): Look {
+export function captureLook(): Look {
   const files = [...sources].map((source) => ({ source, opacity: [...source.opacity], hidden: [...source.hidden] }));
   const indexOf = (source: Source) => files.findIndex((f) => f.source === source);
   return { files, cuts: saveCuts(indexOf), measurements: saveMeasurements(indexOf) };
@@ -48,10 +48,14 @@ export function checkpoint(what: "look" | "world", { key, inTask = false }: { ke
   const undone = future.splice(0);
   if (key && last?.key === key && time - last.time < PAUSE) {
     last.time = time;
+    update();
     return () => {};
   }
   // The bodies are being changed by something else, which is going to be undone along with this.
-  if (!inTask && !isSettled()) return () => {};
+  if (!inTask && !isSettled()) {
+    update();
+    return () => {};
+  }
   const step: Step = { look: captureLook(), world: what === "world" ? capture() : null, key, time };
   // It is reported when it is needed.
   step.world?.snapshot.catch(() => {});
@@ -89,7 +93,8 @@ function travel(from: Step[], to: Step[]): Promise<void> {
         if (step.world) await bringBack(step.world);
         restoreLook(step.look);
       } catch (error) {
-        clearHistory();
+        from.push(step);
+        to.pop();
         toast(`Cannot undo: ${(error as Error).message}`);
       } finally {
         document.body.inert = false;

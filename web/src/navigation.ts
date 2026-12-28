@@ -55,7 +55,7 @@ export interface View {
 
 export class Navigation {
   readonly center = new Vector3();
-  /** How far behind the camera there may be something. The orthographic projection displays that as well. */
+  /** How far behind the camera there may be parts. The orthographic projection displays them as well. */
   depthBehind: () => number = () => 0;
   private readonly cameras = [new PerspectiveCamera(FIELD, 1, NEAR, FAR), new OrthographicCamera()] as const;
   private current: PerspectiveCamera | OrthographicCamera = this.cameras[0];
@@ -161,8 +161,7 @@ export class Navigation {
     else {
       const top = (HEIGHT * this.distance) / 2;
       const right = top * this.aspect;
-      const near = -Math.max(this.distance, this.depthBehind());
-      Object.assign(camera, { top, right, bottom: -top, left: -right, near, far: FAR });
+      Object.assign(camera, { top, right, bottom: -top, left: -right, near: -FAR, far: FAR });
     }
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
@@ -208,9 +207,14 @@ export class Navigation {
     if (!this.orthographic) {
       return { origin: position.clone(), direction: new Vector3(right, up, -1).applyQuaternion(quaternion).normalize() };
     }
-    this.update();
-    const shift = new Vector3(right * this.distance, up * this.distance, -this.camera.near).applyQuaternion(quaternion);
+    // It should not begin much farther than necessary because of the limited precision of the simulation.
+    const shift = new Vector3(right * this.distance, up * this.distance, this.behind).applyQuaternion(quaternion);
     return { origin: shift.add(position), direction: this.direction };
+  }
+
+  /** How far behind the camera the rays of the orthographic projection begin. */
+  get behind(): number {
+    return Math.max(this.distance, this.depthBehind());
   }
 
   /** Moves the point farther from the camera such that it remains at the same place of the window. */
@@ -229,9 +233,9 @@ export class Navigation {
   ground(x: number, y: number): Vector3 | null {
     const { origin, direction } = this.ray(x, y);
     // It is only visible from above.
-    if (origin.z < 0 || direction.z >= 0) return null;
+    if (direction.z >= 0 || (origin.z < 0 && !this.orthographic)) return null;
     const t = -origin.z / direction.z;
-    return t > 0 && t < MAX_DISTANCE ? origin.addScaledVector(direction, t) : null;
+    return Math.abs(t) < MAX_DISTANCE ? origin.addScaledVector(direction, t) : null;
   }
 
   /** Intersection of the ray with the plane that passes through the point and faces the camera. */
@@ -239,7 +243,7 @@ export class Navigation {
     const { origin, direction } = this.ray(x, y);
     const normal = this.direction;
     const t = -new Plane().setFromNormalAndCoplanarPoint(normal, through).distanceToPoint(origin) / direction.dot(normal);
-    return t > 0 ? origin.addScaledVector(direction, t) : null;
+    return t > 0 || this.orthographic ? origin.addScaledVector(direction, t) : null;
   }
 
   /** Moves the camera horizontally; the units are fractions of the distance to the center. */
@@ -257,7 +261,8 @@ export class Navigation {
     const ground = this.ground(x, y);
     const fallback = origin.clone().addScaledVector(direction, this.distanceToCenter({ origin, direction }));
     const candidates = [await this.probe(x, y), ground].filter((p) => p !== null);
-    candidates.sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin));
+    const along = (p: Vector3) => p.clone().sub(origin).dot(direction);
+    candidates.sort((a, b) => along(a) - along(b));
     return candidates[0] ?? fallback;
   }
 
@@ -265,7 +270,7 @@ export class Navigation {
   private estimate({ x, y }: Vector2): Vector3 {
     const { origin, direction } = this.ray(x, y);
     const [ground, distance] = [this.ground(x, y), this.distanceToCenter({ origin, direction })];
-    if (ground && ground.distanceTo(origin) < distance) return ground;
+    if (ground && ground.clone().sub(origin).dot(direction) < distance) return ground;
     return origin.addScaledVector(direction, distance);
   }
 

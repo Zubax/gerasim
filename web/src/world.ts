@@ -33,10 +33,16 @@ export interface SavedWorld {
 export async function describe({ bodies: all, mates: kept, snapshot }: Moment, indexOf: (source: Source) => number): Promise<SavedWorld> {
   const { bodies: states, mates: savedMates, contacts } = await snapshot;
   const index = new Map(all.map(({ id }, i) => [id, i]));
-  const known: number[] = [];
-  for (let i = 0; i < contacts.length; i += 3 + 7 * contacts[i + 2]!) {
+  // The pairs of the bodies that are not known to the page yet are left out.
+  const known = new Float32Array(contacts.length);
+  let end = 0;
+  for (let i = 0, next; i < contacts.length; i = next) {
+    next = i + 3 + 7 * contacts[i + 2]!;
     const pair = [contacts[i]!, contacts[i + 1]!].map((id) => index.get(id));
-    if (pair.every((k) => k !== undefined)) known.push(...pair, ...contacts.subarray(i + 2, i + 3 + 7 * contacts[i + 2]!));
+    if (!pair.every((k) => k !== undefined)) continue;
+    known.set(contacts.subarray(i, next), end);
+    known.set(pair, end);
+    end += next - i;
   }
   return {
     bodies: all.map(({ body: { source, parts }, id, render, fixed }) => {
@@ -54,11 +60,19 @@ export async function describe({ bodies: all, mates: kept, snapshot }: Moment, i
         conflict: mate.conflict,
       };
     }),
-    contacts: new Float32Array(known),
+    contacts: known.slice(0, end),
   };
 }
 
-/** Brings back that moment. The bodies that are still there are only moved. */
+/** Lists the mates that have been restored in the simulation. */
+export function listMates({ bodies: all, mates: saved }: SavedWorld, ids: number[], files: Source[]): void {
+  saved.forEach((m, i) => {
+    const parts = m.parts.map((part, k) => ({ source: files[all[m.bodies[k]!]!.source]!, part }));
+    addMate(ids[i]!, m.kind, parts as [MatedPart, MatedPart], m.distance, m.conflict);
+  });
+}
+
+/** Brings back that moment. If it fails, nothing changes. The bodies that are still there are only moved. */
 export async function bringBack(moment: Moment): Promise<void> {
   const used = [...new Set(moment.bodies.map(({ body }) => body.source))];
   const world = await describe(moment, (source) => used.indexOf(source));
@@ -89,9 +103,6 @@ export async function bringBack(moment: Moment): Promise<void> {
     }
   });
   structureChanged.emit();
-  world.mates.forEach((m, i) => {
-    const parts = m.parts.map((part, k) => ({ source: used[world.bodies[m.bodies[k]!]!.source]!, part }));
-    addMate(ids.mates[i]!, m.kind, parts as [MatedPart, MatedPart], m.distance, m.conflict);
-  });
+  listMates(world, ids.mates, used);
   updatePoses();
 }

@@ -96,7 +96,7 @@ function makeTool() {
   };
   const describe = (anchor: Anchor): string => {
     const own = compute([anchor]);
-    const size = own && `${anchor.shape.kind === "circle" || anchor.name === "Axis" ? "⌀ " : ""}${formatMeasurement(own)}`;
+    const size = own && `${isRound(anchor) ? "⌀ " : ""}${formatMeasurement(own)}`;
     return [anchor.name, size].filter(Boolean).join(" ");
   };
   const show = (anchor: Anchor | null) => {

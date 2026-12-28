@@ -13,6 +13,8 @@ const ALIGNMENT: usize = 16;
 /// The first word of a released block is the address of the next one. This is followed by the number of the blocks.
 type List = Cell<(*mut u8, usize)>;
 
+// The memory of a new thread is allocated before its own variables are available. It gets a block from the standard
+// allocator then, because what is read instead of the lists is zero.
 thread_local! {
     static RELEASED: [List; MAX_SIZE_LOG2 + 1] =
         const { [const { Cell::new((std::ptr::null_mut(), 0)) }; MAX_SIZE_LOG2 + 1] };

@@ -3,6 +3,7 @@
 import kernelUrl from "occt-wasm/dist/occt-wasm.wasm?url";
 import { type Source, addBody, addDetails, addSource, bodies, inOrder, physics, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
+import { loadModule } from "./loading.ts";
 import { isPaused, updatePoses } from "./playback.ts";
 import type { ImportEvent, ImportRequest } from "./protocol.ts";
 import { isSceneBusy } from "./saving.ts";
@@ -12,7 +13,7 @@ let kernel: Promise<WebAssembly.Module> | null = null;
 
 /** The next call tries again after a failure. */
 function getKernel(): Promise<WebAssembly.Module> {
-  kernel ??= loadKernel().catch((error: unknown) => {
+  kernel ??= loadModule(kernelUrl).catch((error: unknown) => {
     kernel = null;
     throw error;
   });
@@ -21,15 +22,6 @@ function getKernel(): Promise<WebAssembly.Module> {
 
 // The CAD kernel is large, so it is prepared in advance. Failures are reported when it is needed.
 getKernel().catch(() => {});
-
-async function loadKernel(): Promise<WebAssembly.Module> {
-  const response = await fetch(kernelUrl);
-  if (!response.ok) throw new Error(response.statusText);
-  const type = response.headers.get("Content-Type") ?? "";
-  // Some servers do not know this type of files.
-  if (!type.startsWith("application/wasm")) return WebAssembly.compile(await response.arrayBuffer());
-  return WebAssembly.compileStreaming(response);
-}
 
 /** Resolved when the user has answered all of the import dialogs. */
 let dialogs = Promise.resolve();

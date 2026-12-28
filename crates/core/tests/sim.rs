@@ -1643,6 +1643,53 @@ fn clearances_calm_down() {
     }
 }
 
+/// The parts of a mechanism with loose pins do not swing forever.
+#[test]
+fn levers_calm_down() {
+    let along_y = |p: Part| Part { verts: p.verts.iter().map(|v| V3::new(v.x, -v.z, v.y)).collect(), ..p };
+    let (radius, gap) = (1.5_f32, 0.5_f32);
+    for (deviation, length) in [(0.005_f32, 60.0_f32), (0.01, 15.0), (0.05, 15.0)] {
+        let n = segments(radius, deviation);
+        let mut sim = Sim::default();
+        let pin = vec![along_y(cylinder(radius, -10.0, 10.0, n))];
+        let pin = sim.drop_body(pin, PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(pin, true);
+        sim.set_pose(pin, D3::Z * 200.0, DQuat::IDENTITY);
+        let hub = along_y(plate_with_hole(radius + 3.0, radius + gap, -4.0, 4.0, n));
+        let bar = cuboid(V3::new(-2.0, -4.0, -radius - length), V3::new(2.0, 4.0, -radius - 1.5));
+        let lever = sim.drop_body(vec![hub, bar], PLASTIC, [0.0; 2], 0.0).unwrap();
+        let turn = DQuat::from_rotation_y(20.0_f64.to_radians());
+        let origin = sim.body(lever).unwrap().origin.as_dvec3();
+        sim.set_pose(lever, D3::Z * (200.0 - gap as f64) - turn * origin, turn);
+        run(&mut sim, 6.0);
+        assert!(sim.is_idle(), "{deviation}, {length}");
+    }
+}
+
+/// Both a lever and its pin are loose.
+#[test]
+fn hinges_calm_down() {
+    let along_y = |p: Part| Part { verts: p.verts.iter().map(|v| V3::new(v.x, -v.z, v.y)).collect(), ..p };
+    for (gap, deviation) in [(0.1_f32, 0.01_f32), (0.05, 0.01), (0.2, 0.002)] {
+        let n = segments(2.0, deviation);
+        let mut sim = Sim::default();
+        let knuckle = |a, b| along_y(plate_with_hole(4.0, 2.0, a, b, n));
+        let head = |a, b| along_y(cylinder(3.0, a, b, 32));
+        let mut add = |parts: Vec<Part>| {
+            let id = sim.drop_body(parts, PLASTIC, [0.0; 2], 0.0).unwrap();
+            let center = -sim.body(id).unwrap().origin.as_dvec3();
+            sim.set_pose(id, D3::Z * 50.0 + center, DQuat::IDENTITY);
+            id
+        };
+        let base = add(vec![knuckle(-15.0, -5.2), knuckle(5.2, 15.0)]);
+        add(vec![along_y(cylinder(2.0 - gap, -16.0, 16.0, n)), head(-17.0, -16.0), head(16.0, 17.0)]);
+        add(vec![knuckle(-5.0, 5.0), cuboid(V3::new(4.0, -5.0, -1.0), V3::new(40.0, 5.0, 1.0))]);
+        sim.set_fixed(base, true);
+        run(&mut sim, 8.0);
+        assert!(sim.is_idle(), "{gap}, {deviation}");
+    }
+}
+
 /// An additional mate must not turn over anything else, even if it could be satisfied this way.
 #[test]
 fn new_mate_respects_undirected_ones() {
@@ -1712,6 +1759,9 @@ fn repeatable() {
         sim.bodies().map(|id| position(&sim, id)).collect::<Vec<_>>()
     };
     let first = result();
+    assert!((0..5).all(|_| result() == first));
+    // The number of the threads does not matter either.
+    gerasim_core::pool::spawn(3);
     assert!((0..5).all(|_| result() == first));
 }
 

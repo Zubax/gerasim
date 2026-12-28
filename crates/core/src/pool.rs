@@ -81,21 +81,13 @@ pub fn for_each(count: usize, body: impl Fn(usize) + Sync) {
     }
 }
 
-/// Same for the items of a list, each of which may be modified. The items are supposed to be sorted such that the ones
-/// that take a lot of time come first; the rest are processed in groups of the given size.
-pub fn for_each_mut<T: Send>(items: &mut [T], large: usize, group: usize, body: impl Fn(&mut T) + Sync) {
+/// Same for the items of a list, each of which may be modified. The ones that take a lot of time should come first.
+pub fn for_each_mut<T: Send>(items: &mut [T], body: impl Fn(&mut T) + Sync) {
     struct Items<T>(*mut T);
     unsafe impl<T: Send> Sync for Items<T> {}
-    let (count, large) = (items.len(), large.min(items.len()));
-    let items = Items(items.as_mut_ptr());
-    let items = &items;
-    for_each(large + (count - large).div_ceil(group), |i| {
-        let range = if i < large { i..i + 1 } else { large + (i - large) * group..count };
-        for k in range.take(if i < large { 1 } else { group }) {
-            // Safety: every item belongs to a single iteration.
-            body(unsafe { &mut *items.0.add(k) });
-        }
-    });
+    let (count, items) = (items.len(), &Items(items.as_mut_ptr()));
+    // Safety: every item belongs to a single iteration.
+    for_each(count, |i| body(unsafe { &mut *items.0.add(i) }));
 }
 
 /// Makes the calling thread a part of the pool. This never returns.
@@ -155,7 +147,7 @@ mod tests {
         for round in 0..20_000_usize {
             let count = round % 50;
             let mut items = vec![0_u32; count];
-            for_each_mut(&mut items, 3, 4, |x| *x += 1);
+            for_each_mut(&mut items, |x| *x += 1);
             assert!(items.iter().all(|x| *x == 1), "{round}");
             // Let them fall asleep from time to time.
             if round % 5000 == 0 {

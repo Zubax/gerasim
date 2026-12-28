@@ -114,7 +114,7 @@ curves are moved behind them, so a pin enters a hole of the same nominal diamete
 
 **Dynamics.** Every step minimizes a convex function of the velocities with Newton's method and a sparse
 Cholesky factorization. Unlike the iterative solvers used in games, it is not sensitive to mass ratios or to
-redundant contacts: a kilogram resting on a 0.1 g shim sinks by less than a micrometer. The contacts are springs that
+redundant contacts: a kilogram resting on a 0.1 g shim sinks by a couple of micrometers. The contacts are springs that
 remember the force they carried at the previous step (this is known as the augmented Lagrangian method). So they hold
 almost as well as rigid ones while being soft enough for the method to converge quickly.
 

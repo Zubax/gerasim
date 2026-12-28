@@ -29,7 +29,7 @@ const FRICTION: f64 = 0.3;
 
 /// Stiffness of the contacts relative to the masses that they have to stop or to carry. This is the inverse of the
 /// fraction of the relative motion that remains after a pass of the solver, which corrects the rest later.
-const CONTACT_STIFFNESS: f64 = 200.0;
+const CONTACT_STIFFNESS: f64 = 300.0;
 /// Speed that a contact may give to the bodies if its load suddenly disappears, mm/s.
 const MAX_REBOUND: f64 = 1.0;
 /// Error of the contacts over a step that is worth updating their loads, mm.
@@ -49,9 +49,14 @@ const HAND_FREQUENCY: f64 = 60.0;
 const HAND_SPEED: f64 = 900.0;
 /// How far ahead of the held body its commanded orientation may get, rad.
 const MAX_LEAD: f64 = 0.3;
+/// How many times farther than expected the hand is supposed to pull a part when choosing the length of the steps.
 const PULL_CAUTION: f64 = 4.0;
 /// Rate at which the hand adapts to the load, 1/s.
 const HAND_ADAPTATION: f64 = 5.0;
+/// Largest deceleration due to the rolling resistance and the like as a fraction of the gravity, and the damping of slow
+/// motions, 1/s. Otherwise round parts would keep rolling and swinging for too long.
+const RESISTANCE: f64 = 0.004;
+const RESISTANCE_DAMPING: f64 = 4.0;
 /// Damping of the body that hangs in the hand, 1/s.
 const SWING_DAMPING: f64 = 5.0;
 /// Speed that the released body may retain, mm/s.
@@ -67,8 +72,6 @@ const WAKE_FORCE: f64 = 0.02;
 /// Same for the bodies that have mates.
 const WAKE_FORCE_MECHANISM: f64 = 1.0e-3;
 
-/// Pairs of bodies that are more complex than this, see `Pair::complexity`, are given to the threads one by one.
-const LARGE_SEARCH: usize = 200;
 /// Limit on the number of times that the contacts may be revised during a step.
 const MAX_PASSES: usize = 5;
 
@@ -166,7 +169,11 @@ impl Body {
     /// Finds the free motion and guesses the actual one by extrapolation.
     fn begin(&mut self, gravity: f64, dt: f64) {
         let gyroscopic = gyroscopic(&self.inertia(), self.spin, dt);
-        self.free = Self::limited(self.velocity - D3::Z * (gravity * dt), self.spin + gyroscopic);
+        let speed = self.velocity.length() + self.spin.length() * self.radius;
+        let damping = RESISTANCE_DAMPING.min(RESISTANCE * GRAVITY / speed.max(f64::MIN_POSITIVE));
+        let rest = 1.0 / (1.0 + damping * dt);
+        self.free =
+            Self::limited(self.velocity * rest - D3::Z * (gravity * dt), (self.spin + gyroscopic) * rest);
         let now = (self.velocity, self.spin);
         let guess = (self.velocity * 2.0 - self.last.0, self.spin * 2.0 - self.last.1);
         (self.velocity, self.spin) = Self::limited(guess.0, guess.1);
@@ -1120,11 +1127,8 @@ impl Sim {
                 }
             }
             searches.sort_by_key(|(_, pair)| std::cmp::Reverse(pair.complexity()));
-            let large = searches.iter().take_while(|(_, pair)| pair.complexity() > LARGE_SEARCH).count();
             let this = &*self;
-            pool::for_each_mut(&mut searches, large, 8, |(key, pair)| {
-                this.collide(*key, pair, changed.is_some())
-            });
+            pool::for_each_mut(&mut searches, |(key, pair)| this.collide(*key, pair, changed.is_some()));
             for (key, pair) in searches {
                 let awake = key.map(|id| self.body(id).is_some_and(Body::awake));
                 // What rests on a body that is awake must be awake too.

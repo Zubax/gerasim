@@ -28,11 +28,11 @@ const MAX_ITERATIONS: usize = 40;
 /// How many times the loads and the friction limits may be updated.
 const MAX_PASSES: usize = 4;
 /// The parts of the previous impulse of a contact that are expected again. The one along the normal lags behind the
-/// displacement that causes it, so the bodies would wobble on their contacts if it was more than 0.8, considering how
-/// quickly the position errors are eliminated. The friction does not have this problem, and the bodies would creep
-/// without it. If either was one, the parts that are wedged between others because of the errors of the meshes would be
+/// displacement that causes it, so round parts would swing on their contacts forever if it was much larger. The bodies
+/// would creep without the one of the friction, which lags too, but the rolling resistance is stronger than that, see
+/// `RESISTANCE`. If either was one, the parts that are wedged between others because of the errors of the meshes would be
 /// pressed harder and harder.
-const NORMAL_MEMORY: f64 = 0.75;
+const NORMAL_MEMORY: f64 = 0.5;
 const FRICTION_MEMORY: f64 = 0.95;
 /// If the part of the error of a contact that remains after a pass is larger than this, its stiffness is increased.
 const SLOW_PROGRESS: f64 = 0.1;
