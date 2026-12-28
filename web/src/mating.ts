@@ -73,7 +73,9 @@ function makeTool(kind: MateKind): Tool {
       return ask();
     }
     const before = first.pick;
-    if (before.body === pick.body) return toast("Click another part", "info");
+    if (before.body === pick.body) {
+      return toast(before.part === pick.part ? "Click another part" : "These are parts of one body, split it first", "info");
+    }
     show(pick, SECOND)();
     useTool(null);
     try {

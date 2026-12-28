@@ -222,11 +222,11 @@ function buildRow(cut: Cut): void {
   };
   const toggle = iconButton("hide", "", "Turn on or off", () => {
     cut.enabled = !cut.enabled;
-    toggle.ariaPressed = String(!cut.enabled);
+    toggle.ariaPressed = String(cut.enabled);
     changed();
     activate(cut.enabled && !activeTool() ? cut : null);
   });
-  toggle.ariaPressed = String(!cut.enabled);
+  toggle.ariaPressed = String(cut.enabled);
   const target = el("button", { type: "button", className: "target" });
   target.onclick = (e) => {
     e.stopPropagation();

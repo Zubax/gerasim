@@ -1,7 +1,7 @@
 // The tool that measures distances and angles, and the list of what has been measured.
 
 import { Vector3 } from "three/webgpu";
-import { type Body, type Source, opacityAt, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, opacityAt, select, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
 import { type Mark, makeMark } from "./marks.ts";
 import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
@@ -163,7 +163,11 @@ export function addMeasurement(anchors: Entry["anchors"]): void {
     iconButton("remove", "", "Remove", () => remove(entry)),
     el("span", { className: "notes" }),
   );
-  row.onclick = () => viewer.fit(anchors.flatMap(({ source, part }) => viewer.boxes(source.owners[part]!.id, new Set([part]))));
+  row.onclick = () => {
+    // Otherwise it would look like the keys are about this measurement.
+    select([]);
+    viewer.fit(anchors.flatMap(({ source, part }) => viewer.boxes(source.owners[part]!.id, new Set([part]))));
+  };
   update(entry);
   updateSection();
 }

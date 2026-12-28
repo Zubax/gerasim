@@ -36,7 +36,7 @@ export function wholeBodies(parts = current()): Body[] {
 /** The same, but tells the user if there are none. */
 function chosenBodies(): Body[] {
   const bodies = wholeBodies();
-  if (!bodies.length && selection.size) toast("This is a part of a body, split it first", "info");
+  if (!bodies.length && selection.size) toast("Only for whole bodies: split it, or select all of it", "info");
   return bodies;
 }
 

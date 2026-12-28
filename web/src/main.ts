@@ -27,6 +27,7 @@ import { activeTool, useTool } from "./tools.ts";
 import { drill, reveal, setUpDivider } from "./tree.ts";
 import { byId, helpDialog, toast } from "./ui.ts";
 
+const IS_MAC = /Mac/.test(navigator.platform);
 /** Rotation speed of the held part, rad/s. */
 const TURN_SPEED = 1.6;
 /** Camera speed in the distances to the target per second. */
@@ -160,7 +161,8 @@ function setUpPointer(): void {
     });
   };
   canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || !(e.shiftKey || e.ctrlKey || e.metaKey)) return;
+    // Clicking with the control key opens the menu on computers made by Apple.
+    if (e.button !== 0 || !(e.shiftKey || e.metaKey || (e.ctrlKey && !IS_MAC))) return;
     // The camera must not move.
     e.stopImmediatePropagation();
     // Nothing can be picked up while a tool is in use.
@@ -242,7 +244,8 @@ function setUpKeyboard(): void {
       KeyP: () => void divideSelected(),
       KeyT: () => toggleTranslucent(),
       Delete: remove,
-      Backspace: remove, // This is what the key is called on laptops made by Apple.
+      // This is what the key is called on laptops made by Apple. Elsewhere it is only for correcting numbers.
+      ...(IS_MAC && { Backspace: remove }),
       F1: helpDialog,
     };
     const action = e.key === "?" ? helpDialog : actions[code];

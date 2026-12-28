@@ -126,7 +126,9 @@ Units are millimeters, grams, and seconds; Z is up.
 - Thin layers and surfaces are open where they are cut. The surfaces made by a cut cannot be measured or mated.
 - What is hidden or cut away still collides.
 - Translucent parts are not transparent to the mouse; hide or cut them to reach what is inside.
-- Edges of thin layers, which do not collide, are not displayed, and these layers cannot be measured.
+- Thin layers, which do not collide, are not listed; they look the same as the part that they are on. Their edges are
+  not displayed, and they cannot be measured.
+- A body that has been split cannot be joined again.
 - Nothing is saved automatically.
 
 ## Tests
