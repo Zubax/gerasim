@@ -5,7 +5,7 @@ import { type Body, type Source, bodies, cutsOf, opacityAt, physics, structureCh
 import { DEPTH } from "./cuts.ts";
 import { type Edge, featuresOf, surfaceOf } from "./features.ts";
 import { type Shape, nearest } from "./measure.ts";
-import { type Vec3, cross, distance, faceOfTriangle, normalize, subtract } from "./model.ts";
+import { type Vec3, areaOf, cross, distance, faceOfTriangle, normalize, subtract } from "./model.ts";
 import type { PickHit } from "./protocol.ts";
 
 /** A feature of a part, in the coordinates of the file that it came from. */
@@ -67,6 +67,7 @@ export function moveShape(shape: Shape, m: Matrix4): Shape {
   const factor = Math.cbrt(Math.abs(m.determinant()));
   if ("radius" in moved && moved.radius !== undefined) moved.radius *= factor;
   if ("length" in moved) moved.length *= factor;
+  if (moved.kind === "plane") moved.area *= factor ** 2;
   return moved;
 }
 
@@ -103,13 +104,13 @@ class Projection {
     this.matrix = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
   }
 
-  /** The position in the window and the depth; null if it is behind the camera. */
+  /** The position in the window, and how much smaller something looks there; null if it is behind the camera. */
   project(p: Vec3): [number, number, number] | null {
     const depth = this.depth(p);
     if (depth <= this.near) return null;
     const { x, y } = new Vector3(...p).applyMatrix4(this.matrix);
     const { left, top, width, height } = this.box;
-    return [left + ((x + 1) / 2) * width, top + ((1 - y) / 2) * height, depth];
+    return [left + ((x + 1) / 2) * width, top + ((1 - y) / 2) * height, this.direction ? 1 : depth];
   }
 
   private depth(p: Vec3): number {
@@ -336,7 +337,7 @@ function faceAnchor({ source, part, hit }: { source: Source; part: number; hit: 
   if (kind === "other") return null;
   const matrix = new Matrix4().fromArray(ref.matrix);
   if (kind === "plane") {
-    return { source, part, name: "Face", face, lines: [], shape: moveShape({ kind, point, direction }, matrix) };
+    return { source, part, name: "Face", face, lines: [], shape: moveShape({ kind, point, direction, area: areaOf(mesh, face) }, matrix) };
   }
   const shape = moveShape({ kind: "line", point, direction, ...(radius !== undefined && { radius }) }, matrix) as Shape & { kind: "line" };
   // Show it along the whole part.

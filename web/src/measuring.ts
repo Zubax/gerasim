@@ -83,7 +83,8 @@ function makeTool() {
   const pick = (anchor: Anchor, color: number): Picked => {
     return { anchor, body: anchor.source.owners[anchor.part]!, clear: showAnchor(anchor, color) };
   };
-  let first: Picked | null = null;
+  /** Its own size is displayed until something else is picked, or for good if nothing is. */
+  let first: (Picked & { size: Entry | null }) | null = null;
   let hovered: Picked | null = null;
   const leave = () => {
     hovered?.clear();
@@ -98,8 +99,7 @@ function makeTool() {
     if (!first) return prompt(anchor ? describe(anchor) : HINT);
     if (!isPresent(first.anchor)) return;
     if (!anchor || isSame(first.anchor, anchor)) {
-      const hint = compute([first.anchor]) ? "click the other feature, or the same one for its size" : "click the other feature";
-      return prompt(`${describe(first.anchor)} · ${hint}`);
+      return prompt(`${describe(first.anchor)} · click another feature for the distance${first.size ? ", or the same one to keep its size" : ""}`);
     }
     const result = compute([first.anchor, anchor]);
     prompt([`${describe(first.anchor)} – ${describe(anchor)}`, result && formatMeasurement(result)].filter(Boolean).join(": "));
@@ -118,12 +118,13 @@ function makeTool() {
       if (!isActive(self) || !anchor || !isShown(anchor)) return;
       if (!first || !isPresent(first.anchor)) {
         first?.clear();
-        first = pick(anchor, PICKED);
+        first = { ...pick(anchor, PICKED), size: compute([anchor]) && addMeasurement([anchor]) };
         return show(null);
       }
-      const anchors: Entry["anchors"] = isSame(first.anchor, anchor) ? [anchor] : [first.anchor, anchor];
-      if (compute(anchors)) addMeasurement(anchors);
-      else toast(`${anchor.name} has no size`, "info");
+      if (!isSame(first.anchor, anchor)) {
+        if (first.size) remove(first.size);
+        addMeasurement([first.anchor, anchor]);
+      } else if (!first.size) toast(`${anchor.name} has no size`, "info");
       first.clear();
       first = null;
       show(null);
@@ -149,7 +150,7 @@ function isSame(a: Anchor, b: Anchor): boolean {
   return a.source === b.source && a.part === b.part && JSON.stringify(a.shape) === JSON.stringify(b.shape);
 }
 
-export function addMeasurement(anchors: Entry["anchors"]): void {
+export function addMeasurement(anchors: Entry["anchors"]): Entry {
   const mark = makeMark(COLOR, 2);
   viewer.add(mark.object);
   const label = el("div", { className: "label" });
@@ -170,6 +171,7 @@ export function addMeasurement(anchors: Entry["anchors"]): void {
   };
   update(entry);
   updateSection();
+  return entry;
 }
 
 function remove(entry: Entry): void {

@@ -180,6 +180,12 @@ function triangleNormal(mesh: ItemMesh, start: number): Vec3 {
   return cross(subtract(b, a), subtract(c, a));
 }
 
+export function areaOf(mesh: ItemMesh, face: number): number {
+  let sum = 0;
+  for (let t = mesh.faceStarts[face]!; t < mesh.faceStarts[face + 1]!; t++) sum += Math.hypot(...triangleNormal(mesh, t * 3)) / 2;
+  return sum;
+}
+
 /** Center of the area. */
 function centroid(mesh: ItemMesh, begin: number, end: number): Vec3 {
   const sum: Vec3 = [0, 0, 0];

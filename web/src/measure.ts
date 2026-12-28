@@ -9,11 +9,13 @@ export type Shape =
   | { kind: "line"; point: Vec3; direction: Vec3; ends?: [Vec3, Vec3]; radius?: number }
   | { kind: "circle"; point: Vec3; direction: Vec3; radius: number; length: number }
   | { kind: "curve"; point: Vec3; length: number; points: Vec3[] }
-  | { kind: "plane"; point: Vec3; direction: Vec3 };
+  | { kind: "plane"; point: Vec3; direction: Vec3; area: number };
 
 export interface Measurement {
   /** mm */
   distance?: number;
+  /** mm² */
+  area?: number;
   /** Between two lines or planes, from zero to a right angle, rad. */
   angle?: number;
   /** The points that the distance is measured between. */
@@ -43,6 +45,8 @@ export function measureOne(shape: Shape): Measurement | null {
     }
     case "curve":
       return { distance: shape.length, notes: [] };
+    case "plane":
+      return { area: shape.area, notes: [] };
     default:
       return null;
   }
@@ -262,6 +266,7 @@ export function formatAngle(x: number): string {
   return `${Number(((x * 180) / Math.PI).toFixed(2))}°`;
 }
 
-export function formatMeasurement({ distance: d, angle }: Measurement): string {
+export function formatMeasurement({ distance: d, area, angle }: Measurement): string {
+  if (area !== undefined) return `${formatNumber(area)} mm²`;
   return [angle !== undefined && formatAngle(angle), d !== undefined && formatLength(d)].filter(Boolean).join(", ");
 }

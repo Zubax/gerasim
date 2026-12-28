@@ -117,7 +117,7 @@ check(seams > 12, `the edges consist of ${seams} pieces`);
 // Relations between the features.
 const point = (...p: Vec3): Shape => ({ kind: "point", point: p });
 const line = (from: Vec3, direction: Vec3): Shape => ({ kind: "line", point: from, direction });
-const plane = (from: Vec3, direction: Vec3): Shape => ({ kind: "plane", point: from, direction });
+const plane = (from: Vec3, direction: Vec3): Shape => ({ kind: "plane", point: from, direction, area: 1 });
 const slope = Math.SQRT1_2;
 for (const [name, a, b, distance, angle] of [
   ["points", point(0, 0, 0), point(3, 4, 0), 5, undefined],
