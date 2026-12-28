@@ -267,13 +267,24 @@ await run(4183, async (page, url) => {
 
   // Divide it step by step. Everything stays with the parts that it is attached to.
   await page.keyboard.press("Shift+H");
+  await row("back").click();
+  await page.keyboard.press("h");
   await row("rig").click();
   // Saving waits for the simulation.
   await page.evaluate(() => {
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", bubbles: true }));
+    const press = (key: string, code: string, shiftKey = false) =>
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key, code, shiftKey, bubbles: true }));
+    press("p", "KeyP");
+    press("H", "KeyH", true);
   });
   const during = await decode(new Blob([await save()]));
   check(during.bodies.length === 3 && during.bodies.every((b) => b.mass > 0), "a scene can be saved while a body is being divided");
+  const selected3 = await rows();
+  await page.keyboard.press("Escape");
+  await click([20, 50, 14]);
+  check((await rows()).includes("body back selected"), `a part that has been shown in the meantime can be clicked: ${await rows()}`);
+  for (const name of ["base", "front", "back"]) await row(name).click({ modifiers: name === "base" ? [] : ["Control"] });
+  check(String(await rows()) === String(selected3), "several bodies can be selected");
   await expectRows("components", "group rig", "body base selected", "body front selected", "inner block", "inner pin", "body back selected");
   const mates = () => page.locator("#mates li .name").allTextContents().then(String);
   await page.keyboard.press("4");

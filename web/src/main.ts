@@ -10,7 +10,7 @@ import {
   toggleTranslucent,
   toggleVisible,
 } from "./actions.ts";
-import { bodies, itemOf, numSelections, partSet, physics, select, selection, viewer } from "./app.ts";
+import { type Item, bodies, itemOf, numSelections, partSet, physics, select, selection, viewer } from "./app.ts";
 import { addCut, deactivateCut, removeActiveCut } from "./cuts.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
@@ -19,7 +19,7 @@ import { importFiles } from "./importing.ts";
 import { showConflicts, toggleMating } from "./mating.ts";
 import { toggleMeasuring } from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
-import { wheelRotation } from "./navigation.ts";
+import { type Ray, wheelRotation } from "./navigation.ts";
 import { isPaused, setPaused, updatePoses } from "./playback.ts";
 import { openScene, saveScene } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
@@ -105,8 +105,10 @@ function remove(): void {
   if (!removeActiveCut()) removeSelected();
 }
 
-/** Incremented by every click; the simulation answers later. */
-let clicks = 0;
+/** The clicks are processed one after another, because the simulation answers later. */
+let clicks = Promise.resolve();
+/** How many times something has been selected by them, see `numSelections`. */
+let numPicked = 0;
 
 function setUpPointer(): void {
   const { canvas, navigation } = viewer;
@@ -116,35 +118,42 @@ function setUpPointer(): void {
     return hit && ray.origin.addScaledVector(ray.direction, hit.distance);
   };
   /** Returns nothing if the user has already done something else, and null if there is nothing. */
-  const pickItem = async (x: number, y: number, within: boolean) => {
-    const [current, selections] = [++clicks, numSelections];
-    const hit = await cast(navigation.ray(x, y));
+  const pickItem = async (ray: Ray, others: number, within: boolean) => {
+    const hit = await cast(ray);
     const body = hit && bodies.get(hit.body);
-    if (current !== clicks || selections !== numSelections) return undefined;
+    if (others !== numSelections - numPicked) return undefined;
     if (!body) return null;
     const part = body.parts[hit.part]!;
     if (within) return drill(body, part);
     // The menu is for what is selected if this is where it has been opened.
     return partSet(selection.values()).get(body.source)?.has(part) ? "selection" : itemOf(body);
   };
-  navigation.onClick = async (x, y) => {
-    if (isHolding()) return;
-    const tool = activeTool();
-    if (tool) return tool.click(x, y);
-    const item = await pickItem(x, y, true);
-    if (item === undefined || item === "selection") return;
+  const choose = (item: Item | null) => {
+    numPicked++;
     select(item ? [item] : []);
     if (item) reveal(item);
   };
-  navigation.onMenu = async (x, y) => {
+  const enqueue = (x: number, y: number, process: (ray: Ray, others: number) => Promise<void>) => {
+    const [ray, others] = [navigation.ray(x, y), numSelections - numPicked];
+    clicks = clicks.then(() => process(ray, others)).catch(() => {});
+  };
+  navigation.onClick = (x, y) => {
+    if (isHolding()) return;
+    const tool = activeTool();
+    if (tool) return tool.click(x, y);
+    enqueue(x, y, async (ray, others) => {
+      const item = await pickItem(ray, others, true);
+      if (item !== undefined && item !== "selection") choose(item);
+    });
+  };
+  navigation.onMenu = (x, y) => {
     if (isBusy() || activeTool()) return;
-    const item = await pickItem(x, y, false);
-    if (item === undefined) return;
-    if (item !== "selection") {
-      select(item ? [item] : []);
-      if (item) reveal(item);
-    }
-    openMenu(x, y);
+    enqueue(x, y, async (ray, others) => {
+      const item = await pickItem(ray, others, false);
+      if (item === undefined) return;
+      if (item !== "selection") choose(item);
+      openMenu(x, y);
+    });
   };
   canvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !(e.shiftKey || e.ctrlKey || e.metaKey)) return;
@@ -189,6 +198,8 @@ function setUpKeyboard(): void {
       return (e.target as HTMLElement).blur();
     }
     if (isTyping(e) || isBlocked() || e.ctrlKey || e.metaKey || e.altKey) return;
+    // The arrows move the slider that has the focus.
+    if (code.startsWith("Arrow") && e.target instanceof HTMLInputElement) return;
     if (isHolding() && code in TURN_KEYS) {
       const [axis, sign] = TURN_KEYS[code]!;
       if (e.shiftKey && !e.repeat) turnHeld(axis, (sign * Math.PI) / 2);

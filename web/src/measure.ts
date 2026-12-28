@@ -135,19 +135,19 @@ function approach(points: Vec3[], other: Shape): [Vec3, Vec3] {
   };
   const gap = (p: Vec3) => distance(p, target(p));
   const gaps = points.map(gap);
-  const nearest = gaps.indexOf(Math.min(...gaps));
-  let best = points[nearest]!;
-  // The nearest point is on one of the segments next to the nearest vertex.
-  for (const end of [points[nearest - 1], points[nearest + 1]]) {
-    if (!end) continue;
-    let [from, to] = [points[nearest]!, end];
-    for (let i = 0; i < 40; i++) {
+  let best = points[gaps.indexOf(Math.min(...gaps))]!;
+  let least = gap(best);
+  points.slice(1).forEach((end, i) => {
+    let [from, to] = [points[i]!, end];
+    // The distance changes by no more than the length of the way.
+    if ((gaps[i]! + gaps[i + 1]! - distance(from, to)) / 2 >= least) return;
+    for (let k = 0; k < 40; k++) {
       const [p, q] = [add(from, subtract(to, from), 1 / 3), add(from, subtract(to, from), 2 / 3)];
       if (gap(p) <= gap(q)) to = q;
       else from = p;
     }
-    if (gap(from) < gap(best)) best = from;
-  }
+    if (gap(from) < least) [best, least] = [from, gap(from)];
+  });
   return [best, target(best)];
 }
 

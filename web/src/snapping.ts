@@ -144,6 +144,7 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   const straight: Straight[] = [];
   const corners: Vec3[] = [];
   for (const { source, part } of parts.values()) {
+    if (isRemoved(source, part)) continue;
     const ref = source.parts[part]!;
     const mesh = source.items.get(ref.item)!;
     const matrix = sourceMatrix(source.owners[part]!).multiply(new Matrix4().fromArray(ref.matrix));
@@ -193,12 +194,32 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   const direct = await physics.call.probe(
     best.map(({ at }) => [eye.toArray(), new Vector3(...at).sub(eye).normalize().toArray()]),
   );
-  const visible = best.find(({ source }, i) => {
-    const allowance = 0.01 + source.tolerance + 2e-4 * lengths[i]!;
-    return (direct[i]?.distance ?? Infinity) > lengths[i]! - allowance;
+  const visible = best.find(({ source, part }, i) => {
+    const hit = direct[i];
+    if (!hit) return true;
+    const obstacle = locate(hit);
+    const isSelf = obstacle?.source === source && obstacle.part === part;
+    // The surfaces are thicker in the simulation.
+    const thickness = source.parts[part]!.surface ? SURFACE_THICKNESS : 0;
+    const allowance = 0.01 + 2e-5 * lengths[i]! + (isSelf ? source.tolerance + 2e-4 * lengths[i]! + thickness : 0);
+    return hit.distance > lengths[i]! - allowance;
   });
   if (visible && visible.source.owners[visible.part]) return toAnchor(visible);
   return center && !center.hit.onCut ? faceAnchor(center) : null;
+}
+
+/** See `Part::solidify` in the simulation, mm. */
+const SURFACE_THICKNESS = 0.1;
+
+/** Whether a cut has left nothing of the part. */
+function isRemoved(source: Source, part: number): boolean {
+  const { planes } = cutsOf(source, part);
+  const [box] = planes.length ? viewer.boxes(source.owners[part]!.id, new Set([part])) : [];
+  if (!box) return false;
+  return planes.some(({ plane }) => {
+    const { x, y, z } = plane.normal;
+    return plane.distanceToPoint(new Vector3(x > 0 ? box.max.x : box.min.x, y > 0 ? box.max.y : box.min.y, z > 0 ? box.max.z : box.min.z)) < 0;
+  });
 }
 
 const EDGE_NAMES = { line: "Edge", arc: "Circle", curve: "Curve" };

@@ -144,6 +144,10 @@ for (const [name, other, expected] of [
   const found = [measure(curve, other), measure(other, curve)].map((m) => m.distance!);
   check(found.every((d) => Math.abs(d - expected) < 1e-3), `an ellipse and ${name}: ${found}`);
 }
+const loop: Vec3[] = Array.from({ length: 65 }, (_, i) => [10 * Math.cos((i * Math.PI) / 32), 6 * Math.sin((i * Math.PI) / 32), 0]);
+const near = loop[64]!.map((x, k) => x + 0.4 * (loop[63]![k]! - x) + (k === 2 ? 0.1 : 0)) as Vec3;
+const closing = measure({ kind: "curve", point: loop[0]!, length: 51, points: loop }, point(...near)).distance!;
+check(Math.abs(closing - 0.1) < 1e-6, `the last segment of a closed curve counts: ${closing}`);
 check(measureOne({ kind: "circle", point: [0, 0, 0], direction: [0, 0, 1], radius: 2, length: 4 * Math.PI })!.distance === 4, "size of a circle");
 
 // The same point may be slightly different in different faces.

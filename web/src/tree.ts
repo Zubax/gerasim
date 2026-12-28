@@ -197,7 +197,7 @@ function massField(body: Body): HTMLElement {
     await inOrder(async () => {
       // It may have been divided in the meantime; its components keep their proportions.
       const parts = new Set(body.parts.map((p) => body.source.owners[p]).filter((b) => b !== undefined));
-      const total = body.mass;
+      const total = [...parts].reduce((sum, b) => sum + b.mass, 0);
       for (const b of parts) b.mass = await physics.call.setMass(b.id, { value: (b.mass / total) * value, total: true });
     });
     stateChanged.emit();

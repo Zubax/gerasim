@@ -144,6 +144,8 @@ const api: PhysicsApi = {
     }
     const ids = [...world.split_body(id, new Uint32Array(mates.flat()))];
     ids.forEach((id, i) => world.set_masks(id, masks[i]!));
+    // The contacts are displayed even if nothing moves.
+    if (paused) world.refresh();
     numBodies = Math.max(...ids) + 1;
     return ids.map(describe);
   },

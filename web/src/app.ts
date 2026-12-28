@@ -121,11 +121,13 @@ function commonNode(source: Source, parts: number[]): number {
   return paths[0]!.filter((node, i) => paths[1]![i] === node).at(-1)!;
 }
 
-export function addBody(data: Omit<Body, "node" | "name">): Body {
+/** The mask is what the simulation knows about the body, see `PhysicsApi.setMasks`. */
+export function addBody(data: Omit<Body, "node" | "name">, mask = new Uint32Array(data.parts.length)): Body {
   const { source, parts } = data;
   const node = commonNode(source, parts);
   const body: Body = { ...data, node, name: source.tree[node]!.name };
   bodies.set(body.id, body);
+  masks.set(body, mask.join());
   for (const part of parts) source.owners[part] = body;
   const solids = parts.flatMap((part): [number, Solid][] => {
     const { item, matrix, surface } = source.parts[part]!;
@@ -190,8 +192,9 @@ async function replace(body: Body): Promise<Body[]> {
   const used = new Set(body.parts.map((p) => source.parts[p]!.item));
   const items = new Map([...source.items].filter(([item]) => used.has(item)));
   const mates = mateOwners(body).map(([mate, part]): [number, number] => [mate, groups.findIndex((g) => g.includes(part))]);
+  const known = groups.map((group) => maskOf(source, group));
   const refs = groups.map((group) => group.map((p) => source.parts[p]!));
-  const created = await physics.call.splitBody(body.id, items, refs, source.tolerance, mates, groups.map((g) => maskOf(source, g)));
+  const created = await physics.call.splitBody(body.id, items, refs, source.tolerance, mates, known);
   if (!bodies.has(body.id)) {
     // It has been removed in the meantime.
     created.forEach(({ id }) => void physics.call.removeBody(id));
@@ -204,7 +207,7 @@ async function replace(body: Body): Promise<Body[]> {
     const parts = groups[i]!;
     const set = new Set(parts);
     const own = render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));
-    return addBody({ ...c, source, parts, fixed, render: own.filter((r) => r.mesh !== null) as Body["render"] });
+    return addBody({ ...c, source, parts, fixed, render: own.filter((r) => r.mesh !== null) as Body["render"] }, known[i]);
   });
   forgetBody(body);
   structureChanged.emit();
@@ -322,10 +325,11 @@ export function setCutsOf(f: typeof cutsOf): void {
   cutsOf = f;
 }
 
+/** What the simulation knows. */
 const masks = new WeakMap<Body, string>();
 
 /** See `PhysicsApi.setMasks`. */
-function maskOf(source: Source, parts: number[]): Uint32Array {
+function maskOf(source: Source, parts: number[]): Uint32Array<ArrayBuffer> {
   return Uint32Array.from(parts, (part) => {
     if (opacityAt(source, part) === 0) return HIDDEN;
     const { mask } = cutsOf(source, part);
@@ -347,7 +351,7 @@ function restyle(body: Body, selected = partSet(selection.values())): void {
   });
   viewer.setStyles(id, styles);
   const key = mask.join();
-  if (key === (masks.get(body) ?? parts.map(() => 0).join())) return;
+  if (key === masks.get(body)) return;
   masks.set(body, key);
   void physics.call.setMasks(id, mask);
 }

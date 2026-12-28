@@ -1,7 +1,7 @@
 // Faces of the parts under the cursor.
 
-import { Matrix4, Vector3 } from "three/webgpu";
-import { type Body, bodies, cutsOf, physics, viewer } from "./app.ts";
+import { Matrix4, type Plane, Vector3 } from "three/webgpu";
+import { type Body, type Source, bodies, cutsOf, physics, stateChanged, viewer } from "./app.ts";
 import { surfaceOf } from "./features.ts";
 import { type Surface, type Vec3, faceOfTriangle } from "./model.ts";
 import type { Ray } from "./navigation.ts";
@@ -58,11 +58,33 @@ export async function pickFace(ray: Ray): Promise<FacePick | null> {
   return { body, part, face, surface: surface.kind, point, direction, hit, lift };
 }
 
+/** The highlighted faces, which are cut together with the parts. */
+const marks = new Set<Mark>();
+
+interface Mark {
+  source: Source;
+  part: number;
+  planes: Plane[];
+}
+
+function updatePlanes({ source, part, planes }: Mark): void {
+  planes.splice(0, planes.length, ...cutsOf(source, part).planes.map((c) => c.plane));
+}
+
+stateChanged.connect(() => marks.forEach(updatePlanes));
+
 /** Highlights a face; the result removes the mark. */
 export function showFace(body: Body, part: number, face: number, color: number, lift = 0): () => void {
   const { source, id, origin } = body;
   const ref = source.parts[part]!;
   const matrix = new Matrix4().makeTranslation(...origin).multiply(new Matrix4().fromArray(ref.matrix));
-  const cuts = cutsOf(source, part).planes.map((c) => c.plane);
-  return viewer.makeFaceOverlay(id, source.items.get(ref.item)!, face, matrix, lift, color, cuts);
+  const planes: Plane[] = [];
+  const mark = { source, part, planes };
+  const remove = viewer.makeFaceOverlay(id, source.items.get(ref.item)!, face, matrix, lift, color, planes);
+  marks.add(mark);
+  updatePlanes(mark);
+  return () => {
+    marks.delete(mark);
+    remove();
+  };
 }

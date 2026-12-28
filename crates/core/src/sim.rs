@@ -431,15 +431,14 @@ impl Sim {
         for &new in &ids {
             let body = self.body(new).unwrap();
             let shift = (origin - body.origin).as_dvec3();
-            let arm = state.pose.1 * (shift + body.moments.com - com);
+            let arm = |rotation: DQuat| rotation * (shift + body.moments.com - com);
             let place = |(position, rotation): (D3, DQuat)| (position + rotation * shift, rotation);
-            let velocity = |v: D3, w: D3| v + w.cross(arm);
             let state = State {
                 pose: place(state.pose),
                 past: place(state.past),
-                velocity: velocity(state.velocity, state.spin),
+                velocity: state.velocity + state.spin.cross(arm(state.pose.1)),
                 spin: state.spin,
-                last: (velocity(state.last.0, state.last.1), state.last.1),
+                last: (state.last.0 + state.last.1.cross(arm(state.past.1)), state.last.1),
             };
             self.set_state(new, state);
             if fixed {

@@ -114,7 +114,12 @@ function makeTool(kind: MateKind): Tool {
       hovered = first = null;
     },
   };
-  onHidden = () => isActive(self) && first && opacityAt(first.pick.body.source, first.pick.part) === 0 && useTool(null);
+  onHidden = () => {
+    // The mark appears again when the pointer moves.
+    hovered?.();
+    hovered = null;
+    if (isActive(self) && first && opacityAt(first.pick.body.source, first.pick.part) === 0) useTool(null);
+  };
   onDisturbed = (body) => isActive(self) && first?.pick.body === body && useTool(null);
   // The button is not pressed until the tool is in use.
   queueMicrotask(() => isActive(self) && ask());

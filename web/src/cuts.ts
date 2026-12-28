@@ -253,13 +253,17 @@ function signless(normal: Vector3): Vector3 {
   return normal.clone().multiplyScalar(Math.sign(a[k]!));
 }
 
-function updateRow({ row, cut: { plane }, handle, parts }: Cut): void {
+function updateTarget({ row, parts }: Cut): void {
   const target = row.querySelector<HTMLElement>(".target")!;
   const count = parts ? [...parts].reduce((n, [, set]) => n + set.size, 0) : 0;
   target.textContent = parts ? `${count} part${count === 1 ? "" : "s"}` : "All";
   target.title = "Cut what is selected, or everything if nothing is";
-  const direction = signless(plane.normal);
-  row.querySelector("input")!.valueAsNumber = Number(handle.position.dot(direction).toFixed(3));
+}
+
+function updateRow(cut: Cut): void {
+  updateTarget(cut);
+  const direction = signless(cut.cut.plane.normal);
+  cut.row.querySelector("input")!.valueAsNumber = Number(cut.handle.position.dot(direction).toFixed(3));
 }
 
 stateChanged.connect(() => active && activeSince !== numSelections && activate(null));
@@ -270,7 +274,7 @@ structureChanged.connect(() => {
     if (!cut.parts) continue;
     const left = [...cut.parts].map(([s, set]) => [s, new Set([...set].filter((p) => s.owners[p]))] as const);
     cut.parts = new Map(left.filter(([, set]) => set.size > 0));
-    if (cut.parts.size) updateRow(cut);
+    if (cut.parts.size) updateTarget(cut);
     else remove(cut);
   }
 });

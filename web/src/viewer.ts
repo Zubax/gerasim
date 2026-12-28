@@ -25,6 +25,7 @@ import {
   PlaneGeometry,
   PointsNodeMaterial,
   Scene,
+  Sphere,
   SphereGeometry,
   Sprite,
   Vector3,
@@ -46,6 +47,8 @@ export interface Style {
   cuts: CutPlane[];
 }
 
+/** More translucent parts of a body than this are not sorted, because it would be slow. */
+const MAX_SORTED = 400;
 const DEFAULT_STYLE: Style = { opacity: 1, highlight: 0, cuts: [] };
 
 interface Layer {
@@ -266,10 +269,14 @@ export class Viewer {
   /** Makes the objects for the parts that look the same. */
   private display(body: BodyView, layers: Layer[]): void {
     const looks = new Map<string, { look: Look; parts: Set<number> }>();
-    for (const part of body.boxes.keys()) {
+    const parts = [...body.boxes.keys()];
+    const isTranslucent = (part: number) => (body.styles.get(part) ?? DEFAULT_STYLE).opacity < 1;
+    // These have to be drawn from the farthest to the nearest one, so each of them is an object.
+    const sorted = parts.filter(isTranslucent).length <= MAX_SORTED;
+    for (const part of parts) {
       const look = body.styles.get(part) ?? DEFAULT_STYLE;
       if (look.opacity <= 0) continue;
-      const key = [look.opacity, look.highlight, ...look.cuts.map((c) => this.numberOf(c))].join();
+      const key = [sorted && look.opacity < 1 ? part : "", look.opacity, look.highlight, ...look.cuts.map((c) => this.numberOf(c))].join();
       const entry = looks.get(key);
       if (entry) entry.parts.add(part);
       else looks.set(key, { look, parts: new Set([part]) });
@@ -290,6 +297,10 @@ export class Viewer {
           for (const [name, attribute] of Object.entries(geometry.attributes)) part.setAttribute(name, attribute);
           part.setIndex(new BufferAttribute(gather(indices, chosen.map((r) => r[key])), 1));
           part.boundingSphere = geometry.boundingSphere;
+          if (parts.size === 1) {
+            const box = body.boxes.get(chosen[0]!.part)!.clone().translate(new Vector3(...body.origin).negate());
+            part.boundingSphere = box.getBoundingSphere(new Sphere());
+          }
           return part;
         };
         const object = new Mesh(select(layer.geometry, mesh.indices, "indices"), partMaterial(mesh.transparent, mesh.surface, look));
