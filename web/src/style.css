@@ -128,7 +128,7 @@ dialog {
   line-height: 0;
 }
 
-@media (width < 1000px) {
+@media (width < 1360px) {
   #logo {
     display: none;
   }
@@ -144,8 +144,8 @@ dialog {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  min-width: 66px;
-  padding: 0 8px;
+  min-width: 58px;
+  padding: 0 5px;
   border-color: transparent;
   background: none;
   font-size: 12px;

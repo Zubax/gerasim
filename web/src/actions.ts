@@ -21,6 +21,7 @@ import {
   show,
   viewer,
 } from "./app.ts";
+import { checkpoint } from "./history.ts";
 import { toast } from "./ui.ts";
 
 /** Opacity of the parts that one can see through. */
@@ -41,20 +42,24 @@ function chosenBodies(): Body[] {
 }
 
 export function toggleVisible(parts = current()): void {
+  checkpoint("look");
   if (opacityOf(parts) > 0) hide(parts);
   else show(parts);
 }
 
 export function toggleTranslucent(parts = current()): void {
+  checkpoint("look");
   setOpacity(parts, opacityOf(parts) === 1 ? TRANSLUCENT : 1);
 }
 
 export function showAll(): void {
+  checkpoint("look");
   show(allParts());
 }
 
 /** Hides everything else. */
 export function isolate(): void {
+  checkpoint("look");
   const parts = current();
   const others = [...allParts()].map(([s, set]) => [s, new Set([...set].filter((p) => !parts.get(s)?.has(p)))] as const);
   for (const item of selection.values()) {
@@ -71,6 +76,7 @@ export function fit(parts = current()): void {
 
 export function toggleFixed(): void {
   const bodies = chosenBodies();
+  if (bodies.length) checkpoint("world");
   const fixed = !bodies.every((b) => b.fixed);
   for (const body of bodies) {
     // This also makes the simulation let it go.
@@ -82,7 +88,10 @@ export function toggleFixed(): void {
 }
 
 export function removeSelected(): void {
-  removeBodies(chosenBodies());
+  const chosen = chosenBodies();
+  if (!chosen.length) return;
+  checkpoint("world");
+  removeBodies(chosen);
 }
 
 export function canDivide(body: Body): boolean {
@@ -96,6 +105,7 @@ const dividing = new Set<Body>();
 export async function divideSelected(): Promise<void> {
   const chosen = chosenBodies().filter((b) => canDivide(b) && !dividing.has(b));
   if (!chosen.length) return;
+  const cancel = checkpoint("world");
   chosen.forEach((b) => dividing.add(b));
   try {
     const added = await Promise.all(chosen.map(divide));
@@ -106,6 +116,7 @@ export async function divideSelected(): Promise<void> {
     });
     refresh();
   } catch (error) {
+    cancel();
     toast(`Cannot split: ${(error as Error).message}`);
   } finally {
     chosen.forEach((b) => dividing.delete(b));

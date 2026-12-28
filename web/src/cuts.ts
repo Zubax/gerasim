@@ -4,6 +4,7 @@ import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
 import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
 import { type PartSet, type Source, bodies, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
+import { checkpoint } from "./history.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { MAX_CUTS } from "./protocol.ts";
@@ -63,7 +64,10 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   else c.showZ = false;
   c.setSize(mode === "translate" ? 0.9 : 0.6);
   c.addEventListener("change", () => viewer.invalidate());
-  c.addEventListener("mouseDown", () => (faces = active ? findFaces(active.parts ?? allParts()) : []));
+  c.addEventListener("mouseDown", () => {
+    faces = active ? findFaces(active.parts ?? allParts()) : [];
+    checkpoint("look");
+  });
   c.addEventListener("objectChange", () => {
     if (!active) return;
     if (!isPrecise) (mode === "rotate" ? alignDirection : alignPosition)(active.handle, faces);
@@ -113,6 +117,7 @@ export function deactivateCut(): boolean {
 /** Returns false if there is none. */
 export function removeActiveCut(): boolean {
   if (!active) return false;
+  checkpoint("look");
   remove(active);
   return true;
 }
@@ -178,6 +183,7 @@ export function addCut(): void {
   const axis = AXES[strength.indexOf(Math.max(...strength))]![1];
   const normal = axis.clone().multiplyScalar(axis.dot(view) < 0 ? -1 : 1);
   useTool(null);
+  checkpoint("look");
   activate(create(`Cut ${++numCuts}`, normal, center, parts));
 }
 
@@ -226,6 +232,7 @@ function buildRow(cut: Cut): void {
     if (!activeTool()) activate(cut);
   };
   const turnTo = (axis: Vector3) => {
+    checkpoint("look");
     // Keep the same side; if there is no such one, remove what is in front.
     const along = cut.cut.plane.normal.dot(axis);
     const view = viewer.camera.getWorldDirection(new Vector3());
@@ -234,10 +241,12 @@ function buildRow(cut: Cut): void {
     edited();
   };
   const flip = () => {
+    checkpoint("look");
     cut.handle.quaternion.setFromUnitVectors(Z, cut.cut.plane.normal.clone().negate());
     edited();
   };
   const toggle = iconButton("hide", "", "Turn on or off", () => {
+    checkpoint("look");
     cut.enabled = !cut.enabled;
     toggle.ariaPressed = String(cut.enabled);
     changed();
@@ -247,6 +256,7 @@ function buildRow(cut: Cut): void {
   const target = el("button", { type: "button", className: "target" });
   target.onclick = (e) => {
     e.stopPropagation();
+    checkpoint("look");
     cut.parts = selection.size ? partSet(selection.values()) : null;
     updateRow(cut);
     changed();
@@ -254,6 +264,7 @@ function buildRow(cut: Cut): void {
   const position = el("input", { type: "number", step: "any" });
   position.onchange = () => {
     if (!Number.isFinite(position.valueAsNumber)) return updateRow(cut);
+    checkpoint("look");
     const { normal } = cut.cut.plane;
     const [direction, value] = [signless(normal), position.valueAsNumber];
     cut.handle.position.addScaledVector(direction, value - cut.handle.position.dot(direction));
@@ -267,10 +278,14 @@ function buildRow(cut: Cut): void {
     };
     return b;
   });
+  const removeThis = () => {
+    checkpoint("look");
+    remove(cut);
+  };
   const edit = el("div", { className: "edit" }, ...axes, iconButton("flip", "", "Flip", flip), position, " mm");
   // Clicks here must not hide the handle.
   edit.onclick = (e) => e.stopPropagation();
-  row.append(el("span", { className: "name" }, name), target, toggle, iconButton("remove", "", "Remove", () => remove(cut)), edit);
+  row.append(el("span", { className: "name" }, name), target, toggle, iconButton("remove", "", "Remove", removeThis), edit);
   updateRow(cut);
 }
 

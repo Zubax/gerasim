@@ -2,6 +2,7 @@
 
 import kernelUrl from "occt-wasm/dist/occt-wasm.wasm?url";
 import { type Source, addBody, addDetails, addSource, bodies, physics, structureChanged, viewer } from "./app.ts";
+import { checkpoint } from "./history.ts";
 import { isPaused, updatePoses } from "./playback.ts";
 import type { ImportEvent, ImportRequest } from "./protocol.ts";
 import { isSceneBusy } from "./saving.ts";
@@ -98,7 +99,11 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
           const { extent } = data;
           const { items, parts, tolerance } = data.source;
           const plans = data.bodies.map((b) => ({ parts: b.parts.map((p) => parts[p]!), mass }));
-          const created = await physics.call.addBodies(items, plans, extent, tolerance, at);
+          const cancel = checkpoint("world");
+          const created = await physics.call.addBodies(items, plans, extent, tolerance, at).catch((error) => {
+            cancel();
+            throw error;
+          });
           const isFirst = bodies.size === 0;
           source = addSource(data.source);
           created.forEach((c, i) => {

@@ -4,13 +4,15 @@ import { type Source, addBody, addSource, bodies, forgetBody, inOrder, physics, 
 import { deactivateCut, removeCuts, restoreCuts, saveCuts } from "./cuts.ts";
 import { release } from "./holding.ts";
 import { importing } from "./importing.ts";
-import { type MatedPart, addMate, mates } from "./mating.ts";
+import { clearHistory } from "./history.ts";
+import { type MatedPart, addMate } from "./mating.ts";
 import { removeMeasurements, restoreMeasurements, saveMeasurements } from "./measuring.ts";
 import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
 import { EXTENSION, type Scene } from "./scene.ts";
 import { useTool } from "./tools.ts";
 import { confirmDialog, el, progressToast, toast } from "./ui.ts";
 import type { SceneReply, SceneRequest } from "./workers/scene.ts";
+import { capture, describe } from "./world.ts";
 
 /** Name of the scene that has been opened or saved. */
 let sceneName = "scene";
@@ -20,7 +22,7 @@ let sceneBusy = false;
 /** Whether the scene is complete, so it can be saved or replaced. */
 export const isSceneBusy = () => sceneBusy;
 
-function sceneReady(): boolean {
+export function sceneReady(): boolean {
   if (importing.size > 0) toast("Import in progress", "info");
   else if (sceneBusy) toast("Busy, try again later", "info");
   return importing.size === 0 && !sceneBusy;
@@ -87,45 +89,27 @@ export async function saveScene(): Promise<void> {
 
 async function captureScene(): Promise<Scene> {
   // Everything has to be of the same moment, even if the user changes something in the meantime.
-  const saved = [...bodies.values()].sort((a, b) => a.id - b.id).map((b) => ({ ...b, render: [...b.render] }));
+  const moment = capture();
   const files = [...sources].map((source) => ({ source, opacity: [...source.opacity], hidden: [...source.hidden] }));
   const indexOf = (source: Source) => files.findIndex((f) => f.source === source);
   const [view, paused, cuts, measurements] = [viewer.navigation.state, isPaused(), saveCuts(indexOf), saveMeasurements(indexOf)];
-  const kept = new Map([...mates].map(([id, { parts, row }]) => [id, { parts, conflict: row.classList.contains("conflict") }]));
-  const { bodies: states, mates: savedMates, contacts } = await physics.call.snapshot();
-  const index = new Map(saved.map((b, i) => [b.id, i]));
-  for (let i = 0; i < contacts.length; i += 3 + 7 * contacts[i + 2]!) {
-    for (const k of [i, i + 1]) contacts[k] = index.get(contacts[k]!)!;
-  }
+  const [showEdges, showGrid] = [viewer.showEdges, viewer.showGrid];
+  const world = await describe(moment, indexOf);
   return {
     sources: files.map(({ source, ...look }) => {
       const { name, items, parts, tree, tolerance, detailThickness } = source;
       // Some of the parts may have been removed.
-      const used = new Set(saved.filter((b) => b.source === source).flatMap((b) => b.parts.map((p) => parts[p]!.item)));
+      const own = moment.bodies.filter(({ body }) => body.source === source);
+      const used = new Set(own.flatMap(({ body }) => body.parts.map((p) => parts[p]!.item)));
       return { name, items: [...items].filter(([item]) => used.has(item)), parts, tree, tolerance, detailThickness, ...look };
     }),
-    bodies: saved.map(({ id, source, parts, render, fixed }) => {
-      return { source: indexOf(source), parts, render, fixed, ...states.get(id)! };
-    }),
-    mates: [...savedMates].flatMap(([id, m]) => {
-      const mate = kept.get(id);
-      if (!mate) return [];
-      return {
-        ...m,
-        bodies: m.bodies.map((b) => index.get(b)!) as [number, number],
-        parts: mate.parts.map((p) => p.part) as [number, number],
-        // Some of these may have been removed.
-        obstacles: m.obstacles.map((b) => index.get(b)).filter((i) => i !== undefined),
-        conflict: mate.conflict,
-      };
-    }),
-    contacts,
+    ...world,
     cuts,
     measurements,
     view,
     paused,
-    showEdges: viewer.showEdges,
-    showGrid: viewer.showGrid,
+    showEdges,
+    showGrid,
   };
 }
 
@@ -183,6 +167,7 @@ async function restoreScene(scene: Scene): Promise<void> {
     addMate(ids.mates[i]!, m.kind, parts as [MatedPart, MatedPart], m.distance, m.conflict);
   });
   updatePoses();
+  clearHistory();
   restoreCuts(scene.cuts, files);
   restoreMeasurements(scene.measurements, files);
   viewer.navigation.state = scene.view;

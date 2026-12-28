@@ -490,6 +490,69 @@ await run(4183, async (page, url) => {
   check(scene.sources.length === 1 && scene.bodies.length === 4, "the file is stored once");
   await shot(page, "reopened");
 
+  // Everything can be undone, one step at a time.
+  check(await page.isDisabled("#undo"), "there is nothing to undo after a scene has been opened");
+  const everything = async () => {
+    await page.waitForTimeout(400);
+    const poses = await page.evaluate(() =>
+      [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].map(({ group: { position, quaternion } }) =>
+        [...position.toArray(), ...quaternion.toArray()].map((x) => Number(x.toFixed(3)) + 0).join(),
+      ).sort(),
+    );
+    const { view, ...rest } = await state();
+    return JSON.stringify([{ ...rest, bodies: rest.bodies.sort(), opacity: rest.opacity.map(String).sort(), sections: rest.sections.sort() }, poses, await page.locator("#cuts input").evaluateAll((list) => list.map((e) => (e as HTMLInputElement).value))]);
+  };
+  const steps: [string, () => Promise<void>][] = [
+    ["hiding", async () => {
+      await row("back").click();
+      await page.keyboard.press("h");
+    }],
+    ["removal of a measurement", () => page.locator("#measurements").getByTitle("Remove").first().click()],
+    ["a cut that is moved", async () => {
+      await page.locator("#cuts input").fill("-7");
+      await page.keyboard.press("Enter");
+    }],
+    ["removal of a part that is mated", async () => {
+      await row("block").click();
+      await page.keyboard.press("Delete");
+    }],
+    ["a mate", async () => {
+      await page.keyboard.press("Shift+KeyL");
+      await page.waitForTimeout(100);
+      await click([50, 5, 4]);
+      await click([40, 15, 16]);
+      await page.waitForFunction(() => document.querySelectorAll("#mates li").length === 1, null, { timeout: 3000 });
+    }],
+    ["fixing", async () => {
+      await row("base").click();
+      await page.keyboard.press("l");
+    }],
+    ["removal of everything", async () => {
+      for (const name of ["base", "pin", "back"]) await row(name).click({ modifiers: name === "base" ? [] : ["Control"] });
+      await page.keyboard.press("Delete");
+    }],
+  ];
+  const states = [await everything()];
+  for (const [name, act] of steps) {
+    await act();
+    states.push(await everything());
+    check(states.at(-1) !== states.at(-2), `${name} changes something`);
+  }
+  for (const [i, [name]] of [...steps.entries()].reverse()) {
+    await page.keyboard.press("Control+z");
+    const found = await everything();
+    check(found === states[i], `${name} is undone${found === states[i] ? "" : `:\n${states[i]}\n${found}`}`);
+  }
+  check(await page.isDisabled("#undo"), "everything has been undone");
+  for (const [i, [name]] of steps.entries()) {
+    await page.keyboard.press("Control+y");
+    const found = await everything();
+    check(found === states[i + 1], `${name} is done again${found === states[i + 1] ? "" : `:\n${states[i + 1]}\n${found}`}`);
+  }
+  for (const _ of steps) await page.click("#undo");
+  check((await everything()) === states[0], "it can be undone again");
+  await page.keyboard.press("Escape");
+
   // The parts fall apart, and the measurements follow them.
   await page.keyboard.press("Space");
   await row("pin").click();

@@ -243,6 +243,7 @@ export function helpDialog(): void {
     ["N, E, G", "Contacts, edges, grid"],
     ["O", "Orthographic projection"],
     ["Ctrl+S, Ctrl+O", "Save, open"],
+    ["Ctrl+Z, Ctrl+Y", "Undo, redo"],
     ["Escape", "Cancel"],
   ];
   const close = el("button", { type: "submit", className: "primary" }, "Close");

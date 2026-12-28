@@ -179,8 +179,8 @@ export interface PhysicsApi {
   ): { id: number; origin: Vec3; mass: number }[];
   snapshot(): Snapshot;
   /**
-   * Puts everything that was saved in place of the given bodies; returns the identifiers. If it fails, nothing
-   * changes.
+   * Puts everything that was saved in place of the given bodies and of all the mates; returns the identifiers. If it
+   * fails, nothing changes.
    */
   restore(scene: Pick<Scene, "sources" | "bodies" | "mates" | "contacts">, replaced: number[]): {
     bodies: { id: number; origin: Vec3 }[];

@@ -46,6 +46,8 @@ export interface SavedBody {
   fixed: boolean;
   /** Position and motion, see `World.state`. */
   state: number[];
+  /** If it exists already; this is not saved. */
+  id?: number;
 }
 
 /** State of a mate in the simulation; it has other fields, which are of no interest here. */

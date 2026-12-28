@@ -3,6 +3,7 @@
 import { Vector3 } from "three/webgpu";
 import { type Body, type Source, opacityAt, select, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
+import { checkpoint } from "./history.ts";
 import { type Mark, makeMark } from "./marks.ts";
 import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
 import { type Vec3, subtract } from "./model.ts";
@@ -118,11 +119,14 @@ function makeTool() {
       if (!isActive(self) || !anchor || !isShown(anchor)) return;
       if (!first || !isPresent(first.anchor)) {
         first?.clear();
+        checkpoint("look");
         first = { ...pick(anchor, PICKED), size: compute([anchor]) && addMeasurement([anchor]) };
         return show(null);
       }
       if (!isSame(first.anchor, anchor)) {
+        // Both clicks are undone together.
         if (first.size) remove(first.size);
+        else checkpoint("look");
         addMeasurement([first.anchor, anchor]);
       } else if (!first.size) toast(`${anchor.name} has no size`, "info");
       first.clear();
@@ -161,7 +165,10 @@ export function addMeasurement(anchors: Entry["anchors"]): Entry {
   entries.add(entry);
   row.append(
     el("span", { className: "name" }),
-    iconButton("remove", "", "Remove", () => remove(entry)),
+    iconButton("remove", "", "Remove", () => {
+      checkpoint("look");
+      remove(entry);
+    }),
     el("span", { className: "notes" }),
   );
   row.onclick = () => {

@@ -78,13 +78,18 @@ export const bodyDisturbed = new Signal<[Body]>();
 // ------------------------------------------------------------------------------------------- structure
 
 let queue: Promise<unknown> = Promise.resolve();
+let numTasks = 0;
+
+/** Whether none of the tasks given to `inOrder` is in progress. */
+export const isSettled = () => numTasks === 0;
 
 /**
  * Runs the tasks that change the set of the bodies or the mates, or depend on it, one after another. The simulation takes
  * a while to reply, and the bodies known to the page are not the same as the actual ones in the meantime.
  */
 export function inOrder<T>(task: () => Promise<T>): Promise<T> {
-  const result = queue.then(task);
+  numTasks++;
+  const result = queue.then(task).finally(() => numTasks--);
   queue = result.catch(() => {});
   return result;
 }
@@ -126,6 +131,12 @@ export function addBody(data: Omit<Body, "node" | "name">, mask = new Uint32Arra
   const { source, parts } = data;
   const node = commonNode(source, parts);
   const body: Body = { ...data, node, name: source.tree[node]!.name };
+  registerBody(body, mask);
+  return body;
+}
+
+export function registerBody(body: Body, mask = new Uint32Array(body.parts.length)): void {
+  const { source, parts } = body;
   bodies.set(body.id, body);
   masks.set(body, mask.join());
   for (const part of parts) source.owners[part] = body;
@@ -136,7 +147,6 @@ export function addBody(data: Omit<Body, "node" | "name">, mask = new Uint32Arra
   viewer.addBody(body.id, body.origin, new Map(solids));
   body.render.forEach(({ mesh, detail }) => viewer.addMesh(body.id, mesh, detail));
   restyle(body);
-  return body;
 }
 
 /** Adds something to be displayed to the bodies that have these parts now. */

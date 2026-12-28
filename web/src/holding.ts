@@ -2,6 +2,7 @@
 
 import { Vector3 } from "three/webgpu";
 import { type Body, bodies, bodyDisturbed, isVisible, itemOf, physics, select, setHeld, viewer } from "./app.ts";
+import { checkpoint } from "./history.ts";
 import { prompt, toast } from "./ui.ts";
 
 type Axis = "up" | "right" | "view";
@@ -23,6 +24,7 @@ export async function pickUp(x: number, y: number): Promise<void> {
   if (picking) return;
   const attempt = { cancelled: false, pointer: null };
   picking = attempt;
+  const cancel = checkpoint("world");
   try {
     const ray = viewer.navigation.ray(x, y);
     const hit = await physics.call.pickUp(ray.origin.toArray(), ray.direction.toArray());
@@ -38,6 +40,7 @@ export async function pickUp(x: number, y: number): Promise<void> {
     prompt("Shift+click: release · Wheel: distance · QE RF ZX: turn · G: grip");
     if (picking.pointer) dragHeld(...picking.pointer);
   } finally {
+    if (!held) cancel();
     picking = null;
   }
 }

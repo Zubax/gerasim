@@ -14,6 +14,7 @@ import { type Item, bodies, itemOf, numSelections, partSet, physics, select, sel
 import { addCut, deactivateCut, removeActiveCut } from "./cuts.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
+import { redo, undo } from "./history.ts";
 import { type IconName, icon } from "./icons.ts";
 import { importFiles } from "./importing.ts";
 import { showConflicts, toggleMating } from "./mating.ts";
@@ -21,7 +22,7 @@ import { toggleMeasuring } from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
 import { type Ray, wheelRotation } from "./navigation.ts";
 import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
-import { openScene, saveScene } from "./saving.ts";
+import { openScene, saveScene, sceneReady } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
 import { activeTool, useTool } from "./tools.ts";
 import { drill, reveal, setUpDivider } from "./tree.ts";
@@ -68,6 +69,8 @@ function toggleContacts(): void {
 /** The buttons of the toolbar; the tools let go of whatever is held. */
 const COMMANDS = {
   save: () => void saveScene(),
+  undo: () => sceneReady() && void undo(),
+  redo: () => sceneReady() && void redo(),
   coaxial: () => startTool(() => toggleMating("coaxial")),
   coplanar: () => startTool(() => toggleMating("coplanar")),
   parallel: () => startTool(() => toggleMating("parallel")),
@@ -206,6 +209,11 @@ function setUpKeyboard(): void {
     if ((e.ctrlKey || e.metaKey) && (code === "KeyS" || code === "KeyO") && !document.querySelector(":modal")) {
       e.preventDefault();
       if (!e.repeat) byId(code === "KeyS" ? "save" : "open").click();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && (code === "KeyZ" || code === "KeyY") && !isTyping(e) && !isBlocked()) {
+      e.preventDefault();
+      afterClicks(code === "KeyY" || e.shiftKey ? COMMANDS.redo : COMMANDS.undo);
       return;
     }
     // Otherwise the field would keep receiving the keys.

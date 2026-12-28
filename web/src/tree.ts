@@ -20,6 +20,7 @@ import {
   structureChanged,
   bodiesOf,
 } from "./app.ts";
+import { checkpoint } from "./history.ts";
 import { icon } from "./icons.ts";
 import { opacitySlider, openMenu } from "./menu.ts";
 import { byId, el, formatMass, iconButton } from "./ui.ts";
@@ -214,6 +215,7 @@ function massField(body: Body): HTMLElement {
     if (!(input.valueAsNumber > 0)) return void (input.valueAsNumber = Number(body.mass.toPrecision(4)));
     const value = input.valueAsNumber;
     await inOrder(async () => {
+      checkpoint("world", { inTask: true });
       // It may have been divided in the meantime; its components keep their proportions.
       const parts = new Set(body.parts.map((p) => body.source.owners[p]).filter((b) => b !== undefined));
       const total = [...parts].reduce((sum, b) => sum + b.mass, 0);
@@ -226,7 +228,9 @@ function massField(body: Body): HTMLElement {
 
 structureChanged.connect(() => {
   // Show what the divided bodies consist of.
-  for (const [key, { body }] of rows) if (body && !bodies.has(body.id)) expanded.add(key);
+  for (const [key, { body }] of rows) {
+    if (body && !bodies.has(body.id) && body.parts.some((p) => body.source.owners[p])) expanded.add(key);
+  }
   // Show what the new files consist of.
   for (const source of sources) {
     const key = keyOf({ source, node: 0 });

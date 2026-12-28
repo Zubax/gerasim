@@ -160,16 +160,24 @@ const api: PhysicsApi = {
     reserve(bodies.length);
     const items = sources.map((s) => new Map(s.items));
     const ids: number[] = [];
+    const added: number[] = [];
     try {
-      for (const { source, parts, mass, state, fixed } of bodies) {
+      for (const { id: present, source, parts, mass } of bodies) {
         const { parts: all, tolerance } = sources[source]!;
         const refs = parts.map((p) => all[p]!);
-        const id = addBody(items[source]!, refs, tolerance, { value: mass, total: true }, new Float64Array(3));
+        const id = present ?? addBody(items[source]!, refs, tolerance, { value: mass, total: true }, new Float64Array(3));
         if (id === null) throw new Error("a part has no volume");
         ids.push(id);
+        if (present === undefined) added.push(id);
+      }
+      world.release();
+      world.mates().forEach((id) => world.remove_mate(id));
+      bodies.forEach(({ mass, state, fixed }, i) => {
+        const id = ids[i]!;
+        world.set_mass(id, mass, true);
         world.set_state(id, new Float64Array(state));
         world.set_fixed(id, fixed);
-      }
+      });
       const mateIds = mates.map((m) => {
         const [mated, obstacles] = [m.bodies, m.obstacles].map((list) => list.map((i) => ids[i]));
         return world.restore_mate(JSON.stringify({ ...m, bodies: mated, obstacles }));
@@ -183,7 +191,7 @@ const api: PhysicsApi = {
       world.refresh();
       return { bodies: ids.map((id) => ({ id, origin: [...world.origin(id)] as Vec3 })), mates: mateIds };
     } catch (error) {
-      ids.forEach((id) => world.remove_body(id));
+      added.forEach((id) => world.remove_body(id));
       throw error;
     }
   },

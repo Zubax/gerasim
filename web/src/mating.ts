@@ -2,6 +2,7 @@
 
 import { type Body, type Source, bodies, inOrder, opacityAt, physics, setMateOwners, structureChanged, viewer } from "./app.ts";
 import { type FacePick, pickFace, showFace } from "./faces.ts";
+import { checkpoint } from "./history.ts";
 import type { Surface, Vec3 } from "./model.ts";
 import type { FeatureSpec, MateKind } from "./protocol.ts";
 import { type Ray } from "./navigation.ts";
@@ -82,7 +83,11 @@ function makeTool(kind: MateKind): Tool {
       await inOrder(async () => {
         // They may have been divided.
         if (![before, pick].every(({ body }) => bodies.has(body.id))) return;
-        const id = await physics.call.addMate({ kind, a: feature(before), b: feature(pick) });
+        const cancel = checkpoint("world", { inTask: true });
+        const id = await physics.call.addMate({ kind, a: feature(before), b: feature(pick) }).catch((error) => {
+          cancel();
+          throw error;
+        });
         const parts = [before, pick].map(({ body, part }) => ({ source: body.source, part })) as Mate["parts"];
         // The mate disappears together with any of the parts.
         if (parts.every(bodyOf)) addMate(id, kind, parts);
@@ -129,10 +134,14 @@ function feature({ body, point, direction, surface }: FacePick): FeatureSpec {
 export function addMate(id: number, kind: MateKind, parts: Mate["parts"], offset = 0, conflict = false): void {
   const row = el("li", null, el("span", { className: "name" }));
   if (kind !== "lock") {
-    row.append(iconButton("flip", "", "Flip", () => void physics.call.flipMate(id)));
+    row.append(iconButton("flip", "", "Flip", () => {
+      checkpoint("world");
+      void physics.call.flipMate(id);
+    }));
   }
   row.append(
     iconButton("remove", "", "Remove", () => {
+      checkpoint("world");
       void physics.call.removeMate(id);
       forgetMate(id);
     }),
@@ -141,6 +150,7 @@ export function addMate(id: number, kind: MateKind, parts: Mate["parts"], offset
     const distance = el("input", { type: "number", step: "any", valueAsNumber: offset });
     distance.onchange = () => {
       if (!Number.isFinite(distance.valueAsNumber)) distance.valueAsNumber = 0;
+      checkpoint("world");
       void physics.call.setMateDistance(id, distance.valueAsNumber);
     };
     row.append(el("label", { className: "edit" }, "Distance ", distance, " mm"));
@@ -170,6 +180,11 @@ function forgetMate(id: number): void {
   mates.get(id)?.row.remove();
   mates.delete(id);
   byId("mate-section").hidden = mates.size === 0;
+}
+
+/** Their bodies are going to be replaced. */
+export function forgetMates(): void {
+  [...mates.keys()].forEach(forgetMate);
 }
 
 /** How many times in a row a mate may be reported as not satisfied yet before it is marked. */

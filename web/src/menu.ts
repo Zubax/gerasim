@@ -13,6 +13,7 @@ import {
   wholeBodies,
 } from "./actions.ts";
 import { opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
+import { checkpoint } from "./history.ts";
 import { addCut } from "./cuts.ts";
 import { el } from "./ui.ts";
 
@@ -37,6 +38,7 @@ export function opacitySlider(): HTMLElement {
   const value = el("span", { className: "unit" }, `${input.value}%`);
   input.oninput = () => {
     value.textContent = `${input.value}%`;
+    checkpoint("look", { key: "opacity" });
     setOpacity(partSet(selection.values()), input.valueAsNumber / 100);
   };
   return el("label", { className: "opacity" }, el("span", null, "Opacity"), input, value);
