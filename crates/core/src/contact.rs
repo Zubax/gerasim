@@ -770,13 +770,15 @@ fn is_above(p: V3, tri: &[V3; 3], n: V3, far: impl Fn(V3) -> f32) -> bool {
 /// Whether the edges may form a contact after they move by the given distance and turn by the given angle.
 fn may_cross(e1: &Edge, e2: &Edge, far: f32, turn: f32) -> bool {
     let (u, v, w) = (e1.b - e1.a, e2.b - e2.a, e1.a - e2.a);
-    let (uu, vv, uv, uw, vw) = (u.dot(u), v.dot(v), u.dot(v), u.dot(w), v.dot(w));
+    // Long edges may be far from each other everywhere but where they cross, no matter how small the angle is.
+    let (du, dv, dw) = (u.as_dvec3(), v.as_dvec3(), w.as_dvec3());
+    let (uu, vv, uv, uw, vw) = (du.dot(du), dv.dot(dv), du.dot(dv), du.dot(dw), dv.dot(dw));
     let square = uu * vv - uv * uv;
-    let s = if square > 1.0e-6 * uu * vv { ((uv * vw - uw * vv) / square).clamp(0.0, 1.0) } else { 0.5 };
+    let s = if square > 1.0e-13 * uu * vv { ((uv * vw - uw * vv) / square).clamp(0.0, 1.0) } else { 0.5 };
     let t = ((uv * s + vw) / vv).clamp(0.0, 1.0);
     let s = ((uv * t - uw) / uu).clamp(0.0, 1.0);
-    let nearest = (w + u * s - v * t).length();
-    let sine = (square / (uu * vv)).max(0.0).sqrt();
+    let nearest = (dw + du * s - dv * t).length() as f32;
+    let sine = (square / (uu * vv)).max(0.0).sqrt() as f32;
     if sine < 4.0 * turn {
         // The direction of the contact may be any. The nearest points are not reliable if they are parallel.
         return nearest <= 2.0 * far;

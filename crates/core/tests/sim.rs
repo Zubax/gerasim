@@ -2468,3 +2468,65 @@ fn rays_respect_cuts() {
     let hit = sim.raycast(D3::new(-50.0, 5.0, 5.0), D3::X).unwrap();
     assert!((hit.distance - 55.0).abs() < 1.0e-4 && hit.on_cut, "{}", hit.distance);
 }
+
+/// Long edges that are almost parallel cross each other far from their middles.
+#[test]
+fn long_edges_meet() {
+    for swap in [false, true] {
+        let mut sim = Sim::default();
+        let mut rail =
+            |length: f32| sim.drop_body(block(length, 20.0, 20.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let ids = if swap { [rail(1500.0), rail(2000.0)] } else { [rail(2000.0), rail(1500.0)] };
+        let [lower, upper] = if swap { [ids[1], ids[0]] } else { ids };
+        sim.set_fixed(lower, true);
+        let (edge, half) = (DQuat::from_rotation_x(std::f64::consts::FRAC_PI_4), 10.0 * 2.0_f64.sqrt());
+        sim.set_pose(lower, D3::Z * 100.0, edge);
+        let start = D3::new(700.0, 0.0, 100.0 + 2.0 * half + 0.1);
+        sim.set_pose(upper, start, DQuat::from_rotation_z(0.05_f64.to_radians()) * edge);
+        sim.grab(upper, V3::ZERO);
+        sim.grip(true);
+        sim.move_grab(start - D3::Z * 0.22);
+        run(&mut sim, 0.5);
+        let depth = 100.0 + 2.0 * half - position(&sim, upper).z;
+        assert!(depth < 0.01, "{swap}: {depth}");
+    }
+}
+
+/// The friction of a light part does not depend on how heavy the one under it is.
+#[test]
+fn friction_is_limited() {
+    let distance = |density: f64| {
+        let mut sim = Sim::default();
+        let plate = sim.drop_body(block(100.0, 100.0, 10.0), Mass::Density(density), [0.0; 2], 0.0).unwrap();
+        run(&mut sim, 0.1);
+        let slider = sim.drop_body(block(10.0, 10.0, 1.0), Mass::Density(1.0e4), [0.0; 2], 0.0).unwrap();
+        let start = D3::new(-30.0, 0.0, position(&sim, plate).z + 5.5 + 0.75);
+        let (pose, velocity) = ((start, DQuat::IDENTITY), D3::X * 400.0);
+        let last = (velocity, D3::ZERO);
+        sim.set_state(slider, State { pose, past: pose, velocity, spin: D3::ZERO, last });
+        run(&mut sim, 1.0);
+        position(&sim, slider).x - start.x
+    };
+    let [light, heavy] = [1.0e3, 1.0e4].map(distance);
+    assert!((light - heavy).abs() < 0.5, "{light}, {heavy}");
+}
+
+/// A part that is pulled gently does not tremble because of the friction.
+#[test]
+fn friction_is_steady() {
+    let mut sim = Sim::default();
+    let plate = sim.drop_body(block(10.0, 10.0, 1.0), Mass::Density(1.0e4), [0.0; 2], 0.0).unwrap();
+    run(&mut sim, 0.3);
+    let point = position(&sim, plate) + D3::Z * 0.5;
+    sim.grab(plate, V3::Z * 0.5);
+    sim.move_grab(point + D3::X * 0.2);
+    run(&mut sim, 0.05);
+    let speeds: Vec<f64> = (0..20)
+        .map(|_| {
+            sim.step();
+            sim.body(plate).unwrap().velocity.x
+        })
+        .collect();
+    let turns = speeds.windows(2).filter(|w| w[0] * w[1] < 0.0 && w[0].abs() > 1.0e-3).count();
+    assert!(turns < 3, "{speeds:.4?}");
+}

@@ -37,6 +37,10 @@ const FRICTION_MEMORY: f64 = 0.95;
 /// If the part of the error of a contact that remains after a pass is larger than this, its stiffness is increased.
 const SLOW_PROGRESS: f64 = 0.1;
 const STIFFENING: f64 = 30.0;
+/// Errors of the largest friction of a contact that are not worth another pass: relative to it, and the effect on the speed
+/// of the lighter of the bodies, mm/s.
+const FRICTION_ERROR: f64 = 0.03;
+const FRICTION_VIOLATION: f64 = 0.3;
 /// Acceptable slope at the end of a step relative to the initial one.
 const LINE_TOLERANCE: f64 = 0.05;
 /// Acceptable error of the speeds, mm/s.
@@ -233,17 +237,16 @@ impl Solver {
         self.reset(bodies);
 
         let mut stats = Stats::default();
-        let weight = bodies.iter().map(|b| b.mass).sum::<f64>();
         for pass in 1..=MAX_PASSES {
             stats.converged = self.minimize(bodies, contacts, rows, &mut stats.iterations);
-            if pass == MAX_PASSES || !self.update(contacts, violation, max_stiffness, weight) {
+            contacts.iter_mut().for_each(|c| c.impulse = DVec3::ZERO);
+            for &i in &self.near {
+                let c = &mut contacts[i as usize];
+                c.impulse = response(c, &self.loads[i as usize], relative(&self.velocities, c));
+            }
+            if pass == MAX_PASSES || !self.update(bodies, contacts, violation, max_stiffness) {
                 break;
             }
-        }
-        contacts.iter_mut().for_each(|c| c.impulse = DVec3::ZERO);
-        for &i in &self.near {
-            let c = &mut contacts[i as usize];
-            c.impulse = response(c, &self.loads[i as usize], relative(&self.velocities, c));
         }
         for (b, v) in bodies.iter_mut().zip(&self.velocities) {
             [b.velocity, b.spin] = *v;
@@ -251,18 +254,22 @@ impl Solver {
         stats
     }
 
-    /// Updates the loads and the friction limits. Returns false if they are close enough to the actual ones.
-    fn update(&mut self, contacts: &mut [Contact], violation: f64, max_stiffness: f64, weight: f64) -> bool {
-        let (mut change, mut total, mut worst) = (0.0, 0.0, 0.0_f64);
+    /// Updates the loads and the friction limits given the impulses. Returns false if they are close enough to the actual
+    /// ones.
+    fn update(
+        &mut self,
+        bodies: &[Free],
+        contacts: &mut [Contact],
+        violation: f64,
+        max_stiffness: f64,
+    ) -> bool {
+        let mut again = false;
         for &i in &self.near {
             let (c, load) = (&mut contacts[i as usize], &mut self.loads[i as usize]);
-            let force = response(c, load, relative(&self.velocities, c));
-            let normal = force.dot(c.normal).max(0.0);
-            total += normal;
-            change += (c.friction * normal - load.limit).abs();
+            let normal = c.impulse.dot(c.normal).max(0.0);
             let error = (normal - load.normal) / c.stiffness;
-            worst = worst.max(error);
             if error > violation {
+                again = true;
                 load.normal = normal;
                 // What it has to stop is much heavier than it seemed.
                 if error > SLOW_PROGRESS * load.error {
@@ -270,11 +277,16 @@ impl Solver {
                 }
                 load.error = error;
             }
-            load.limit = c.friction * normal;
-            load.tangent = (force - c.normal * force.dot(c.normal)).clamp_length_max(load.limit);
+            let limit = c.friction * normal;
+            let change = (limit - load.limit).abs();
+            let mass = |b: u32| bodies.get(b as usize).map_or(f64::INFINITY, |b| b.mass);
+            let mass = mass(c.bodies[0]).min(mass(c.bodies[1]));
+            again |= change > FRICTION_ERROR * limit.max(load.limit) && change > FRICTION_VIOLATION * mass;
+            load.limit = limit;
+            load.tangent = (c.impulse - c.normal * c.impulse.dot(c.normal)).clamp_length_max(limit);
             self.margins[i as usize] = 0.0;
         }
-        worst > violation || change > 0.01 * total + weight * 1.0e-6
+        again
     }
 
     fn minimize(
