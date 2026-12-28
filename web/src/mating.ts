@@ -116,6 +116,13 @@ function makeTool(kind: MateKind): Tool {
       const { body, part } = first.pick;
       if (opacityAt(body.source, part) === 0 || body.source.owners[part] !== body) useTool(null);
     },
+    back() {
+      if (!first) return false;
+      first.clear();
+      first = null;
+      ask();
+      return true;
+    },
     stop() {
       hovered?.();
       first?.clear();

@@ -399,6 +399,51 @@ await run(4183, async (page, url) => {
       dispatchEvent.call(found[0], { type: "objectChange" });
       return result;
     }, [mode, value] as const);
+  // The rings respond to the mouse in the same way in both projections.
+  const ring = () =>
+    page.evaluate(() => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      type Controls = { mode: string; axis: string | null; object?: Object3D };
+      let state = { axis: null as string | null, normal: [0, 0, 0], x: 0, y: 0 };
+      viewer["scene"].traverse((o) => {
+        const { controls } = o as unknown as { controls?: Controls };
+        if (controls?.mode !== "rotate" || !controls.object) return;
+        const { position, quaternion } = controls.object;
+        const [at, box] = [position.clone().project(viewer.camera), viewer.canvas.getBoundingClientRect()];
+        const normal = position.clone().set(0, 0, 1).applyQuaternion(quaternion).toArray();
+        state = { axis: controls.axis, normal, x: box.x + ((at.x + 1) / 2) * box.width, y: box.y + ((1 - at.y) / 2) * box.height };
+      });
+      return state;
+    });
+  const swings: number[] = [];
+  for (const _ of ["orthographic", "perspective"]) {
+    await page.keyboard.press("o");
+    await page.waitForTimeout(150);
+    const { x, y, normal } = await ring();
+    search: for (let radius = 30; radius < 130; radius += 4) {
+      for (let k = 0; k < 24; k++) {
+        const [px, py] = [x + radius * Math.cos((k * Math.PI) / 12), y + radius * Math.sin((k * Math.PI) / 12)];
+        await page.mouse.move(px, py);
+        if (!["X", "Y"].includes((await ring()).axis!)) continue;
+        await page.keyboard.down("Alt");
+        await page.mouse.down();
+        let largest = 0;
+        for (const [dx, dy] of [[70, 0], [0, 70]] as const) {
+          await page.mouse.move(px + dx, py + dy, { steps: 3 });
+          const now = (await ring()).normal;
+          largest = Math.max(largest, Math.acos(Math.min(normal.reduce((sum, c, i) => sum + c * now[i]!, 0), 1)));
+        }
+        await page.mouse.move(px, py);
+        await page.mouse.up();
+        await page.keyboard.up("Alt");
+        await page.mouse.move(px + 1, py);
+        swings.push((largest * 180) / Math.PI);
+        break search;
+      }
+    }
+  }
+  const [flat, deep] = swings;
+  check(swings.length === 2 && Math.min(...swings) > 10 && Math.abs(flat! / deep! - 1) < 0.5, `the plane is turned by the mouse: ${swings.map((a) => a.toFixed(1))}°`);
   const turns = [await align("rotate", 0.07), await align("rotate", 0.2)];
   check(turns[0]! < 1e-3 && Math.abs(turns[1]! - 0.2) < 1e-3, `the plane sticks to the axis: ${turns}`);
   const face = -(await position());
@@ -568,6 +613,20 @@ await run(4183, async (page, url) => {
   await page.waitForTimeout(200);
   check((await handles()) === 1, "it still can after undoing the movement");
   await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+H");
+  await page.waitForTimeout(100);
+  check(await page.isEnabled("#redo"), "a command that changes nothing is not a step");
+  // A corner has no size, so this click has not changed anything yet.
+  await page.keyboard.press("m");
+  const points = (await measurements()).length;
+  await click([60, 0, 4]);
+  await page.waitForTimeout(100);
+  await page.keyboard.press("Control+z");
+  await click([60, 20, 4]);
+  await expectMeasured(points + 1, "70 mm", "the corner has been forgotten");
+  await page.keyboard.press("m");
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(200);
   // The size of the first feature is undone together with its selection.
   const count = (await measurements()).length;
   await page.keyboard.press("m");

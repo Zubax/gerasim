@@ -115,13 +115,16 @@ export class Navigation {
     this.onChange();
   }
 
-  /** A camera that sees the same, but nothing is behind it. */
-  get outside(): PerspectiveCamera | OrthographicCamera {
+  /**
+   * A camera that sees the same from the distance that corresponds to the scale. The orthographic projection displays what
+   * is behind the camera as well, but not everything can deal with that.
+   */
+  cameraFor(p: Vector3): PerspectiveCamera | OrthographicCamera {
     const { current, outer } = this;
     if (current instanceof PerspectiveCamera) return current;
-    const { top, right, bottom, left, near, far, position, quaternion } = current;
-    Object.assign(outer, { top, right, bottom, left, near: 0, far: far - near });
-    outer.position.copy(position).addScaledVector(this.direction, near);
+    const { top, right, bottom, left, far, position, quaternion } = current;
+    Object.assign(outer, { top, right, bottom, left, near: 0, far });
+    outer.position.copy(position).addScaledVector(this.direction, this.depth(p) - this.distance);
     outer.quaternion.copy(quaternion);
     outer.updateProjectionMatrix();
     outer.updateMatrixWorld();
@@ -219,7 +222,8 @@ export class Navigation {
 
   /** Moves the point farther from the camera such that it remains at the same place of the window. */
   push(p: Vector3, factor: number): Vector3 {
-    if (this.orthographic) return p.clone().addScaledVector(this.direction, this.distance * (factor - 1));
+    // The opposite factors have to cancel each other.
+    if (this.orthographic) return p.clone().addScaledVector(this.direction, this.distance * Math.log(factor));
     const { position } = this.camera;
     return p.clone().sub(position).multiplyScalar(factor).add(position);
   }
@@ -375,6 +379,8 @@ export class Navigation {
     }
     this.focus = { ...focus, time: performance.now() };
     const offset = focus.point.clone().sub(this.camera.position);
+    // The depth does not matter, and the point may be very far away.
+    if (this.orthographic) offset.projectOnPlane(this.direction);
     const distance = this.orthographic ? this.distance : offset.length();
     const wanted = distance * Math.exp(this.wheel * ZOOM_SPEED);
     this.wheel = 0;

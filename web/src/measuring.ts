@@ -3,7 +3,7 @@
 import { Vector3 } from "three/webgpu";
 import { type Body, type Source, opacityAt, select, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
-import { checkpoint } from "./history.ts";
+import { checkpoint, continueStep } from "./history.ts";
 import { type Mark, makeMark } from "./marks.ts";
 import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
 import { type Vec3, subtract } from "./model.ts";
@@ -128,13 +128,21 @@ function makeTool() {
       }
       if (!isSame(first.anchor, anchor)) {
         // Both clicks are undone together.
-        if (first.size) remove(first.size);
-        else checkpoint("look");
+        if (first.size) {
+          remove(first.size);
+          continueStep();
+        } else checkpoint("look");
         addMeasurement([first.anchor, anchor]);
       } else if (!first.size) toast(`${anchor.name} has no size`, "info");
       first.clear();
       first = null;
       show(null);
+    },
+    back() {
+      if (!first || first.size) return false;
+      self.stop();
+      show(null);
+      return true;
     },
     stop() {
       leave();

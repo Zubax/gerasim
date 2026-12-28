@@ -12,6 +12,8 @@ export interface Tool {
   check(): void;
   /** Removes whatever it shows. */
   stop(): void;
+  /** Cancels the last click unless it has changed something already; returns false if there is nothing to cancel. */
+  back(): boolean;
 }
 
 let current: Tool | null = null;

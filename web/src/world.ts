@@ -102,6 +102,10 @@ export async function bringBack(moment: Moment): Promise<void> {
       registerBody(body);
     }
   });
+  // They are listed in the order of importing.
+  const ordered = [...sources].sort((a, b) => a.id - b.id);
+  sources.clear();
+  ordered.forEach((s) => sources.add(s));
   structureChanged.emit();
   listMates(world, ids.mates, used);
   updatePoses();

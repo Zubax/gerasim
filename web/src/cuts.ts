@@ -66,7 +66,7 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   c.addEventListener("change", () => viewer.invalidate());
   c.addEventListener("mouseDown", () => {
     faces = active ? findFaces(active.parts ?? allParts()) : [];
-    const [cancel, cut, version] = [checkpoint("look"), active, active?.cut.version];
+    const [cancel, cut, version] = [checkpoint("look", { lasting: true }), active, active?.cut.version];
     const finish = () => {
       c.removeEventListener("mouseUp", finish);
       if (cut?.cut.version === version) cancel();
@@ -88,8 +88,9 @@ arrow.addEventListener("axis-changed", () => {
   rings.enabled = arrow.axis === null;
   rings.axis = null;
 });
-// They cannot be reached if they are behind the camera, which is possible in the orthographic projection.
-viewer.beforeRender.push(() => controls.forEach((c) => (c.camera = viewer.navigation.outside)));
+viewer.beforeRender.push(() => {
+  if (active) for (const c of controls) c.camera = viewer.navigation.cameraFor(active.handle.position);
+});
 // The camera must not move together with the cut.
 controls.forEach((c) => c.addEventListener("dragging-changed", () => viewer.navigation.cancel()));
 rings.addEventListener("dragging-changed", () => (arrow.enabled = !rings.dragging));

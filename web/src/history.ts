@@ -4,6 +4,7 @@ import { type Source, addDetail, bodies, detailsAdded, inOrder, isSettled, refre
 import { type SavedCuts, replaceCuts, saveCuts } from "./cuts.ts";
 import { release } from "./holding.ts";
 import { type SavedMeasurements, removeMeasurements, restoreMeasurements, saveMeasurements } from "./measuring.ts";
+import { activeTool } from "./tools.ts";
 import { byId, toast } from "./ui.ts";
 import { type Moment, bringBack, capture } from "./world.ts";
 
@@ -41,8 +42,12 @@ const textOf = ({ files, ...rest }: Look) => JSON.stringify([files.map(({ source
 /**
  * To be called right before the user changes something: either only the `look`, or the bodies and the mates as well.
  * `inTask` tells that this is called by a task of `inOrder`. Returns a function that cancels this if nothing has changed.
+ * This happens on its own if the look is still the same after the caller returns, unless the change is `lasting`.
  */
-export function checkpoint(what: "look" | "world", { key, inTask = false }: { key?: string; inTask?: boolean } = {}): () => void {
+export function checkpoint(
+  what: "look" | "world",
+  { key, inTask = false, lasting = false }: { key?: string; inTask?: boolean; lasting?: boolean } = {},
+): () => void {
   const last = past.at(-1);
   const time = performance.now();
   const undone = future.splice(0);
@@ -62,12 +67,20 @@ export function checkpoint(what: "look" | "world", { key, inTask = false }: { ke
   past.push(step);
   if (past.length > MAX_STEPS) past.shift();
   update();
-  return () => {
+  const cancel = () => {
     if (past.at(-1) !== step) return;
     past.pop();
     future.push(...undone);
     update();
   };
+  if (what === "look" && !lasting) queueMicrotask(() => textOf(captureLook()) === textOf(step.look) && cancel());
+  return cancel;
+}
+
+/** The change belongs to the last step, but whatever has been undone since then cannot be done again. */
+export function continueStep(): void {
+  future.length = 0;
+  update();
 }
 
 export function clearHistory(): void {
@@ -75,7 +88,7 @@ export function clearHistory(): void {
   update();
 }
 
-export const undo = () => travel(past, future);
+export const undo = () => (activeTool()?.back() ? Promise.resolve() : travel(past, future));
 export const redo = () => travel(future, past);
 
 function travel(from: Step[], to: Step[]): Promise<void> {
