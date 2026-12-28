@@ -11,3 +11,5 @@
 - An orthographic projection next to the present perspective one, which stays the default.
 - A button to hide the grid.
 - Undo (Ctrl+Z) and redo (Ctrl+Y).
+- Light: more diffuse, because the parts look dim from the shadowed side. Perhaps only diffuse light at all, as in CAD
+  programs.

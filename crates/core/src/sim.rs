@@ -52,6 +52,7 @@ const HAND_FREQUENCY: f64 = 60.0;
 const HAND_SPEED: f64 = 900.0;
 /// How far ahead of the held body its commanded orientation may get, rad.
 const MAX_LEAD: f64 = 0.3;
+const PULL_CAUTION: f64 = 4.0;
 /// Rate at which the hand adapts to the load, 1/s.
 const HAND_ADAPTATION: f64 = 5.0;
 /// Damping of the body that hangs in the hand, 1/s.
@@ -807,9 +808,23 @@ impl Sim {
         if let Some(grab) = &self.grab
             && let Some(held) = self.body(grab.body)
         {
-            let shift = grab.target - held.point(grab.anchor);
-            let turn = grab.orientation.map_or(D3::ZERO, |q| rotation_between(held.rotation, q));
-            let (shift, turn) = limited(shift, turn, held);
+            // The hand is a damped spring that is integrated implicitly, see `hand_rows`. Steps are divided more than
+            // necessary when it begins to pull, because this is when parts are likely to hit something.
+            let h = HAND_FREQUENCY * self.dt;
+            let pull = |error: D3, speed: D3| {
+                let next = (speed + error * (HAND_FREQUENCY * h)) / (1.0 + 2.0 * h + h * h);
+                (next - speed) * self.dt
+            };
+            let point = held.point(grab.anchor);
+            let speed = held.velocity + held.spin.cross(point - held.com());
+            let setpoint =
+                grab.setpoint + (grab.target - grab.setpoint).clamp_length_max(HAND_SPEED * self.dt);
+            let mut shift = pull(setpoint + grab.bias - point, speed);
+            // The weight of what rests on the held body is carried without moving it.
+            shift.z -= shift.z.clamp(0.0, GRAVITY * self.dt * self.dt);
+            shift *= PULL_CAUTION;
+            let turn = |q| pull(rotation_between(held.rotation, q), held.spin);
+            let (shift, turn) = limited(shift, grab.orientation.map_or(D3::ZERO, turn), held);
             pulls.extend(self.assembly(grab.body, false).into_iter().map(|id| (id, shift, turn)));
         }
         for mate in self.mates.iter().flatten().filter(|m| m.settling && m.is_active()) {
