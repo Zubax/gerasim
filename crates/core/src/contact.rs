@@ -47,10 +47,10 @@ const MAX_DEPTH: f32 = 2.0;
 /// Deepest penetration at which a contact that has not been noticed in time may appear, mm.
 const MAX_LOST_DEPTH: f32 = 0.5;
 /// The nearby features are looked for within the distance that the shapes may cover relative to each other over this many
-/// steps, but not less and not more than given, mm.
+/// steps, but not less and not more than given, mm. If they move faster than that, only the current step matters.
 const FORESIGHT: f32 = 3.0;
 const MIN_FORESIGHT: f32 = 0.1;
-const MAX_FORESIGHT: f32 = 0.8;
+const MAX_FORESIGHT: f32 = 0.25;
 /// How much the shapes may turn relative to each other before the features are looked for again, rad.
 const MAX_TURN: f32 = 0.03;
 /// How often to check if the shapes that used to overlap have been separated, steps.
@@ -155,8 +155,8 @@ struct Past {
 struct Neighbors {
     /// Relative pose for which they were found.
     anchor: Option<Pose>,
-    /// How much any point may move relative to the other shape before they have to be found again.
-    slack: f32,
+    /// Where the second shape may get relative to that pose before they have to be found again.
+    reach: Reach,
     /// Same for the relative rotation, including the tolerance on the angles.
     turn: f32,
     /// Corners of the first shape and triangles of the second one.
@@ -167,16 +167,38 @@ struct Neighbors {
     edges: Vec<(u32, u32)>,
 }
 
+/// A set of displacements: a box extended by the given distance in every direction.
+#[derive(Copy, Clone, Debug, Default)]
+struct Reach {
+    lo: V3,
+    hi: V3,
+    slack: f32,
+}
+
+impl Reach {
+    /// The largest displacement along the given vector or against it, times the length of the vector.
+    fn along(&self, n: V3) -> f32 {
+        let farthest = (self.lo * n).max(self.hi * n).element_sum();
+        let nearest = (self.lo * n).min(self.hi * n).element_sum();
+        farthest.max(-nearest) + self.slack * n.length()
+    }
+
+    fn contains(&self, other: &Self) -> bool {
+        let excess = (self.lo - other.lo).max(other.hi - self.hi).max(V3::ZERO);
+        excess.length() + other.slack <= self.slack
+    }
+}
+
 impl Neighbors {
     fn find(
         &mut self,
         m1: &CollisionMesh,
         m2: &CollisionMesh,
         pose: &Pose,
-        (slack, turn): (f32, f32),
+        (reach, turn): (Reach, f32),
         stack: &mut Vec<(u32, u32)>,
     ) {
-        (self.anchor, self.slack, self.turn) = (Some(*pose), slack, turn);
+        (self.anchor, self.reach, self.turn) = (Some(*pose), reach, turn);
         self.corners1.clear();
         self.corners2.clear();
         self.edges.clear();
@@ -185,12 +207,14 @@ impl Neighbors {
         let inv = rot.transpose();
         let abs_inv = abs.transpose();
         // The planes of the triangles turn a little too.
-        let far = slack * 1.5;
-        let slack = V3::splat(slack);
+        let far = |n: V3| 1.5 * reach.along(n);
+        let farthest = 1.5 * (reach.lo.abs().max(reach.hi.abs()).length() + reach.slack);
+        let (ahead, behind) = (reach.hi + V3::splat(reach.slack), V3::splat(reach.slack) - reach.lo);
+        let (shift, slack) = ((ahead - behind) * 0.5, (ahead + behind) * 0.5);
         let has_features = |t: &Tri| t.own_v != [NONE; 3] || t.own_e != [NONE; 3];
         let supports = |cone: &[V3], n: V3| cone.iter().all(|d| d.dot(n) >= -turn);
         descend(m1, m2, stack, |a, b| {
-            let d = rot * b.center + pose.translation - a.center;
+            let d = rot * b.center + pose.translation + shift - a.center;
             if (d.abs() - (a.half + abs * b.half + slack)).max_element() > 0.0
                 || ((inv * d).abs() - (b.half + abs_inv * (a.half + slack))).max_element() > 0.0
             {
@@ -199,35 +223,37 @@ impl Neighbors {
             if a.count == 0 || b.count == 0 {
                 return true;
             }
-            let (lo, hi) = (a.center - a.half - slack, a.center + a.half + slack);
+            let (lo, hi) = (a.center - a.half - ahead, a.center + a.half + behind);
             for (i2, t2) in (b.first..).zip(m2.leaf(b)) {
                 let v2 = t2.v.map(|v| rot * v + pose.translation);
                 let (lo2, hi2) = (v2[0].min(v2[1]).min(v2[2]), v2[0].max(v2[1]).max(v2[2]));
                 if lo2.cmpgt(hi).any() || hi2.cmplt(lo).any() {
                     continue;
                 }
-                let (lo2, hi2, n2) = (lo2 - slack, hi2 + slack, rot * t2.n);
-                let featured = has_features(t2);
+                let (lo2, hi2, n2) = (lo2 - behind, hi2 + ahead, rot * t2.n);
+                let (far2, featured) = (far(n2), has_features(t2));
                 for (i1, t1) in (a.first..).zip(m1.leaf(a)) {
                     if t1.lo.cmpgt(hi2).any() || t1.hi.cmplt(lo2).any() || !(featured || has_features(t1)) {
                         continue;
                     }
                     let d1 = t1.v.map(|v| (v - v2[0]).dot(n2));
                     let d2 = v2.map(|v| (v - t1.v[0]).dot(t1.n));
-                    let apart = |d: &[f32; 3]| d.iter().all(|d| *d > far) || d.iter().all(|d| *d < -far);
-                    if apart(&d1) || apart(&d2) {
+                    let far1 = far(t1.n);
+                    let apart =
+                        |d: &[f32; 3], far: f32| d.iter().all(|d| *d > far) || d.iter().all(|d| *d < -far);
+                    if apart(&d1, far2) || apart(&d2, far1) {
                         continue;
                     }
                     for k in 0..3 {
                         if t1.own_v[k] != NONE
-                            && d1[k].abs() <= far
+                            && d1[k].abs() <= far2
                             && is_above(t1.v[k], &v2, n2, far)
                             && supports(m1.cone(t1.own_v[k]), n2)
                         {
                             self.corners1.push((i1 * 4 + k as u32, i2));
                         }
                         if t2.own_v[k] != NONE
-                            && d2[k].abs() <= far
+                            && d2[k].abs() <= far1
                             && is_above(v2[k], &t1.v, t1.n, far)
                             && supports(m2.cone(t2.own_v[k]), inv * t1.n)
                         {
@@ -236,8 +262,13 @@ impl Neighbors {
                     }
                     for e2 in t2.own_e.into_iter().filter(|e| *e != NONE) {
                         let g = m2.edges[e2 as usize].moved(&rot, pose.translation);
+                        let (lo2, hi2) = (g.a.min(g.b) - behind, g.a.max(g.b) + ahead);
                         for e1 in t1.own_e.into_iter().filter(|e| *e != NONE) {
-                            if may_cross(&m1.edges[e1 as usize], &g, far, turn) {
+                            let f = &m1.edges[e1 as usize];
+                            if f.a.min(f.b).cmpgt(hi2).any() || f.a.max(f.b).cmplt(lo2).any() {
+                                continue;
+                            }
+                            if may_cross(f, &g, farthest, turn) {
                                 self.edges.push((e2, e1));
                             }
                         }
@@ -304,6 +335,12 @@ impl Field {
     /// Bound on the displacement of any point of a box given by its center and half-extents.
     fn bound(&self, (center, half): (V3, V3)) -> f32 {
         (self.at(center).abs() + self.spread(half)).length()
+    }
+
+    /// The smallest and the largest displacements within the box along every axis.
+    fn range(&self, (center, half): (V3, V3)) -> (V3, V3) {
+        let (middle, spread) = (self.at(center), self.spread(half));
+        (middle - spread, middle + spread)
     }
 
     /// The displacement during the next step.
@@ -393,15 +430,20 @@ impl Query<'_> {
     fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh, region: (V3, V3)) {
         let pad = MARGIN.max(BIRTH_DEPTH) + self.ws.past_depth.min(MAX_DEPTH);
         let motion = self.past.bound(region).max(self.next.bound(region));
+        // Everything that the second shape goes through from its previous position to the next one.
+        let (past, next) = (self.past.range(region), self.next.range(region));
+        let (lo, hi) = (past.0.min(next.0).min(V3::ZERO), past.1.max(next.1).max(V3::ZERO));
         let mut neighbors = std::mem::take(&mut self.ws.neighbors);
         let is_valid = neighbors.anchor.is_some_and(|anchor| {
-            let moved = Field::past(&anchor, pos12).bound(region);
+            let back = Field::past(&anchor, pos12).range(region);
             let turned = anchor.rotation.angle_between(pos12.rotation);
-            moved + pad + motion <= neighbors.slack && turned + self.tolerance <= neighbors.turn
+            let reach = Reach { lo: lo - back.1, hi: hi - back.0, slack: pad };
+            neighbors.reach.contains(&reach) && turned + self.tolerance <= neighbors.turn
         });
         if !is_valid {
             let foresight = (FORESIGHT * motion).clamp(MIN_FORESIGHT, MAX_FORESIGHT);
-            let limits = (pad + motion + foresight, self.tolerance + MAX_TURN);
+            let foresight = if motion > MAX_FORESIGHT { 0.0 } else { foresight };
+            let limits = (Reach { lo, hi, slack: pad + foresight }, self.tolerance + MAX_TURN);
             neighbors.find(m1, m2, pos12, limits, &mut self.ws.stack);
         }
 
@@ -715,11 +757,13 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32, reach: f
     (nearest <= limit).then_some(nearest > reach)
 }
 
-/// Whether the projection of the point on the plane of the triangle is inside of it or not farther than given from it.
-fn is_above(p: V3, tri: &[V3; 3], n: V3, far: f32) -> bool {
+/// Whether the projection of the point on the plane of the triangle is inside of it or not farther than given from it. The
+/// distance depends on the direction, and it is multiplied by the length of the vector.
+fn is_above(p: V3, tri: &[V3; 3], n: V3, far: impl Fn(V3) -> f32) -> bool {
     (0..3).all(|i| {
         let out = (tri[(i + 1) % 3] - tri[i]).cross(n);
-        (p - tri[i]).dot(out) <= far * out.length()
+        let distance = (p - tri[i]).dot(out);
+        distance <= 0.0 || distance <= far(out)
     })
 }
 
