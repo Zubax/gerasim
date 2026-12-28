@@ -27,6 +27,13 @@ pub const FIXED: u32 = u32::MAX;
 const MAX_ITERATIONS: usize = 40;
 /// How many times the loads and the friction limits may be updated.
 const MAX_PASSES: usize = 4;
+/// The parts of the previous impulse of a contact that are expected again. The one along the normal lags behind the
+/// displacement that causes it, so the bodies would wobble on their contacts if it was more than 0.8, considering how
+/// quickly the position errors are eliminated. The friction does not have this problem, and the bodies would creep
+/// without it. If either was one, the parts that are wedged between others because of the errors of the meshes would be
+/// pressed harder and harder.
+const NORMAL_MEMORY: f64 = 0.75;
+const FRICTION_MEMORY: f64 = 0.95;
 /// If the part of the error of a contact that remains after a pass is larger than this, its stiffness is increased.
 const SLOW_PROGRESS: f64 = 0.1;
 const STIFFENING: f64 = 30.0;
@@ -212,7 +219,8 @@ impl Solver {
             }
             let normal = c.impulse.dot(c.normal).max(0.0);
             let limit = c.friction * normal;
-            let tangent = (c.impulse - c.normal * c.impulse.dot(c.normal)).clamp_length_max(limit);
+            let tangent = (c.impulse - c.normal * c.impulse.dot(c.normal)) * FRICTION_MEMORY;
+            let (normal, tangent) = (normal * NORMAL_MEMORY, tangent.clamp_length_max(limit));
             let error = c.speed - relative(&self.velocities, c).dot(c.normal);
             self.loads.push(Load { normal, tangent, limit, error, exact: 1.0 });
             self.ends.push(c.bodies.map(|b| b.min(bodies.len() as u32)));

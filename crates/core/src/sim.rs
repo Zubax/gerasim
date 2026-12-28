@@ -30,9 +30,6 @@ const FRICTION: f64 = 0.3;
 /// Stiffness of the contacts relative to the masses that they have to stop or to carry. This is the inverse of the
 /// fraction of the relative motion that remains after a pass of the solver, which corrects the rest later.
 const CONTACT_STIFFNESS: f64 = 200.0;
-/// The part of the load of a contact that is expected at the next step. If it was one, the parts that are wedged
-/// between others because of the errors of the meshes would be pressed harder and harder.
-const LOAD_MEMORY: f64 = 0.95;
 /// Speed that a contact may give to the bodies if its load suddenly disappears, mm/s.
 const MAX_REBOUND: f64 = 1.0;
 /// Error of the contacts over a step that is worth updating their loads, mm.
@@ -1334,7 +1331,7 @@ impl Sim {
                     speed: speed - arc,
                     friction: FRICTION,
                     stiffness,
-                    impulse: (force * (LOAD_MEMORY * dt)).clamp_length_max(stiffness * MAX_REBOUND),
+                    impulse: (force * dt).clamp_length_max(stiffness * MAX_REBOUND),
                 });
             }
         }
