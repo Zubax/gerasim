@@ -59,6 +59,7 @@ export class Navigation {
   depthBehind: () => number = () => 0;
   private readonly cameras = [new PerspectiveCamera(FIELD, 1, NEAR, FAR), new OrthographicCamera()] as const;
   private current: PerspectiveCamera | OrthographicCamera = this.cameras[0];
+  private readonly outer = new OrthographicCamera();
   /** The scale of the orthographic projection is that of the perspective one at this distance, mm. */
   private distance = 1;
   /** Finds what is visible at the given point of the window; the ground is not included. */
@@ -114,6 +115,19 @@ export class Navigation {
     this.onChange();
   }
 
+  /** A camera that sees the same, but nothing is behind it. */
+  get outside(): PerspectiveCamera | OrthographicCamera {
+    const { current, outer } = this;
+    if (current instanceof PerspectiveCamera) return current;
+    const { top, right, bottom, left, near, far, position, quaternion } = current;
+    Object.assign(outer, { top, right, bottom, left, near: 0, far: far - near });
+    outer.position.copy(position).addScaledVector(this.direction, near);
+    outer.quaternion.copy(quaternion);
+    outer.updateProjectionMatrix();
+    outer.updateMatrixWorld();
+    return outer;
+  }
+
   private get direction(): Vector3 {
     return this.camera.getWorldDirection(new Vector3());
   }
@@ -135,7 +149,9 @@ export class Navigation {
 
   /** Distance to the center of the view from which a box of the given size, centered there, is entirely visible. */
   distanceToFit(p: Vector3): number {
-    return p.z + (2 * Math.max(Math.abs(p.y), Math.abs(p.x) / this.aspect)) / HEIGHT;
+    const distance = (2 * Math.max(Math.abs(p.y), Math.abs(p.x) / this.aspect)) / HEIGHT;
+    // The size does not depend on the depth if the projection is orthographic.
+    return this.orthographic ? distance : p.z + distance;
   }
 
   /** Makes the matrices of the camera up to date. */

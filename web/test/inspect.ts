@@ -553,6 +553,35 @@ await run(4183, async (page, url) => {
   check((await everything()) === states[0], "it can be undone again");
   await page.keyboard.press("Escape");
 
+  // Something that turns out to change nothing does not affect what can be done again.
+  const base = await place([50, 5, 4]);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(base.x, base.y);
+  await page.keyboard.up("Shift");
+  await page.waitForTimeout(200);
+  check((await page.isEnabled("#redo")) && (await page.isDisabled("#undo")), "a fixed part cannot be picked up, which is not a step");
+  const handles = () => page.locator("#cuts li.selected").count();
+  await page.locator("#cuts input").fill("-6");
+  await page.keyboard.press("Enter");
+  check((await handles()) === 1, "the cut can be moved further");
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(200);
+  check((await handles()) === 1, "it still can after undoing the movement");
+  await page.keyboard.press("Escape");
+  // The size of the first feature is undone together with its selection.
+  const count = (await measurements()).length;
+  await page.keyboard.press("m");
+  await click([20, 0, 4]);
+  await expectMeasured(count + 1, "60 mm", "an edge");
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(200);
+  check((await measurements()).length === count, "the measurement is undone");
+  await click([60, 20, 4]);
+  await expectMeasured(count + 1, "70 mm", "the next click begins another measurement");
+  await page.keyboard.press("m");
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(200);
+
   // The parts fall apart, and the measurements follow them.
   await page.keyboard.press("Space");
   await row("pin").click();

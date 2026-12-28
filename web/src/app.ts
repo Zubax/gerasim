@@ -72,6 +72,8 @@ class Signal<T extends unknown[] = []> {
 export const structureChanged = new Signal();
 /** The look, the selection, or the properties of something have changed. */
 export const stateChanged = new Signal();
+/** Something to be displayed has been added to the parts of the file. */
+export const detailsAdded = new Signal<[Source, RenderMesh]>();
 /** The body is about to disappear, or to be fixed or hidden. */
 export const bodyDisturbed = new Signal<[Body]>();
 
@@ -153,11 +155,17 @@ export function registerBody(body: Body, mask = new Uint32Array(body.parts.lengt
 export function addDetails(source: Source, mesh: RenderMesh): void {
   const owners = new Set(rangesOf(mesh).map(({ part }) => source.owners[part]));
   for (const body of owners) {
-    const own = body && extractParts(mesh, new Set(body.parts));
-    if (!own) continue;
-    body.render.push({ mesh: own, detail: true });
-    viewer.addMesh(body.id, own, true);
+    const own = body && addDetail(body, mesh);
+    if (own) viewer.addMesh(body.id, own, true);
   }
+  detailsAdded.emit(source, mesh);
+}
+
+/** Leaves only what belongs to the body; returns nothing if there is nothing. */
+export function addDetail(body: Body, mesh: RenderMesh): RenderMesh | null {
+  const own = extractParts(mesh, new Set(body.parts));
+  if (own) body.render.push({ mesh: own, detail: true });
+  return own;
 }
 
 export function removeBodies(removed: Body[]): void {

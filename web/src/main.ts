@@ -211,8 +211,10 @@ function setUpKeyboard(): void {
       if (!e.repeat) byId(code === "KeyS" ? "save" : "open").click();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && (code === "KeyZ" || code === "KeyY") && !isTyping(e) && !isBlocked()) {
+    // The previous step may be in progress, which blocks everything else.
+    if ((e.ctrlKey || e.metaKey) && (code === "KeyZ" || code === "KeyY") && !isTyping(e) && !document.querySelector(":modal")) {
       e.preventDefault();
+      closeMenu();
       afterClicks(code === "KeyY" || e.shiftKey ? COMMANDS.redo : COMMANDS.undo);
       return;
     }

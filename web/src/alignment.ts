@@ -1,7 +1,7 @@
 // Aligns the plane of a cut that is being moved with the axes of the world and with the flat faces of the parts.
 
 import { Matrix3, Matrix4, type Object3D, Quaternion, Vector3 } from "three/webgpu";
-import { type PartSet, viewer } from "./app.ts";
+import { type PartSet, opacityAt, viewer } from "./app.ts";
 import { surfaceOf } from "./features.ts";
 import { type ItemMesh, type Vec3, areaOf } from "./model.ts";
 import { sourceMatrix } from "./snapping.ts";
@@ -39,13 +39,13 @@ function facesOf(mesh: ItemMesh) {
   return faces;
 }
 
-/** The faces of the given parts that a plane can be aligned with, the largest first. */
+/** The visible faces of the given parts that a plane can be aligned with, the largest first. */
 export function findFaces(parts: PartSet): Face[] {
   const faces = [...parts].flatMap(([source, set]) =>
     [...set].flatMap((part) => {
       const [body, { item, matrix }] = [source.owners[part], source.parts[part]!];
       const mesh = source.items.get(item);
-      if (!body || !mesh) return [];
+      if (!body || !mesh || !opacityAt(source, part)) return [];
       const place = sourceMatrix(body).multiply(new Matrix4().fromArray(matrix));
       const turn = new Matrix3().getNormalMatrix(place);
       const scale = Math.cbrt(Math.abs(place.determinant())) ** 2;

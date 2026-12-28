@@ -12,7 +12,7 @@ import type { MateKind, RenderMesh, SourceData } from "./protocol.ts";
 
 export const EXTENSION = ".gerasim";
 /** To be incremented with every change of the format; the older files are not supported. */
-const VERSION = 3;
+const VERSION = 4;
 
 export interface Scene {
   sources: SavedSource[];

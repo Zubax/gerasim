@@ -83,7 +83,8 @@ arrow.addEventListener("axis-changed", () => {
   rings.enabled = arrow.axis === null;
   rings.axis = null;
 });
-viewer.beforeRender.push(() => controls.forEach((c) => (c.camera = viewer.camera)));
+// They cannot be reached if they are behind the camera, which is possible in the orthographic projection.
+viewer.beforeRender.push(() => controls.forEach((c) => (c.camera = viewer.navigation.outside)));
 // The camera must not move together with the cut.
 controls.forEach((c) => c.addEventListener("dragging-changed", () => viewer.navigation.cancel()));
 rings.addEventListener("dragging-changed", () => (arrow.enabled = !rings.dragging));
@@ -333,6 +334,14 @@ export function saveCuts(indexOf: (source: Source) => number) {
 }
 
 export type SavedCuts = ReturnType<typeof saveCuts>;
+
+/** The handle stays at the same cut. */
+export function replaceCuts(saved: SavedCuts, sources: Source[]): void {
+  const name = active?.name;
+  removeCuts();
+  restoreCuts(saved, sources);
+  activate(cuts.find((c) => c.name === name) ?? null);
+}
 
 export function restoreCuts(saved: SavedCuts, sources: Source[]): void {
   for (const { name, normal, point, parts, enabled } of saved) {

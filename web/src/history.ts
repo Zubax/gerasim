@@ -1,7 +1,7 @@
 // Undo and redo. Whatever the user is about to change is remembered in advance.
 
-import { type Source, inOrder, isSettled, refresh, sources } from "./app.ts";
-import { type SavedCuts, removeCuts, restoreCuts, saveCuts } from "./cuts.ts";
+import { type Source, addDetail, bodies, detailsAdded, inOrder, isSettled, refresh, sources } from "./app.ts";
+import { type SavedCuts, replaceCuts, saveCuts } from "./cuts.ts";
 import { release } from "./holding.ts";
 import { type SavedMeasurements, removeMeasurements, restoreMeasurements, saveMeasurements } from "./measuring.ts";
 import { byId, toast } from "./ui.ts";
@@ -45,7 +45,7 @@ const textOf = ({ files, ...rest }: Look) => JSON.stringify([files.map(({ source
 export function checkpoint(what: "look" | "world", { key, inTask = false }: { key?: string; inTask?: boolean } = {}): () => void {
   const last = past.at(-1);
   const time = performance.now();
-  future.length = 0;
+  const undone = future.splice(0);
   if (key && last?.key === key && time - last.time < PAUSE) {
     last.time = time;
     return () => {};
@@ -59,7 +59,9 @@ export function checkpoint(what: "look" | "world", { key, inTask = false }: { ke
   if (past.length > MAX_STEPS) past.shift();
   update();
   return () => {
-    if (past.at(-1) === step) past.pop();
+    if (past.at(-1) !== step) return;
+    past.pop();
+    future.push(...undone);
     update();
   };
 }
@@ -81,12 +83,16 @@ function travel(from: Step[], to: Step[]): Promise<void> {
     while (step && !step.world && textOf(step.look) === now) step = from.pop();
     if (step) {
       to.push({ look: captureLook(), world: step.world && capture(), key: undefined, time: 0 });
+      // Whatever the user does would affect the bodies that are being replaced.
+      document.body.inert = step.world !== null;
       try {
         if (step.world) await bringBack(step.world);
         restoreLook(step.look);
       } catch (error) {
         clearHistory();
         toast(`Cannot undo: ${(error as Error).message}`);
+      } finally {
+        document.body.inert = false;
       }
     }
     update();
@@ -100,8 +106,7 @@ function restoreLook({ files, cuts, measurements }: Look): void {
   const isSameList = present.files.length === files.length && present.files.every(({ source }, i) => source === list[i]);
   for (const { source, opacity, hidden } of files) Object.assign(source, { opacity: [...opacity], hidden: [...hidden] });
   if (!isSameList || !isSame(present.cuts, cuts)) {
-    removeCuts();
-    restoreCuts(cuts, list);
+    replaceCuts(cuts, list);
   }
   if (!isSameList || !isSame(present.measurements, measurements)) {
     removeMeasurements();
@@ -109,6 +114,13 @@ function restoreLook({ files, cuts, measurements }: Look): void {
   }
   refresh();
 }
+
+// The bodies that have been removed or divided get them too, because they may be brought back.
+detailsAdded.connect((source, mesh) => {
+  const known = [...past, ...future].flatMap((step) => step.world?.bodies.map(({ body }) => body) ?? []);
+  const gone = [...new Set(known)].filter((body) => body.source === source && bodies.get(body.id) !== body);
+  gone.forEach((body) => addDetail(body, mesh));
+});
 
 function update(): void {
   byId<HTMLButtonElement>("undo").disabled = !past.length;

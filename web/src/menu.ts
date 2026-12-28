@@ -12,7 +12,7 @@ import {
   toggleVisible,
   wholeBodies,
 } from "./actions.ts";
-import { opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
+import { numSelections, opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import { addCut } from "./cuts.ts";
 import { el } from "./ui.ts";
@@ -38,7 +38,7 @@ export function opacitySlider(): HTMLElement {
   const value = el("span", { className: "unit" }, `${input.value}%`);
   input.oninput = () => {
     value.textContent = `${input.value}%`;
-    checkpoint("look", { key: "opacity" });
+    checkpoint("look", { key: `opacity ${numSelections}` });
     setOpacity(partSet(selection.values()), input.valueAsNumber / 100);
   };
   return el("label", { className: "opacity" }, el("span", null, "Opacity"), input, value);
@@ -72,7 +72,7 @@ export function openMenu(x: number, y: number): void {
     menu.append(opacitySlider(), visibility, translucency, item("Isolate", "I", () => isolate()));
   }
   menu.append(item("Show all", "Shift+H", showAll), line());
-  if (parts.size) menu.append(item("Cut", "6", addCut));
+  if (parts.size) menu.append(item("Cut", "C", addCut));
   menu.append(item("Fit", "F", () => fit()));
   if (whole.length) {
     menu.append(line());

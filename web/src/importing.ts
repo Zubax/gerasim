@@ -1,7 +1,7 @@
 // Turns STEP files into bodies.
 
 import kernelUrl from "occt-wasm/dist/occt-wasm.wasm?url";
-import { type Source, addBody, addDetails, addSource, bodies, physics, structureChanged, viewer } from "./app.ts";
+import { type Source, addBody, addDetails, addSource, bodies, inOrder, physics, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import { isPaused, updatePoses } from "./playback.ts";
 import type { ImportEvent, ImportRequest } from "./protocol.ts";
@@ -99,19 +99,22 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
           const { extent } = data;
           const { items, parts, tolerance } = data.source;
           const plans = data.bodies.map((b) => ({ parts: b.parts.map((p) => parts[p]!), mass }));
-          const cancel = checkpoint("world");
-          const created = await physics.call.addBodies(items, plans, extent, tolerance, at).catch((error) => {
-            cancel();
-            throw error;
-          });
           const isFirst = bodies.size === 0;
-          source = addSource(data.source);
-          created.forEach((c, i) => {
-            const plan = data.bodies[i]!;
-            const render = plan.render.map((mesh) => ({ mesh, detail: false }));
-            if (c) addBody({ ...c, source: source!, parts: plan.parts, render, fixed: false });
+          const created = await inOrder(async () => {
+            const cancel = checkpoint("world", { inTask: true });
+            const created = await physics.call.addBodies(items, plans, extent, tolerance, at).catch((error) => {
+              cancel();
+              throw error;
+            });
+            source = addSource(data.source);
+            created.forEach((c, i) => {
+              const plan = data.bodies[i]!;
+              const render = plan.render.map((mesh) => ({ mesh, detail: false }));
+              if (c) addBody({ ...c, source: source!, parts: plan.parts, render, fixed: false });
+            });
+            structureChanged.emit();
+            return created;
           });
-          structureChanged.emit();
           // The solids that have no mesh are counted already.
           const failed = data.failed + data.bodies.filter((b, i) => b.parts.length && !created[i]).length;
           if (failed) toast(`${file.name}: ${failed} solids failed to import`);

@@ -87,6 +87,9 @@ function makeTool() {
   /** Its own size is displayed until something else is picked, or for good if nothing is. */
   let first: (Picked & { size: Entry | null }) | null = null;
   let hovered: Picked | null = null;
+  /** Its size may have been removed from the list, or the parts may have become other bodies. */
+  const isLost = ({ anchor, body }: Picked) => !isShown(anchor) || anchor.source.owners[anchor.part] !== body;
+  const isFirstLost = () => first !== null && (isLost(first) || (first.size !== null && !entries.has(first.size)));
   const leave = () => {
     hovered?.clear();
     hovered = null;
@@ -117,7 +120,7 @@ function makeTool() {
     async click(x: number, y: number) {
       const anchor = await snap(x, y);
       if (!isActive(self) || !anchor || !isShown(anchor)) return;
-      if (!first || !isPresent(first.anchor)) {
+      if (!first || isFirstLost()) {
         first?.clear();
         checkpoint("look");
         first = { ...pick(anchor, PICKED), size: compute([anchor]) && addMeasurement([anchor]) };
@@ -139,10 +142,9 @@ function makeTool() {
       first = null;
     },
     check() {
-      const isLost = ({ anchor, body }: Picked) => !isShown(anchor) || anchor.source.owners[anchor.part] !== body;
       const wasHovered = hovered !== null;
       if (hovered && isLost(hovered)) leave();
-      if (first && isLost(first)) self.stop();
+      if (isFirstLost()) self.stop();
       else if (hovered || !wasHovered) return;
       show(null);
     },

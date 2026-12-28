@@ -175,8 +175,9 @@ const api: PhysicsApi = {
       bodies.forEach(({ mass, state, fixed }, i) => {
         const id = ids[i]!;
         world.set_mass(id, mass, true);
-        world.set_state(id, new Float64Array(state));
+        // This stops the body.
         world.set_fixed(id, fixed);
+        world.set_state(id, new Float64Array(state));
       });
       const mateIds = mates.map((m) => {
         const [mated, obstacles] = [m.bodies, m.obstacles].map((list) => list.map((i) => ids[i]));

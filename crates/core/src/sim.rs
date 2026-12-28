@@ -743,9 +743,17 @@ impl Sim {
         pairs.map(|(key, pair)| (*key, pair.history())).filter(|(_, history)| !history.is_empty())
     }
 
-    /// Has to be used after everything else has been restored. The first identifier is less than the second.
+    /// Has to be used after everything else has been restored. The order of the bodies may have changed since then.
     pub fn restore_contacts(&mut self, key: [BodyId; 2], history: impl Iterator<Item = (V3, V3, f32)>) {
-        self.pairs.insert(key, Pair::from_history(history));
+        let [first, second] = key;
+        if first < second {
+            self.pairs.insert(key, Pair::from_history(history));
+        } else if let [Some(a), Some(b)] = key.map(|id| self.body(id)) {
+            let pose = Self::relative(b.past, a.past);
+            let swapped = history.map(|(p, n, dist)| (pose.point(p + n * dist), -(pose.rotation * n), dist));
+            let pair = Pair::from_history(swapped);
+            self.pairs.insert([second, first], pair);
+        }
     }
 
     pub fn is_idle(&self) -> bool {

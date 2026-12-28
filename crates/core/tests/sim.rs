@@ -2410,6 +2410,34 @@ fn split_body_keeps_contacts() {
     }
 }
 
+/// A support that has been removed and added again supports the same as before.
+#[test]
+fn contacts_can_be_restored_in_another_order() {
+    let mut sim = Sim::default();
+    let add_plate = |sim: &mut Sim| {
+        let plate = sim.add_body(block(60.0, 60.0, 1.0), PLASTIC, D3::Z * 40.0).unwrap();
+        sim.set_fixed(plate, true);
+        plate
+    };
+    let plate = add_plate(&mut sim);
+    let mut tip = block(10.0, 10.0, 10.0);
+    tip[0].verts.iter_mut().filter(|v| v.z < 0.0).for_each(|v| *v *= V3::new(0.1, 0.1, 1.0));
+    let tip = sim.add_body(tip, PLASTIC, D3::Z * 45.6).unwrap();
+    run(&mut sim, 0.5);
+    let depth = 0.02;
+    let history: Vec<_> = sim.contact_history().collect();
+    assert_eq!(history[0].0, [plate, tip]);
+    sim.remove_body(plate);
+    let plate = add_plate(&mut sim);
+    sim.set_pose(tip, position(&sim, tip) - D3::Z * depth, sim.body(tip).unwrap().rotation);
+    for (_, contacts) in history {
+        let deeper = contacts.into_iter().map(|(p, n, dist)| (p, n, dist - depth as f32));
+        sim.restore_contacts([plate, tip], deeper);
+    }
+    run(&mut sim, 1.0);
+    assert!(position(&sim, tip).z > 45.4, "{}", position(&sim, tip));
+}
+
 /// The solid that the ray begins in is not visible, unless it is hollow.
 #[test]
 fn rays_leave_solids() {
