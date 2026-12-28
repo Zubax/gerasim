@@ -26,7 +26,17 @@ const MAX_SPEED: f64 = 5.0e3;
 const MAX_SPIN: f64 = 96.0;
 const FRICTION: f64 = 0.3;
 
-/// Penetration caused by the weight of everything that interacts, mm, divided by `RECOVERY`.
+/// Stiffness of the contacts relative to the masses that they have to stop or to carry. This is the inverse of the
+/// fraction of the relative motion that remains after a pass of the solver, which corrects the rest later.
+const CONTACT_STIFFNESS: f64 = 200.0;
+/// The part of the load of a contact that is expected at the next step. If it was one, the parts that are wedged
+/// between others because of the errors of the meshes would be pressed harder and harder.
+const LOAD_MEMORY: f64 = 0.95;
+/// Speed that a contact may give to the bodies if its load suddenly disappears, mm/s.
+const MAX_REBOUND: f64 = 1.0;
+/// Error of the contacts over a step that is worth updating their loads, mm.
+const CONTACT_ERROR: f64 = 1.0e-3;
+/// Displacement of the mates under the weight of everything that interacts, mm, divided by `RECOVERY`.
 const SAG: f64 = 2.5e-4;
 /// Number of steps over which the position errors are eliminated.
 const RECOVERY: f64 = 4.0;
@@ -1239,10 +1249,11 @@ impl Sim {
             .filter_map(|&id| self.body(id))
             .map(|b| Free { mass: b.mass, inertia: b.inertia(), velocity: b.free.0, spin: b.free.1 })
             .collect();
+        let inverse: Vec<DMat3> = free.iter().map(|b| b.inertia.inverse()).collect();
         let slot_of = |id: BodyId| if id == GROUND { FIXED } else { slot[id as usize] };
         let mass: f64 = free.iter().map(|b| b.mass).sum();
         let dt = self.dt;
-        // It must not depend on the division of the step, otherwise the contacts would be too soft at the very
+        // It must not depend on the division of the step, otherwise the mates would be too soft at the very
         // moment of an impact.
         let stiffness = mass * GRAVITY / SAG / (RATE * RATE);
 
@@ -1250,21 +1261,33 @@ impl Sim {
         for key in keys {
             let Some(a) = self.body(key[0]) else { continue };
             let coms = key.map(|id| self.body(id).map_or(D3::ZERO, Body::com));
+            let bodies = key.map(slot_of);
             for c in &self.pairs[key].contacts {
                 let normal = a.rotation * c.n.as_dvec3();
                 let point = a.point(c.p1) + normal * (c.dist as f64 * 0.5);
+                let arms = coms.map(|c| point - c);
                 let arc = |k: usize| self.body(key[k]).map_or(D3::ZERO, |b| b.arc(point, dt));
                 let arc = (arc(1) - arc(0)).dot(normal) / dt;
                 let dist = c.dist as f64;
                 let speed = if dist > 0.0 { -dist / dt } else { (-dist / (dt * RECOVERY)).min(PUSH_SPEED) };
+                let mobility = |k: usize| {
+                    free.get(bodies[k] as usize).map_or(0.0, |b| {
+                        let turn = arms[k].cross(normal);
+                        1.0 / b.mass + turn.dot(inverse[bodies[k] as usize] * turn)
+                    })
+                };
+                let force = a.rotation * c.force;
+                let carried = force.dot(normal) / GRAVITY;
+                let inertial = 1.0 / (mobility(0) + mobility(1));
+                let stiffness = CONTACT_STIFFNESS * carried.clamp(inertial.min(mass), mass);
                 contacts.push(solver::Contact {
-                    bodies: key.map(slot_of),
-                    arms: coms.map(|c| point - c),
+                    bodies,
+                    arms,
                     normal,
                     speed: speed - arc,
                     friction: FRICTION,
-                    impulse: c.impulse,
-                    total: D3::ZERO,
+                    stiffness,
+                    impulse: (force * (LOAD_MEMORY * dt)).clamp_length_max(stiffness * MAX_REBOUND),
                 });
             }
         }
@@ -1288,19 +1311,21 @@ impl Sim {
 
         let guess: Vec<[D3; 2]> =
             ids.iter().filter_map(|&id| self.body(id)).map(|b| [b.velocity, b.spin]).collect();
-        let stats = self.solver.solve(&mut free, &mut contacts, &rows, stiffness, &guess);
+        let stats = self.solver.solve(&mut free, &mut contacts, &rows, CONTACT_ERROR / dt, &guess);
         self.stats.iterations += stats.iterations;
         self.stats.converged &= stats.converged;
         self.num_contacts += contacts.len();
 
         let mut solved = contacts.iter();
         for key in keys {
+            let to_local = self.body(key[0]).map_or(DQuat::IDENTITY, |a| a.rotation.conjugate());
             let pair = self.pairs.get_mut(key).unwrap();
             (pair.force, pair.torque) = Default::default();
             for (c, s) in pair.contacts.iter_mut().zip(&mut solved) {
-                c.impulse = s.impulse;
-                pair.force += s.total / dt;
-                pair.torque += s.arms[1].cross(s.total) / dt;
+                let force = s.impulse / dt;
+                c.force = to_local * force;
+                pair.force += force;
+                pair.torque += s.arms[1].cross(force);
             }
         }
         for (&id, f) in ids.iter().zip(&free) {
@@ -1395,7 +1420,7 @@ impl Sim {
         let movable = |key: &[BodyId; 2]| key.iter().any(|&id| self.body(id).is_some_and(Body::dynamic));
         for (key, pair) in self.pairs.iter().filter(|(key, _)| movable(key)) {
             let Some(body) = self.body(key[0]) else { continue };
-            for c in pair.contacts.iter().filter(|c| c.impulse > 0.0) {
+            for c in pair.contacts.iter().filter(|c| c.is_loaded()) {
                 out.extend(body.point(c.p1).as_vec3().to_array());
             }
         }

@@ -109,8 +109,14 @@ pub struct Contact {
     pub dist: f32,
     /// Identifiers of the features in contact, stable between the steps.
     pub fid: [u32; 2],
-    /// Normal impulse; the solver leaves it here to be used as the initial guess at the next step.
-    pub impulse: f64,
+    /// Force acting on the second shape, in the frame of the first one. It is expected to be the same at the next step.
+    pub force: glam::DVec3,
+}
+
+impl Contact {
+    pub fn is_loaded(&self) -> bool {
+        self.force != glam::DVec3::ZERO
+    }
 }
 
 /// Everything is in the frame of the first shape; the normal points from the first to the second.
@@ -499,7 +505,7 @@ impl Query<'_> {
         ws.candidates.dedup_by_key(|c| c.fid);
         let mut old = std::mem::take(&mut ws.contacts);
         old.sort_unstable_by_key(|c| c.fid);
-        let previous = |fid| old.binary_search_by_key(&fid, |c| c.fid).ok().map(|i| old[i].impulse);
+        let previous = |fid| old.binary_search_by_key(&fid, |c| c.fid).ok().map(|i| old[i].is_loaded());
         if again {
             ws.contacts.extend(&old);
         }
@@ -527,17 +533,17 @@ impl Query<'_> {
         for (normal, members) in &ws.clusters[..num] {
             for i in extremes(&ws.candidates, members, *normal, |c| previous(c.fid).is_some()) {
                 let Candidate { p1, n, dist, fid, .. } = ws.candidates[i as usize];
-                let impulse = previous(fid);
-                if !(again && impulse.is_some()) && impulse.is_none_or(|x| x <= 0.0) {
-                    ws.contacts.push(Contact { p1, n, dist, fid, impulse: 0.0 });
+                let loaded = previous(fid);
+                if !(again && loaded.is_some()) && loaded != Some(true) {
+                    ws.contacts.push(Contact { p1, n, dist, fid, force: glam::DVec3::ZERO });
                 }
             }
         }
         if !again {
-            for c in old.iter().filter(|c| c.impulse > 0.0) {
+            for c in old.iter().filter(|c| c.is_loaded()) {
                 if let Ok(i) = ws.candidates.binary_search_by_key(&c.fid, |c| c.fid) {
                     let Candidate { p1, n, dist, fid, .. } = ws.candidates[i];
-                    ws.contacts.push(Contact { p1, n, dist, fid, impulse: c.impulse });
+                    ws.contacts.push(Contact { p1, n, dist, fid, force: c.force });
                 }
             }
         }
@@ -809,7 +815,7 @@ impl Pair {
             let Some((depth, i)) = worst else { continue };
             let Candidate { p1, n, dist, fid, .. } = self.candidates[i as usize];
             if depth > VIOLATION && !self.contacts.iter().any(|c| c.fid == fid) {
-                self.contacts.push(Contact { p1, n, dist, fid, impulse: 0.0 });
+                self.contacts.push(Contact { p1, n, dist, fid, force: glam::DVec3::ZERO });
                 added = true;
             }
         }
