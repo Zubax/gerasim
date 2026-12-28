@@ -5,11 +5,10 @@ import { type Body, type Source, bodyDisturbed, structureChanged, viewer } from 
 import { showFace } from "./faces.ts";
 import { type Mark, makeMark } from "./marks.ts";
 import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
-import type { Vec3 } from "./model.ts";
+import { type Vec3, subtract } from "./model.ts";
 import { type Anchor, moveShape, snap, sourceMatrix } from "./snapping.ts";
 import { isActive, latest, useTool } from "./tools.ts";
 import { byId, el, iconButton, prompt, toast } from "./ui.ts";
-import { subtract } from "./model.ts";
 import { angleBetween } from "./features.ts";
 
 interface Entry {
@@ -184,13 +183,13 @@ function update(entry: Entry): void {
   const [span, corner] = [result.span, result.corner];
   const arc = corner ? arcOf(corner) : [];
   mark.set([...(span ? [span] : []), ...(corner ? [[corner[1], corner[0], corner[2]], arc] : [])], span ?? []);
-  const middle = arc[arc.length >> 1] ?? (span && span[0].map((x, k) => (x + span[1][k]!) / 2)) ?? compute1(anchors[0]);
+  const middle = arc[arc.length >> 1] ?? (span && span[0].map((x, k) => (x + span[1][k]!) / 2)) ?? pointOf(anchors[0]);
   at.set(...(middle as Vec3));
 }
 
 const isRound = (a: Anchor) => a.shape.kind === "circle" || (a.shape.kind === "line" && a.shape.radius !== undefined);
 
-function compute1(a: Anchor): Vec3 {
+function pointOf(a: Anchor): Vec3 {
   return moveShape(a.shape, sourceMatrix(a.source.owners[a.part]!)).point;
 }
 
@@ -212,7 +211,9 @@ viewer.beforeRender.push(() => {
     update(entry);
     if (entry.label.hidden) continue;
     const p = entry.at.clone().project(viewer.camera);
-    entry.label.style.visibility = p.z < 1 && p.z > -1 ? "" : "hidden";
+    // Otherwise it would be displayed at the opposite side.
+    const isInFront = entry.at.clone().applyMatrix4(viewer.camera.matrixWorldInverse).z < 0;
+    entry.label.style.visibility = isInFront ? "" : "hidden";
     entry.label.style.translate = `calc(${((p.x + 1) / 2) * width}px - 50%) calc(${((1 - p.y) / 2) * height}px - 50%)`;
   }
 });

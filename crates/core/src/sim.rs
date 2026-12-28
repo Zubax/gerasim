@@ -480,9 +480,6 @@ impl Sim {
                 }
             }
         }
-        for mate in self.mates.iter_mut().flatten().filter(|m| m.obstacles.contains(&id)) {
-            mate.obstacles.extend(&ids);
-        }
         self.remove_body(id);
         Ok(ids)
     }

@@ -8,22 +8,23 @@ import {
   bodyDisturbed,
   divide,
   divisionOf,
+  hide,
   itemOf,
   keyOf,
   opacityOf,
   partSet,
   physics,
   refresh,
-  removeBody,
+  removeBodies,
   select,
   selection,
   setOpacity,
+  show,
   viewer,
 } from "./app.ts";
-import { addCut } from "./cuts.ts";
 import { toast } from "./ui.ts";
 
-/** Opacity of the parts that are shown but not in the way. */
+/** Opacity of the parts that one can see through. */
 export const TRANSLUCENT = 0.3;
 
 const current = (): PartSet => partSet(selection.values());
@@ -34,28 +35,26 @@ export function wholeBodies(parts = current()): Body[] {
 }
 
 export function toggleVisible(parts = current()): void {
-  setOpacity(parts, opacityOf(parts) > 0 ? 0 : 1);
+  if (opacityOf(parts) > 0) hide(parts);
+  else show(parts);
 }
 
 export function toggleTranslucent(parts = current()): void {
   setOpacity(parts, opacityOf(parts) === 1 ? TRANSLUCENT : 1);
 }
 
-/** The translucent parts stay so. */
 export function showAll(): void {
-  const hidden = [...allParts()].map(([s, set]) => [s, new Set([...set].filter((p) => s.opacity[p] === 0))] as const);
-  setOpacity(new Map(hidden), 1);
+  show(allParts());
 }
 
 /** Hides everything else. */
 export function isolate(parts = current()): void {
   const others = [...allParts()].map(([s, set]) => [s, new Set([...set].filter((p) => !parts.get(s)?.has(p)))] as const);
-  if (opacityOf(parts) === 0) setOpacity(parts, 1);
-  setOpacity(new Map(others), 0);
+  if (opacityOf(parts) === 0) show(parts);
+  hide(new Map(others));
 }
 
-export function fit(): void {
-  const parts = current();
+export function fit(parts = current()): void {
   const boxes = bodiesOf(parts).flatMap((body) => viewer.boxes(body.id, parts.get(body.source)));
   viewer.fit(boxes.length ? boxes : undefined);
 }
@@ -72,7 +71,7 @@ export function toggleFixed(bodies = wholeBodies()): void {
 }
 
 export function removeSelected(): void {
-  wholeBodies().forEach(removeBody);
+  removeBodies(wholeBodies());
 }
 
 export function canDivide(body: Body): boolean {
@@ -98,8 +97,4 @@ export async function divideSelected(): Promise<void> {
   } finally {
     chosen.forEach((b) => dividing.delete(b));
   }
-}
-
-export function cutSelected(): void {
-  addCut();
 }

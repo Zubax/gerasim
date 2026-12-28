@@ -1,6 +1,6 @@
 // The panel on the left: the tree of the parts and the properties of what is selected.
 
-import { canDivide, divideSelected, removeSelected, toggleFixed, wholeBodies } from "./actions.ts";
+import { canDivide, divideSelected, fit, removeSelected, toggleFixed, toggleVisible, wholeBodies } from "./actions.ts";
 import {
   type Body,
   type Item,
@@ -13,11 +13,9 @@ import {
   physics,
   select,
   selection,
-  setOpacity,
   sources,
   stateChanged,
   structureChanged,
-  viewer,
   bodiesOf,
 } from "./app.ts";
 import { icon } from "./icons.ts";
@@ -60,10 +58,7 @@ function build(): void {
       if (!expanded.delete(key)) expanded.add(key);
       build();
     };
-    const eye = iconButton("hide", "", "Hide or show (H)", () => {
-      const parts = partSet([item]);
-      setOpacity(parts, opacityOf(parts) > 0 ? 0 : 1);
-    });
+    const eye = iconButton("hide", "", "Hide or show (H)", () => toggleVisible(partSet([item])));
     eye.className = "eye";
     const kind = body ? "body" : inside ? "inner" : "group";
     const { name } = source.tree[node]!;
@@ -79,7 +74,9 @@ function build(): void {
     );
     row.style.setProperty("--level", String(level));
     row.onclick = (e) => click(key, e);
-    row.ondblclick = () => viewer.fit(bodiesOf(partSet([item])).flatMap((b) => viewer.boxes(b.id, partSet([item]).get(b.source))));
+    row.ondblclick = (e) => {
+      if (!(e.target as Element).closest("button")) fit(partSet([item]));
+    };
     row.oncontextmenu = (e) => {
       e.preventDefault();
       if (!selection.has(key)) select([item]);

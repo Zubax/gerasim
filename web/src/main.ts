@@ -1,7 +1,6 @@
 // The application: connects the input of the user to everything else.
 
 import {
-  cutSelected,
   divideSelected,
   fit,
   isolate,
@@ -12,7 +11,7 @@ import {
   toggleVisible,
 } from "./actions.ts";
 import { bodies, itemOf, numSelections, partSet, physics, select, selection, viewer } from "./app.ts";
-import { deactivateCut, isOnHandle } from "./cuts.ts";
+import { addCut, deactivateCut, isOnHandle, removeActiveCut } from "./cuts.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
 import { type IconName, icon } from "./icons.ts";
@@ -80,11 +79,11 @@ const COMMANDS = {
   parallel: () => startTool(() => toggleMating("parallel")),
   lock: () => startTool(() => toggleMating("lock")),
   measure: () => startTool(toggleMeasuring),
-  cut: cutSelected,
+  cut: addCut,
   pause: togglePause,
   contacts: toggleContacts,
   edges: toggleEdges,
-  fit,
+  fit: () => fit(),
   help: helpDialog,
 };
 
@@ -99,6 +98,11 @@ function escape(): void {
   if (isBusy()) release();
   else if (activeTool()) useTool(null);
   else if (!deactivateCut()) select([]);
+}
+
+/** Removes the cut that is being moved, or what is selected. */
+function remove(): void {
+  if (!removeActiveCut()) removeSelected();
 }
 
 /** Incremented by every click; the simulation answers later. */
@@ -210,14 +214,14 @@ function setUpKeyboard(): void {
       Digit6: COMMANDS.cut,
       KeyC: toggleContacts,
       KeyE: toggleEdges,
-      KeyF: fit,
+      KeyF: () => fit(),
       KeyH: () => (e.shiftKey ? showAll() : toggleVisible()),
       KeyI: () => selection.size && isolate(),
       KeyL: () => toggleFixed(),
       KeyP: () => void divideSelected(),
       KeyT: () => toggleTranslucent(),
-      Delete: removeSelected,
-      Backspace: removeSelected, // This is what the key is called on laptops made by Apple.
+      Delete: remove,
+      Backspace: remove, // This is what the key is called on laptops made by Apple.
       F1: helpDialog,
     };
     const action = e.key === "?" ? helpDialog : actions[code];

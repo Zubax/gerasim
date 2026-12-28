@@ -1,10 +1,8 @@
 // Edges and corners of solids, recovered from the meshes of their faces. The kernel meshes every face separately, but
 // the points along their common edges are the same.
 
-import { type ItemMesh, type Surface, type Vec3, cross, distance, dot, fitSurface, normalize, scale, subtract } from "./model.ts";
+import { type ItemMesh, type Surface, type Vec3, cross, distance, dot, fitSurface, normalize, scale, subtract, weld } from "./model.ts";
 
-/** Points that are closer than this are the same, mm. */
-const WELD = 1e-4;
 /** A corner may be smoother than that, but then it cannot be told from a coarse arc, rad. */
 const CORNER_ANGLE = 0.6;
 
@@ -29,27 +27,9 @@ export interface Features {
 export function borders(mesh: ItemMesh): Uint32Array<ArrayBuffer> {
   const out: number[] = [];
   const known = new Set<number>();
-  const { positions } = mesh;
-  const hash = (v: number, seed: number) => {
-    let h = seed;
-    for (let k = 0; k < 3; k++) {
-      h = Math.imul(h ^ Math.round(positions[v * 3 + k]! / WELD), 0x5bd1e995);
-      h ^= h >>> 15;
-      h = Math.imul(h, 0x27d4eb2f);
-      h ^= h >>> 13;
-    }
-    return h >>> 0;
-  };
-  // Vertices at the same place have the same number. A collision would only hide a piece of an edge.
-  const ids = new Map<number, number>();
-  const weld = (v: number) => {
-    const key = hash(v, 1) * 2 ** 21 + (hash(v, 2) >>> 11);
-    let id = ids.get(key);
-    if (id === undefined) ids.set(key, (id = v));
-    return id;
-  };
+  const ids = weld(mesh);
   for (const [a, b] of faceBorders(mesh)) {
-    const [p, q] = [weld(a), weld(b)];
+    const [p, q] = [ids[a]!, ids[b]!];
     const key = Math.min(p, q) * 2 ** 26 + Math.max(p, q);
     if (known.has(key)) continue;
     known.add(key);
@@ -76,18 +56,18 @@ function* faceBorders({ faceStarts, indices }: ItemMesh): Generator<[number, num
 /** Finds the edges and the corners. */
 export function findFeatures(mesh: ItemMesh): Features {
   const points: Vec3[] = [];
-  const ids = new Map<string, number>();
-  const weld = (v: number): number => {
-    const p = [...mesh.positions.subarray(v * 3, v * 3 + 3)] as Vec3;
-    const key = p.map((x) => Math.round(x / WELD)).join();
-    let id = ids.get(key);
-    if (id === undefined) ids.set(key, (id = points.push(p) - 1));
-    return id;
+  const ids = weld(mesh);
+  const indices = new Map<number, number>();
+  const indexOf = (v: number): number => {
+    const id = ids[v]!;
+    let index = indices.get(id);
+    if (index === undefined) indices.set(id, (index = points.push([...mesh.positions.subarray(id * 3, id * 3 + 3)] as Vec3) - 1));
+    return index;
   };
   // Every piece of an edge along with the faces on its sides.
   const pieces = new Map<string, { ends: [number, number]; faces: number[] }>();
   for (const [u, v, face] of faceBorders(mesh)) {
-    const [a, b] = [weld(u), weld(v)];
+    const [a, b] = [indexOf(u), indexOf(v)];
     if (a === b) continue;
     const key = a < b ? `${a} ${b}` : `${b} ${a}`;
     const piece = pieces.get(key);

@@ -96,6 +96,13 @@ export function deactivateCut(): boolean {
   return true;
 }
 
+/** Returns false if there is none. */
+export function removeActiveCut(): boolean {
+  if (!active) return false;
+  remove(active);
+  return true;
+}
+
 function boxesOf({ parts }: Pick<Cut, "parts">) {
   if (!parts) return [...viewer.bodies.keys()].flatMap((id) => viewer.boxes(id));
   return [...parts].flatMap(([source, set]) => {
@@ -138,7 +145,8 @@ function sendCuts(): void {
 // ------------------------------------------------------------------------------------------------ list
 
 /** Cuts the selected parts if there are any, otherwise everything. */
-export function addCut(parts: PartSet | null = selection.size ? partSet(selection.values()) : null): void {
+export function addCut(): void {
+  const parts = selection.size ? partSet(selection.values()) : null;
   if (cuts.length >= MAX_CUTS) return toast(`No more than ${MAX_CUTS} cuts are possible`, "info");
   const boxes = boxesOf({ parts });
   if (!boxes.length) return toast("Nothing to cut", "info");

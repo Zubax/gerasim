@@ -237,3 +237,35 @@ export function distance(a: ArrayLike<number>, b: ArrayLike<number>): number {
 export function normalize(v: Vec3): Vec3 {
   return scale(v, 1 / (Math.hypot(...v) || 1));
 }
+
+/** Points that are closer than this are the same, mm. */
+const WELD = 1e-4;
+const welded = new WeakMap<ItemMesh, Uint32Array>();
+
+/** Gives the same number to the vertices at the same place; the kernel does not share them between the faces. */
+export function weld(mesh: ItemMesh): Uint32Array {
+  let ids = welded.get(mesh);
+  if (ids) return ids;
+  const { positions } = mesh;
+  const hash = (v: number, seed: number) => {
+    let h = seed;
+    for (let k = 0; k < 3; k++) {
+      h = Math.imul(h ^ Math.round(positions[v * 3 + k]! / WELD), 0x5bd1e995);
+      h ^= h >>> 15;
+      h = Math.imul(h, 0x27d4eb2f);
+      h ^= h >>> 13;
+    }
+    return h >>> 0;
+  };
+  ids = new Uint32Array(positions.length / 3);
+  // Collisions of 53 bits are not worth looking for.
+  const known = new Map<number, number>();
+  for (let v = 0; v < ids.length; v++) {
+    const key = hash(v, 1) * 2 ** 21 + (hash(v, 2) >>> 11);
+    const id = known.get(key) ?? v;
+    if (id === v) known.set(key, v);
+    ids[v] = id;
+  }
+  welded.set(mesh, ids);
+  return ids;
+}

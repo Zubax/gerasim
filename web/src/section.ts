@@ -1,7 +1,7 @@
 // The surfaces that appear where solids are cut by a plane.
 
 import { ShapeUtils, Vector2 } from "three/webgpu";
-import { type ItemMesh, type Vec3, cross, distance, dot, normalize } from "./model.ts";
+import { type ItemMesh, type Vec3, cross, distance, dot, normalize, weld } from "./model.ts";
 
 export interface Section {
   /** Three coordinates per vertex. */
@@ -10,25 +10,6 @@ export interface Section {
   indices: number[];
   /** Pairs of vertices along the outline. */
   edges: number[];
-}
-
-/** Vertices at the same place have the same number; the kernel does not share them between the faces. */
-const welded = new WeakMap<ItemMesh, Uint32Array>();
-
-function weld(mesh: ItemMesh): Uint32Array {
-  let ids = welded.get(mesh);
-  if (ids) return ids;
-  const { positions } = mesh;
-  ids = new Uint32Array(positions.length / 3);
-  const known = new Map<string, number>();
-  for (let i = 0; i < ids.length; i++) {
-    const key = `${Math.round(positions[i * 3]! * 1e4)} ${Math.round(positions[i * 3 + 1]! * 1e4)} ${Math.round(positions[i * 3 + 2]! * 1e4)}`;
-    const id = known.get(key) ?? i;
-    known.set(key, id);
-    ids[i] = id;
-  }
-  welded.set(mesh, ids);
-  return ids;
 }
 
 /**

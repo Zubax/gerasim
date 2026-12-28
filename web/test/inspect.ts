@@ -133,6 +133,35 @@ await run(4183, async (page, url) => {
   await expectRows("everything is shown", "body rig", "inner base selected", "inner front", "inner block", "inner pin", "inner back");
   await page.keyboard.press("Escape");
 
+  // What is hidden stays so when the rest changes, and the opacity is not forgotten.
+  const opacities = () =>
+    page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].map((b) => [...b.styles.values()].map((s) => s.opacity)).join());
+  await row("base").click();
+  await page.keyboard.press("h");
+  await row("rig").click();
+  await page.keyboard.press("t");
+  await page.waitForTimeout(100);
+  const partly = await opacities();
+  await row("front").click();
+  await page.keyboard.press("h");
+  await page.keyboard.press("h");
+  await page.waitForTimeout(100);
+  check(partly === "0,0.3,0.3,0.3,0.3" && (await opacities()) === partly, `the opacity is restored: ${await opacities()}`);
+  await page.keyboard.press("Shift+H");
+  await row("rig").click();
+  await page.keyboard.press("t");
+  await page.keyboard.press("t");
+  await page.waitForTimeout(100);
+  check((await opacities()) === "1,1,1,1,1", `opaque again: ${await opacities()}`);
+  await page.keyboard.press("Escape");
+
+  // Deleting a cut does not remove the part.
+  await row("rig").click();
+  await page.keyboard.press("6");
+  await page.keyboard.press("Delete");
+  check((await page.locator("#cuts li").count()) === 0 && (await page.locator(BODY).count()) === 1, "a new cut is deleted alone");
+  await page.keyboard.press("Escape");
+
   // The edges.
   const withEdges = await color(edge);
   await page.keyboard.press("e");

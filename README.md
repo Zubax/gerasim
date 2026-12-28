@@ -122,6 +122,7 @@ Units are millimeters, grams, and seconds; Z is up.
   simple parts, or tens of detailed ones with many round surfaces that fit each other, such as pins and bearings.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
+- Thin layers and surfaces are open where they are cut.
 - Edges of thin layers, which do not collide, are not displayed, and these layers cannot be measured.
 - Nothing is saved automatically.
 

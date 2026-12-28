@@ -20,6 +20,8 @@ export interface Source extends SourceData {
   owners: (Body | undefined)[];
   /** Opacity of every part; zero means that it is hidden. */
   opacity: number[];
+  /** What it was before the part was hidden. */
+  lastOpacity: number[];
 }
 
 /** Several parts that move as a whole. */
@@ -93,7 +95,7 @@ let numSources = 0;
 export function addSource(data: SourceData, opacity?: number[]): Source {
   const children: number[][] = data.tree.map(() => []);
   data.tree.forEach(({ parent }, i) => parent !== null && children[parent]!.push(i));
-  const source = { ...data, id: numSources++, children, owners: [], opacity: opacity ?? data.parts.map(() => 1) };
+  const source = { ...data, id: numSources++, children, owners: [], opacity: opacity ?? data.parts.map(() => 1), lastOpacity: data.parts.map(() => 1) };
   sources.add(source);
   return source;
 }
@@ -147,10 +149,12 @@ export function addDetails(source: Source, mesh: RenderMesh): void {
   }
 }
 
-export function removeBody(body: Body): void {
-  bodyDisturbed.emit(body);
-  void physics.call.removeBody(body.id);
-  forgetBody(body);
+export function removeBodies(removed: Body[]): void {
+  for (const body of removed) {
+    bodyDisturbed.emit(body);
+    void physics.call.removeBody(body.id);
+    forgetBody(body);
+  }
   structureChanged.emit();
 }
 
@@ -197,14 +201,13 @@ async function replace(body: Body): Promise<Body[]> {
   const { render, fixed } = body;
   // It might have been switched in the meantime.
   if (fixed !== wasFixed) created.forEach(({ id }) => void physics.call.setFixed(id, fixed));
-  forgetBody(body);
-  sources.add(source);
   const added = created.map((c, i) => {
     const parts = groups[i]!;
     const set = new Set(parts);
     const own = render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));
     return addBody({ ...c, source, parts, fixed, render: own.filter((r) => r.mesh !== null) as Body["render"] });
   });
+  forgetBody(body);
   structureChanged.emit();
   return added;
 }
@@ -267,10 +270,33 @@ export function opacityOf(parts: PartSet): number {
   return Math.max(0, ...[...parts].flatMap(([source, set]) => [...set].map((p) => source.opacity[p]!)));
 }
 
-/** Zero makes the parts invisible, and the user cannot pick them. */
+/**
+ * Zero makes the parts invisible, and the user cannot pick them. The ones that are hidden already stay so, unless all of
+ * them are.
+ */
 export function setOpacity(parts: PartSet, opacity: number): void {
-  for (const [source, set] of parts) for (const part of set) source.opacity[part] = opacity;
+  const visible = opacityOf(parts) > 0;
+  for (const [source, set] of parts) {
+    for (const part of set) {
+      const current = source.opacity[part]!;
+      if (visible && current === 0) continue;
+      source.opacity[part] = opacity;
+      source.lastOpacity[part] = opacity || 1;
+    }
+  }
   if (opacity === 0) for (const body of bodiesOf(parts)) if (!isVisible(body)) bodyDisturbed.emit(body);
+  refresh();
+}
+
+export function hide(parts: PartSet): void {
+  const before = [...parts].map(([source, set]) => [source, [...set].map((p) => [p, source.opacity[p]!] as const)] as const);
+  setOpacity(parts, 0);
+  for (const [source, list] of before) for (const [part, opacity] of list) if (opacity > 0) source.lastOpacity[part] = opacity;
+}
+
+/** Shows the hidden parts the way they were before. */
+export function show(parts: PartSet): void {
+  for (const [source, set] of parts) for (const part of set) source.opacity[part] ||= source.lastOpacity[part]!;
   refresh();
 }
 
@@ -291,15 +317,15 @@ export function setCutsOf(f: typeof cutsOf): void {
 const masks = new WeakMap<Body, string>();
 
 /** Updates the look of a body. */
-function restyle(body: Body): void {
+function restyle(body: Body, selected = partSet(selection.values())): void {
   const { source, parts, id } = body;
-  const selected = partSet(selection.values()).get(source);
+  const own = selected.get(source);
   const styles = new Map<number, Style>();
   const mask = new Uint32Array(parts.length);
   parts.forEach((part, i) => {
     const opacity = source.opacity[part]!;
     const { planes, mask: bits } = cutsOf(source, part);
-    const highlight = body === heldBody ? 0.09 : selected?.has(part) ? 0.05 : 0;
+    const highlight = body === heldBody ? 0.09 : own?.has(part) ? 0.05 : 0;
     styles.set(part, { opacity, highlight, cuts: planes });
     mask[i] = opacity > 0 ? bits : HIDDEN;
   });
@@ -319,7 +345,8 @@ export function refresh(): void {
   queueMicrotask(() => {
     scheduled = false;
     for (const [key, item] of selection) if (!partSet([item]).size) selection.delete(key);
-    bodies.forEach(restyle);
+    const selected = partSet(selection.values());
+    bodies.forEach((body) => restyle(body, selected));
     stateChanged.emit();
   });
 }

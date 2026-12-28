@@ -3,7 +3,6 @@
 import {
   TRANSLUCENT,
   canDivide,
-  cutSelected,
   divideSelected,
   fit,
   isolate,
@@ -12,7 +11,8 @@ import {
   toggleFixed,
   wholeBodies,
 } from "./actions.ts";
-import { opacityOf, partSet, selection, setOpacity } from "./app.ts";
+import { hide, opacityOf, partSet, selection, setOpacity, show } from "./app.ts";
+import { addCut } from "./cuts.ts";
 import { el } from "./ui.ts";
 
 let menu: HTMLElement | null = null;
@@ -57,14 +57,14 @@ export function openMenu(x: number, y: number): void {
     menu.append(
       opacitySlider(),
       // The opacity may be changed while the menu is open.
-      item(opacity > 0 ? "Hide" : "Show", "H", () => setOpacity(parts, opacity > 0 ? 0 : 1)),
+      item(opacity > 0 ? "Hide" : "Show", "H", () => (opacity > 0 ? hide(parts) : show(parts))),
       item(opacity === 1 ? "Translucent" : "Opaque", "T", () => setOpacity(parts, opacity === 1 ? TRANSLUCENT : 1)),
       item("Isolate", "I", () => isolate()),
     );
   }
   menu.append(item("Show all", "Shift+H", showAll), line());
-  if (parts.size) menu.append(item("Cut", "6", cutSelected));
-  menu.append(item("Fit", "F", fit));
+  if (parts.size) menu.append(item("Cut", "6", addCut));
+  menu.append(item("Fit", "F", () => fit()));
   if (whole.length) {
     menu.append(line());
     if (whole.some(canDivide)) menu.append(item("Split", "P", () => void divideSelected()));

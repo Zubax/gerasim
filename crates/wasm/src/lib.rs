@@ -279,8 +279,7 @@ impl World {
             past: pose(&state[7..]),
             velocity: d3(&state[14..]),
             spin: d3(&state[17..]),
-            // Some of the saved scenes do not have it.
-            last: state.get(20..26).map(|s| (d3(s), d3(&s[3..]))).unwrap_or_default(),
+            last: (d3(&state[20..]), d3(&state[23..])),
         };
         self.sim.set_state(id, state);
     }
