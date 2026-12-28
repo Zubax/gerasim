@@ -1,7 +1,7 @@
 // Finds the feature under the cursor: a corner, a center, an edge, an axis, or a flat face, but never an arbitrary point.
 
 import { Matrix4, Vector3 } from "three/webgpu";
-import { type Body, type Source, bodies, cutsOf, physics, viewer } from "./app.ts";
+import { type Body, type Source, bodies, cutsOf, physics, structureChanged, viewer } from "./app.ts";
 import { DEPTH } from "./cuts.ts";
 import { type Edge, featuresOf, surfaceOf } from "./features.ts";
 import { type Shape, nearest } from "./measure.ts";
@@ -30,6 +30,9 @@ const POINT_BONUS = 5;
 const NUM_RECENT = 4;
 
 const recent: { source: Source; part: number }[] = [];
+
+// Do not keep the files that have been removed.
+structureChanged.connect(() => void recent.splice(0, recent.length, ...recent.filter((r) => r.source.owners[r.part])));
 
 /** From the coordinates of the file to the world. */
 export function sourceMatrix({ id, origin }: Body): Matrix4 {
@@ -77,16 +80,16 @@ class Projection {
     this.matrix = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
   }
 
-  /** Null if it is behind the camera. */
-  project(p: Vec3): [number, number] | null {
+  /** The position in the window and the depth; null if it is behind the camera. */
+  project(p: Vec3): [number, number, number] | null {
     const e = this.matrix.elements;
     const [x, y, , w] = [0, 1, 2, 3].map((k) => e[k]! * p[0] + e[k + 4]! * p[1] + e[k + 8]! * p[2] + e[k + 12]!);
     if (w! <= 0) return null;
     const { left, top, width, height } = this.box;
-    return [left + ((x! / w! + 1) / 2) * width, top + ((1 - y! / w!) / 2) * height];
+    return [left + ((x! / w! + 1) / 2) * width, top + ((1 - y! / w!) / 2) * height, w!];
   }
 
-  depth(p: Vec3): number {
+  distance(p: Vec3): number {
     return this.eye.distanceTo(new Vector3(...p));
   }
 }
@@ -110,8 +113,8 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
     if (!at) return false;
     const offsets = points.map(([px, py]) => Math.hypot(px - at[0], py - at[1]));
     const { distance: limit } = hits[offsets.indexOf(Math.min(...offsets))] ?? { distance: Infinity };
-    const depth = view.depth(p);
-    return depth < limit + viewer.pixelSize(new Vector3(...p)) * REACH + 1e-3 * depth;
+    const far = view.distance(p);
+    return far < limit + viewer.pixelSize(new Vector3(...p)) * REACH + 1e-3 * far;
   };
 
   const candidates: Candidate[] = [];
@@ -190,7 +193,7 @@ function nearestOnPath(points: Vec3[], view: Projection, x: number, y: number): 
     const off = Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y);
     if (best && best.off <= off) continue;
     // The perspective makes the closer half of the segment look longer.
-    const [u, v] = [view.depth(points[i - 1]!), view.depth(points[i]!)];
+    const [u, v] = [a[2], b[2]];
     const s = (t * u) / (t * u + (1 - t) * v);
     best = { off, point: points[i - 1]!.map((p, k) => p + (points[i]![k]! - p) * s) as Vec3 };
   }
@@ -205,6 +208,8 @@ function* virtualCorners(
   const lines = edges.map((e) => ({ ...e, point: e.ends[0], direction: normalize(subtract(e.ends[1], e.ends[0])) }));
   for (const [i, a] of lines.entries()) {
     for (const b of lines.slice(i + 1)) {
+      // The parts may move relative to each other.
+      if (a.source !== b.source || a.part !== b.part) continue;
       if (Math.hypot(...cross(a.direction, b.direction)) < 0.05) continue;
       const [p, q] = nearest(a, b);
       if (distance(p, q) > 2e-3 + 1e-5 * (distance(...a.ends) + distance(...b.ends))) continue;

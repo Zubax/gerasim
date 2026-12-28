@@ -21,6 +21,7 @@ import {
   type MeshStandardNodeMaterial,
   Object3D,
   PerspectiveCamera,
+  type Plane,
   PlaneGeometry,
   PointsNodeMaterial,
   Scene,
@@ -390,7 +391,7 @@ export class Viewer {
   /**
    * Makes a colored overlay of a face, lifted above it by the given distance; the matrix maps the item to the body.
    */
-  makeFaceOverlay(body: number, mesh: ItemMesh, face: number, matrix: Matrix4, lift: number, color: number): () => void {
+  makeFaceOverlay(body: number, mesh: ItemMesh, face: number, matrix: Matrix4, lift: number, color: number, cuts: Plane[]): () => void {
     const group = this.bodies.get(body)?.group;
     if (!group) return () => {};
     const geometry = new BufferGeometry();
@@ -410,10 +411,13 @@ export class Viewer {
     overlay.matrixAutoUpdate = false;
     overlay.matrix.copy(matrix);
     overlay.renderOrder = 5;
-    group.add(overlay);
+    const container = new ClippingGroup();
+    container.clippingPlanes = cuts;
+    container.add(overlay);
+    group.add(container);
     this.invalidate();
     return () => {
-      overlay.removeFromParent();
+      container.removeFromParent();
       geometry.dispose();
       material.dispose();
       this.invalidate();

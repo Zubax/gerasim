@@ -119,6 +119,7 @@ for (const [name, a, b, distance, angle] of [
   ["parallel planes", plane([0, 0, 0], [0, 0, 1]), plane([5, 5, 6], [0, 0, -1]), 6, undefined],
   ["planes at an angle", plane([0, 0, 0], [0, 0, 1]), plane([5, 5, 6], [0, slope, slope]), undefined, 45],
   ["a line along a plane", line([0, 0, 4], [1, 0, 0]), plane([5, 5, 0], [0, 0, 1]), 4, undefined],
+  ["a line perpendicular to a plane", line([0, 0, 4], [0, 0, 1]), plane([5, 5, 0], [0, 0, 1]), undefined, 90],
   ["a line across a plane", line([0, 0, 4], [0, slope, slope]), plane([5, 5, 0], [0, 0, 1]), undefined, 45],
 ] as const) {
   const near = (x: number | undefined, y: number | undefined) => (x === undefined || y === undefined ? x === y : Math.abs(x - y) < 1e-6);
@@ -127,6 +128,11 @@ for (const [name, a, b, distance, angle] of [
     const isFinite = [...(m.corner ?? []), ...(m.span ?? [])].flat().every(Number.isFinite);
     check(near(m.distance, distance) && near(degrees, angle) && isFinite, `${name}: ${formatMeasurement(m)}`);
   }
+}
+// Every edge is displayed, no matter how symmetric the shape is.
+for (const z of [-5, 0]) {
+  const { mesh } = await load(cad.translate(cad.makeBox(10, 10, 10), -5, -5, z));
+  check(borders(mesh).length === 24, `a symmetric cube has ${borders(mesh).length / 2} edges`);
 }
 check(measureOne({ kind: "circle", point: [0, 0, 0], direction: [0, 0, 1], radius: 2, length: 4 * Math.PI })!.distance === 4, "size of a circle");
 
@@ -140,6 +146,7 @@ const area = ({ positions: p, indices }: ReturnType<typeof slice>) => {
   }
   return sum;
 };
+const hollowed = cad.cut(cube, cad.translate(cad.makeBox(4, 4, 4), 8, 8, 3));
 const cavity = cad.cut(cube, cad.translate(cad.makeTorus(6, 2), 10, 10, 5));
 for (const [name, shape, normal, offset, expected] of [
   ["a drilled box across the hole", hollow, [0, 0, 1], -5, 400 - 16 * Math.PI],
@@ -148,6 +155,7 @@ for (const [name, shape, normal, offset, expected] of [
   ["a drilled box at its face", hollow, [0, 0, -1], 10, 0],
   ["a drilled box next to its face", hollow, [0, 0, 1], -10.001, 0],
   ["an island in a cavity", cavity, [0, 0, 1], -5, 400 - 48 * Math.PI],
+  ["a cut through vertices", hollowed, [slope, slope, 0], -20 * slope, 184 * Math.SQRT2],
   ["a sloped cut", cube, [slope, 0, slope], -10 * Math.SQRT2 + 5 * slope, 200 * Math.SQRT2],
   ["a sphere", cad.makeSphere(10), [0.6, 0, 0.8], 0, 100 * Math.PI],
   ["a torus along its plane", cad.makeTorus(10, 3), [0, 0, 1], 0, Math.PI * (169 - 49)],

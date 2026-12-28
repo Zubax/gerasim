@@ -229,7 +229,7 @@ function readAssembly(isPresent: (item: number) => boolean): Assembly {
     const components = draft.children.filter((c) => c.member || c.children.length);
     const items = model.nodes[i]!.items.filter((item) => !model.items[item]!.detail && isPresent(item));
     const solids = items.map((item, k): Draft => {
-      const name = model.items[item]!.name || (items.length > 1 ? `Solid ${k + 1}` : "");
+      const name = model.items[item]!.name || (items.length > 1 ? `Solid ${k + 1}` : components.length ? "Solid" : "");
       return { name, children: [], member: { node: i, item }, own: true };
     });
     const several = components.length > 0 && solids.length > 1;

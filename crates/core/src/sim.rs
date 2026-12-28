@@ -444,6 +444,31 @@ impl Sim {
                 self.set_fixed(new, true);
             }
         }
+        // The parts must not sink into whatever they have been pressed against. They only find what is near them.
+        let old = self.body(id).unwrap();
+        let mut histories = vec![];
+        for (key, history) in self.contact_history().filter(|(key, _)| key.contains(&id)).collect::<Vec<_>>()
+        {
+            // The new bodies come after the others, and the history is in the frame of the first one.
+            let (other, moved) = if key[1] == id {
+                (key[0], history)
+            } else {
+                let second = self.body(key[1]).unwrap();
+                let turn = second.rotation.conjugate();
+                let shift = turn * (old.position - second.position);
+                let rotation = (turn * old.rotation).as_quat();
+                let flip = |(p, n, dist): (V3, V3, f32)| {
+                    (rotation * (p + n * dist) + shift.as_vec3(), rotation * -n, dist)
+                };
+                (key[1], history.into_iter().map(flip).collect())
+            };
+            histories.push((other, moved));
+        }
+        for (other, history) in histories {
+            for &new in &ids {
+                self.restore_contacts([other, new], history.iter().copied());
+            }
+        }
         for &(mate, group) in mates {
             let Some(&new) = ids.get(group) else { continue };
             let shift = self.body(new).unwrap().origin - origin;
@@ -549,15 +574,15 @@ impl Sim {
                 }
                 continue;
             }
-            // The nearest intersection with every part within what is left of it.
+            // The nearest intersection with every part after the ray has got to what is left of it.
             let ranges: Vec<_> =
                 body.masks.iter().map(|&m| self.visible_range(m, origin, direction)).collect();
+            let range = |part: u32| ranges.get(part as usize).copied().unwrap_or((0.0, f64::INFINITY));
             let mut nearest: BTreeMap<u32, (f32, u32)> = BTreeMap::new();
             body.mesh.cast(o, d, f32::MAX, |distance, tri| {
                 let part = body.mesh.tris[tri as usize].source[0];
                 let hidden = body.masks.get(part as usize).is_some_and(|m| m & HIDDEN != 0);
-                let (from, to) = ranges.get(part as usize).copied().unwrap_or((0.0, f64::INFINITY));
-                if !hidden && (from..=to).contains(&(distance as f64)) {
+                if !hidden && distance as f64 >= range(part).0 {
                     let best = nearest.entry(part).or_insert((distance, tri));
                     if distance < best.0 {
                         *best = (distance, tri);
@@ -566,10 +591,13 @@ impl Sim {
                 f32::MAX
             });
             for (part, (distance, tri)) in nearest {
-                let from = ranges.get(part as usize).map_or(0.0, |r| r.0) as f32;
+                let (from, to) = range(part);
                 // If the ray leaves the part without entering it, it has got in through the cut.
                 let on_cut = from > 0.0 && body.mesh.tris[tri as usize].n.dot(d) > 0.0;
-                found(if on_cut { from } else { distance }, tri, on_cut);
+                let distance = if on_cut { from } else { distance as f64 };
+                if distance <= to {
+                    found(distance as f32, tri, on_cut);
+                }
             }
         }
         best

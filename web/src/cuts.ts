@@ -20,6 +20,7 @@ interface Cut {
 }
 
 const cuts: Cut[] = [];
+/** The highest number that has been given to a cut. */
 let numCuts = 0;
 /** The one that can be moved in the view. */
 let active: Cut | null = null;
@@ -66,6 +67,7 @@ arrow.addEventListener("axis-changed", () => {
   rings.enabled = arrow.axis === null;
   rings.axis = null;
 });
+rings.addEventListener("dragging-changed", () => (arrow.enabled = !rings.dragging));
 
 /** Whether the pointer is on the handle, so it must not do anything else. */
 export function isOnHandle(): boolean {
@@ -278,7 +280,7 @@ export function restoreCuts(saved: SavedCuts, sources: Source[]): void {
   for (const { name, normal, point, parts, enabled } of saved) {
     const set = parts && new Map(parts.map(([i, list]) => [sources[i]!, new Set(list)]));
     create(name, new Vector3(...normal), new Vector3(...point), set, enabled);
-    numCuts++;
+    numCuts = Math.max(numCuts, Number(name.split(" ").at(-1)));
   }
 }
 

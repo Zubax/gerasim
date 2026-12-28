@@ -5,6 +5,7 @@ import {
   type Body,
   type Item,
   bodies,
+  inOrder,
   keyOf,
   opacityOf,
   partSet,
@@ -133,6 +134,7 @@ export function reveal({ source, node }: Item): void {
     expanded.add(key);
   }
   if (changed) build();
+  anchor = keyOf({ source, node });
   rows.get(keyOf({ source, node }))?.node.scrollIntoView({ block: "nearest" });
 }
 
@@ -181,7 +183,7 @@ function updateProperties(): void {
   }
   // The opacity may have been changed elsewhere.
   const slider = box.querySelector<HTMLInputElement>("input[type=range]");
-  if (slider && slider !== document.activeElement) {
+  if (slider) {
     slider.valueAsNumber = Math.round(100 * opacityOf(parts));
     slider.nextElementSibling!.textContent = `${slider.value}%`;
   }
@@ -194,7 +196,10 @@ function massField(body: Body): HTMLElement {
   massInput = input;
   input.onchange = async () => {
     if (!(input.valueAsNumber > 0)) return void (input.valueAsNumber = Number(body.mass.toPrecision(4)));
-    body.mass = await physics.call.setMass(body.id, { value: input.valueAsNumber, total: true });
+    const value = input.valueAsNumber;
+    await inOrder(async () => {
+      if (bodies.has(body.id)) body.mass = await physics.call.setMass(body.id, { value, total: true });
+    });
     stateChanged.emit();
   };
   return el("label", { className: "mass-field" }, el("span", null, "Mass"), input, el("span", { className: "unit" }, "g"));

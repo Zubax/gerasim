@@ -1,6 +1,6 @@
 // The tools that make mates, and the list of the mates.
 
-import { type Body, type Source, bodyDisturbed, physics, setMateOwners, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, bodies, bodyDisturbed, inOrder, physics, setMateOwners, structureChanged, viewer } from "./app.ts";
 import { type FacePick, pickFace, showFace } from "./faces.ts";
 import type { Surface, Vec3 } from "./model.ts";
 import type { FeatureSpec, MateKind } from "./protocol.ts";
@@ -81,10 +81,14 @@ function makeTool(kind: MateKind): Tool {
     show(pick, SECOND)();
     useTool(null);
     try {
-      const id = await physics.call.addMate({ kind, a: feature(before), b: feature(pick) });
-      const parts = [before, pick].map(({ body, part }) => ({ source: body.source, part })) as Mate["parts"];
-      // The mate disappears together with any of the parts.
-      if (parts.every(bodyOf)) addMate(id, kind, parts);
+      await inOrder(async () => {
+        // They may have been divided.
+        if (![before, pick].every(({ body }) => bodies.has(body.id))) return;
+        const id = await physics.call.addMate({ kind, a: feature(before), b: feature(pick) });
+        const parts = [before, pick].map(({ body, part }) => ({ source: body.source, part })) as Mate["parts"];
+        // The mate disappears together with any of the parts.
+        if (parts.every(bodyOf)) addMate(id, kind, parts);
+      });
     } catch (error) {
       toast(`Cannot mate: ${(error as Error).message}`);
     }

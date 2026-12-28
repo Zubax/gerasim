@@ -1,7 +1,7 @@
 // The surfaces that appear where solids are cut by a plane.
 
 import { ShapeUtils, Vector2 } from "three/webgpu";
-import { type ItemMesh, type Vec3, cross, dot, normalize } from "./model.ts";
+import { type ItemMesh, type Vec3, cross, distance, dot, normalize } from "./model.ts";
 
 export interface Section {
   /** Three coordinates per vertex. */
@@ -31,7 +31,10 @@ function weld(mesh: ItemMesh): Uint32Array {
   return ids;
 }
 
-/** Cuts a solid with the plane `normal . p + offset = 0`; everything is in the coordinates of the mesh. */
+/**
+ * Cuts a solid with the plane `normal . p + offset = 0`, and leaves what is on its positive side. Everything is in the
+ * coordinates of the mesh.
+ */
 export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
   const { positions, indices } = mesh;
   const ids = weld(mesh);
@@ -84,10 +87,12 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
     }
     // The solid may have a crack.
     if (key !== start || keys.length < 3) continue;
-    const places = keys.map(place);
+    // Several points are the same if the plane goes through a vertex.
+    const places = keys.map(place).filter((p, i, all) => distance(p, all.at(i - 1)!) > 1e-6);
+    if (places.length < 3) continue;
     const first = out.positions.length / 3;
     places.forEach((p) => out.positions.push(...p));
-    places.forEach((_, i) => out.edges.push(first + i, first + ((i + 1) % keys.length)));
+    places.forEach((_, i) => out.edges.push(first + i, first + ((i + 1) % places.length)));
     const points = places.map((p) => new Vector2(dot(p, u), dot(p, v)));
     loops.push({ points, first, area: ShapeUtils.area(points), holes: [] });
   }
@@ -101,7 +106,8 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
       Array.from({ length: (i ? holes[i - 1]!.points : points).length }, (_, k) => at + k),
     );
     for (const triangle of ShapeUtils.triangulateShape(points, holes.map((h) => h.points))) {
-      out.indices.push(...triangle.map((i) => numbers[i]!));
+      // The normal points at what is left, and the surface is seen from the other side.
+      out.indices.push(...triangle.map((i) => numbers[i]!).reverse());
     }
   }
   return out;

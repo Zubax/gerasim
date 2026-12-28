@@ -73,10 +73,20 @@ export const structureChanged = new Signal();
 export const stateChanged = new Signal();
 /** The body is about to disappear, or to be fixed or hidden. */
 export const bodyDisturbed = new Signal<[Body]>();
-/** The body has been replaced with the others. */
-export const bodyDivided = new Signal<[Body, Body[]]>();
 
 // ------------------------------------------------------------------------------------------- structure
+
+let queue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs the tasks that change the set of the bodies or the mates, or depend on it, one after another. The simulation takes
+ * a while to reply, and the bodies known to the page are not the same as the actual ones in the meantime.
+ */
+export function inOrder<T>(task: () => Promise<T>): Promise<T> {
+  const result = queue.then(task);
+  queue = result.catch(() => {});
+  return result;
+}
 
 let numSources = 0;
 
@@ -164,9 +174,13 @@ export function setMateOwners(f: typeof mateOwners): void {
   mateOwners = f;
 }
 
-/** Replaces a body with its components; they continue its motion. */
-export async function divide(body: Body): Promise<Body[]> {
-  const { source, fixed } = body;
+/** Replaces a body with its components, which continue its motion. */
+export function divide(body: Body): Promise<Body[]> {
+  return inOrder(() => (bodies.has(body.id) ? replace(body) : Promise.resolve([])));
+}
+
+async function replace(body: Body): Promise<Body[]> {
+  const { source, fixed: wasFixed } = body;
   const groups = divisionOf(body).map((item) => partsOf(item).filter((p) => source.owners[p] === body)).filter((g) => g.length);
   if (groups.length < 2) return [body];
   bodyDisturbed.emit(body);
@@ -180,7 +194,9 @@ export async function divide(body: Body): Promise<Body[]> {
     created.forEach(({ id }) => void physics.call.removeBody(id));
     return [];
   }
-  const { render } = body;
+  const { render, fixed } = body;
+  // It might have been switched in the meantime.
+  if (fixed !== wasFixed) created.forEach(({ id }) => void physics.call.setFixed(id, fixed));
   forgetBody(body);
   sources.add(source);
   const added = created.map((c, i) => {
@@ -189,7 +205,6 @@ export async function divide(body: Body): Promise<Body[]> {
     const own = render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));
     return addBody({ ...c, source, parts, fixed, render: own.filter((r) => r.mesh !== null) as Body["render"] });
   });
-  bodyDivided.emit(body, added);
   structureChanged.emit();
   return added;
 }
@@ -209,8 +224,12 @@ export function itemOf({ source, node }: Body): Item {
   return { source, node };
 }
 
+/** Incremented by every selection. */
+export let numSelections = 0;
+
 /** Selects the items instead of everything that has been selected, or along with it. */
 export function select(items: Item[], add = false): void {
+  numSelections++;
   if (!add) selection.clear();
   for (const item of items) selection.set(keyOf(item), item);
   refresh();

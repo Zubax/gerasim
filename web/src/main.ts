@@ -11,7 +11,7 @@ import {
   toggleTranslucent,
   toggleVisible,
 } from "./actions.ts";
-import { bodies, itemOf, partSet, physics, select, selection, viewer } from "./app.ts";
+import { bodies, itemOf, numSelections, partSet, physics, select, selection, viewer } from "./app.ts";
 import { deactivateCut, isOnHandle } from "./cuts.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
@@ -101,7 +101,7 @@ function escape(): void {
   else if (!deactivateCut()) select([]);
 }
 
-/** Incremented when the user clicks somewhere else before the simulation has answered. */
+/** Incremented by every click; the simulation answers later. */
 let clicks = 0;
 
 function setUpPointer(): void {
@@ -111,31 +111,35 @@ function setUpPointer(): void {
     const hit = await cast(ray);
     return hit && ray.origin.addScaledVector(ray.direction, hit.distance);
   };
+  /** Returns nothing if the user has already done something else, and null if there is nothing. */
   const pickItem = async (x: number, y: number, within: boolean) => {
-    const current = ++clicks;
+    const [current, selections] = [++clicks, numSelections];
     const hit = await cast(navigation.ray(x, y));
     const body = hit && bodies.get(hit.body);
-    if (current !== clicks) return undefined;
+    if (current !== clicks || selections !== numSelections) return undefined;
     if (!body) return null;
     const part = body.parts[hit.part]!;
+    if (within) return drill(body, part);
     // The menu is for what is selected if this is where it has been opened.
-    if (!within && partSet(selection.values()).get(body.source)?.has(part)) return undefined;
-    return within ? drill(body, part) : itemOf(body);
+    return partSet(selection.values()).get(body.source)?.has(part) ? "selection" : itemOf(body);
   };
   navigation.onClick = async (x, y) => {
     if (isHolding()) return;
     const tool = activeTool();
     if (tool) return tool.click(x, y);
     const item = await pickItem(x, y, true);
-    if (item === undefined) return;
+    if (item === undefined || item === "selection") return;
     select(item ? [item] : []);
     if (item) reveal(item);
   };
   navigation.onMenu = async (x, y) => {
     if (isBusy() || activeTool()) return;
     const item = await pickItem(x, y, false);
-    if (item !== undefined) select(item ? [item] : []);
-    if (item) reveal(item);
+    if (item === undefined) return;
+    if (item !== "selection") {
+      select(item ? [item] : []);
+      if (item) reveal(item);
+    }
     openMenu(x, y);
   };
   navigation.isOccupied = isOnHandle;

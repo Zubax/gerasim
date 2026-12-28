@@ -1,6 +1,6 @@
 // Saves scenes and opens them again.
 
-import { type Source, addBody, addSource, bodies, forgetBody, physics, sources, structureChanged, viewer } from "./app.ts";
+import { type Source, addBody, addSource, bodies, forgetBody, inOrder, physics, sources, structureChanged, viewer } from "./app.ts";
 import { deactivateCut, removeCuts, restoreCuts, saveCuts } from "./cuts.ts";
 import { release } from "./holding.ts";
 import { importing } from "./importing.ts";
@@ -64,7 +64,7 @@ export async function saveScene(): Promise<void> {
   sceneBusy = true;
   const status = progressToast("Saving…");
   try {
-    const reply = await processScene({ encode: await captureScene() });
+    const reply = await processScene({ encode: await inOrder(captureScene) });
     if (!("blob" in reply)) return;
     if (handle) {
       const stream = await handle.createWritable();
@@ -145,7 +145,7 @@ export async function openScene(file: File): Promise<boolean> {
     setPaused(true);
     // Whatever the user does would affect the new scene instead of the one that is still visible.
     document.body.inert = true;
-    await restoreScene(reply.scene);
+    await inOrder(() => restoreScene(reply.scene));
     setPaused(reply.scene.paused);
     sceneName = file.name.replace(/\.[^.]*$/, "");
     return true;

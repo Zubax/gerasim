@@ -30,15 +30,27 @@ export function borders(mesh: ItemMesh): Uint32Array<ArrayBuffer> {
   const out: number[] = [];
   const known = new Set<number>();
   const { positions } = mesh;
-  // The keys are the same for both directions. A collision would only hide a piece of an edge.
-  const hash = (v: number, a: number, b: number, c: number) => {
-    const at = (k: number) => Math.round(positions[v * 3 + k]! / WELD);
-    return (Math.imul(at(0), a) ^ Math.imul(at(1), b) ^ Math.imul(at(2), c)) >>> 0;
+  const hash = (v: number, seed: number) => {
+    let h = seed;
+    for (let k = 0; k < 3; k++) {
+      h = Math.imul(h ^ Math.round(positions[v * 3 + k]! / WELD), 0x5bd1e995);
+      h ^= h >>> 15;
+      h = Math.imul(h, 0x27d4eb2f);
+      h ^= h >>> 13;
+    }
+    return h >>> 0;
+  };
+  // Vertices at the same place have the same number. A collision would only hide a piece of an edge.
+  const ids = new Map<number, number>();
+  const weld = (v: number) => {
+    const key = hash(v, 1) * 2 ** 21 + (hash(v, 2) >>> 11);
+    let id = ids.get(key);
+    if (id === undefined) ids.set(key, (id = v));
+    return id;
   };
   for (const [a, b] of faceBorders(mesh)) {
-    const sum = hash(a, 73856093, 19349663, 83492791) + hash(b, 73856093, 19349663, 83492791);
-    const mix = (hash(a, 39916801, 479001599, 87178291) ^ hash(b, 39916801, 479001599, 87178291)) >>> 13;
-    const key = sum * 2 ** 19 + mix;
+    const [p, q] = [weld(a), weld(b)];
+    const key = Math.min(p, q) * 2 ** 26 + Math.max(p, q);
     if (known.has(key)) continue;
     known.add(key);
     out.push(a, b);

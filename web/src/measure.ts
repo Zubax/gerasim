@@ -95,7 +95,9 @@ export function measure(a: Shape, b: Shape): Measurement {
     result.corner = [p, add(p, u, size), add(p, w, size)];
   } else {
     // Both sides are in the plane that is perpendicular to the line where these ones meet.
-    const line = normalize(cross(first.direction, second.direction));
+    const both = cross(first.direction, second.direction);
+    // A line that is perpendicular to a plane has the same direction as the normal.
+    const line = Math.hypot(...both) > 1e-6 ? normalize(both) : perpendicular(first.direction);
     const side = (s: Directed) => (s.kind === "plane" ? normalize(cross(line, s.direction)) : s.direction);
     const [u, v] = [side(first), side(second)];
     const size = 0.5 * Math.max(distance(first.point, second.point), 1);

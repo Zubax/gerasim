@@ -9,6 +9,7 @@ import {
   divide,
   divisionOf,
   itemOf,
+  keyOf,
   opacityOf,
   partSet,
   physics,
@@ -84,10 +85,14 @@ const dividing = new Set<Body>();
 /** Replaces the selected bodies with their components. */
 export async function divideSelected(): Promise<void> {
   const chosen = wholeBodies().filter((b) => canDivide(b) && !dividing.has(b));
+  if (!chosen.length) return;
   chosen.forEach((b) => dividing.add(b));
   try {
     const added = await Promise.all(chosen.map(divide));
-    select(added.flat().map(itemOf));
+    // The user may have selected something else in the meantime.
+    chosen.forEach((body, i) => {
+      if (selection.delete(keyOf(itemOf(body)))) select(added[i]!.map(itemOf), true);
+    });
   } catch (error) {
     toast(`Cannot split: ${(error as Error).message}`);
   } finally {

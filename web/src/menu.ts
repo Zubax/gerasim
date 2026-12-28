@@ -1,6 +1,7 @@
 // The context menu of the parts.
 
 import {
+  TRANSLUCENT,
   canDivide,
   cutSelected,
   divideSelected,
@@ -9,8 +10,6 @@ import {
   removeSelected,
   showAll,
   toggleFixed,
-  toggleTranslucent,
-  toggleVisible,
   wholeBodies,
 } from "./actions.ts";
 import { opacityOf, partSet, selection, setOpacity } from "./app.ts";
@@ -57,8 +56,9 @@ export function openMenu(x: number, y: number): void {
   if (parts.size) {
     menu.append(
       opacitySlider(),
-      item(opacity > 0 ? "Hide" : "Show", "H", () => toggleVisible()),
-      item(opacity === 1 ? "Translucent" : "Opaque", "T", () => toggleTranslucent()),
+      // The opacity may be changed while the menu is open.
+      item(opacity > 0 ? "Hide" : "Show", "H", () => setOpacity(parts, opacity > 0 ? 0 : 1)),
+      item(opacity === 1 ? "Translucent" : "Opaque", "T", () => setOpacity(parts, opacity === 1 ? TRANSLUCENT : 1)),
       item("Isolate", "I", () => isolate()),
     );
   }

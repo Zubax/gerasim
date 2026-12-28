@@ -1,13 +1,13 @@
 // The tool that measures distances and angles, and the list of what has been measured.
 
 import { Vector3 } from "three/webgpu";
-import { type Source, bodyDisturbed, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, bodyDisturbed, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
 import { type Mark, makeMark } from "./marks.ts";
 import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
 import type { Vec3 } from "./model.ts";
 import { type Anchor, moveShape, snap, sourceMatrix } from "./snapping.ts";
-import { type Tool, isActive, latest, useTool } from "./tools.ts";
+import { isActive, latest, useTool } from "./tools.ts";
 import { byId, el, iconButton, prompt, toast } from "./ui.ts";
 import { subtract } from "./model.ts";
 import { angleBetween } from "./features.ts";
@@ -68,9 +68,9 @@ export function toggleMeasuring(): void {
 }
 
 const HINT = "Click a corner, an edge, an axis, or a flat face";
-let tool: Tool | null = null;
+let tool: ReturnType<typeof makeTool> | null = null;
 
-function makeTool(): Tool {
+function makeTool() {
   let first: { anchor: Anchor; clear: () => void } | null = null;
   let hovered: { anchor: Anchor; clear: () => void } | null = null;
   const leave = () => {
@@ -89,7 +89,7 @@ function makeTool(): Tool {
     const result = isSame(first.anchor, anchor) ? compute([anchor]) : compute([first.anchor, anchor]);
     prompt([`${describe(first.anchor)} – ${describe(anchor)}`, result && formatMeasurement(result)].filter(Boolean).join(": "));
   };
-  const self: Tool = {
+  const self = {
     button: "measure",
     hover: latest(async (x, y) => {
       const anchor = await snap(x, y);
@@ -98,7 +98,7 @@ function makeTool(): Tool {
       if (anchor) hovered = { anchor, clear: showAnchor(anchor, HOVER) };
       show(anchor);
     }),
-    async click(x, y) {
+    async click(x: number, y: number) {
       const anchor = await snap(x, y);
       if (!isActive(self) || !anchor || !isPresent(anchor)) return;
       if (!first || !isPresent(first.anchor)) {
@@ -117,6 +117,11 @@ function makeTool(): Tool {
       leave();
       first?.clear();
       first = null;
+    },
+    /** The body is about to disappear. */
+    forget(body: Body) {
+      leave();
+      if (first?.anchor.source.owners[first.anchor.part] === body) self.stop();
     },
   };
   return self;
@@ -215,7 +220,9 @@ viewer.beforeRender.push(() => {
 structureChanged.connect(() => {
   for (const entry of entries) if (!entry.anchors.every(isPresent)) remove(entry);
 });
-bodyDisturbed.connect(() => tool && isActive(tool) && tool.stop());
+bodyDisturbed.connect((body) => {
+  if (tool && isActive(tool)) tool.forget(body);
+});
 
 export function saveMeasurements(indexOf: (source: Source) => number) {
   return [...entries].map(({ anchors }) => anchors.map(({ source, ...rest }) => ({ ...rest, source: indexOf(source) })));

@@ -2337,6 +2337,48 @@ fn split_body_keeps_moving() {
 }
 
 /// Rays pass through what is hidden or cut away.
+/// The parts must not sink into the plate that they have been pressed against, no matter which one was added first.
+#[test]
+fn split_body_keeps_contacts() {
+    // Two pyramids standing on their tips, and another one between them that keeps the balance.
+    let parts = || {
+        [V3::new(-10.0, -6.0, 0.0), V3::new(10.0, -6.0, 0.0), V3::new(0.0, 12.0, 0.0)].map(|at| {
+            let mut part = block(10.0, 10.0, 10.0).remove(0);
+            part.verts.iter_mut().filter(|v| v.z < 0.0).for_each(|v| *v *= V3::new(0.01, 0.01, 1.0));
+            part.verts.iter_mut().for_each(|v| *v += at);
+            part
+        })
+    };
+    for plate_first in [true, false] {
+        let mut sim = Sim::default();
+        let add_plate = |sim: &mut Sim| {
+            let plate = sim.add_body(block(60.0, 60.0, 1.0), PLASTIC, D3::Z * 40.0).unwrap();
+            sim.set_fixed(plate, true);
+        };
+        if plate_first {
+            add_plate(&mut sim);
+        }
+        let punch = sim.add_body(parts().into(), Mass::Total(15000.0), D3::Z * 45.6).unwrap();
+        if !plate_first {
+            add_plate(&mut sim);
+        }
+        run(&mut sim, 0.5);
+        // As if something heavy had just hit it.
+        let depth = 0.02;
+        let history: Vec<_> = sim.contact_history().collect();
+        sim.set_pose(punch, position(&sim, punch) - D3::Z * depth, sim.body(punch).unwrap().rotation);
+        for (key, contacts) in history {
+            sim.restore_contacts(key, contacts.into_iter().map(|(p, n, dist)| (p, n, dist - depth as f32)));
+        }
+        let ids = sim.split_body(punch, parts().map(|p| vec![p]).into(), &[]).unwrap();
+        run(&mut sim, 1.0);
+        for id in ids {
+            let z = position(&sim, id).z;
+            assert!(z > 42.0, "plate first: {plate_first}, {z}");
+        }
+    }
+}
+
 #[test]
 fn rays_respect_cuts() {
     let mut sim = Sim::default();
@@ -2355,7 +2397,18 @@ fn rays_respect_cuts() {
     // The second part is only left where x is above 5.
     sim.set_masks(id, vec![HIDDEN, 2]);
     assert_eq!([-5.0, 3.0, 7.0].map(|x| cast(&sim, x, 5.0)), [None, None, Some((1, 10.0, false))]);
+    // A slab in the middle, whose own faces are cut away.
+    sim.set_cuts(vec![(-D3::Z, 6.0), (D3::Z, -4.0)]);
+    sim.set_masks(id, vec![3, HIDDEN]);
+    assert_eq!([cast(&sim, -5.0, 5.0), cast(&sim, 5.0, 5.0)], [Some((0, 6.0, true)), None]);
+    let hit = sim.raycast(D3::new(-5.0, 5.0, -50.0), D3::Z).unwrap();
+    assert!((hit.distance - 54.0).abs() < 1.0e-4 && hit.on_cut, "{}", hit.distance);
+    // Nothing is left between the cuts.
+    sim.set_cuts(vec![(-D3::Z, 4.0), (D3::Z, -6.0)]);
+    assert_eq!(cast(&sim, -5.0, 5.0), None);
     // From the side, it is seen through the cut.
+    sim.set_cuts(vec![(-D3::Z, 4.0), (D3::X, -5.0)]);
+    sim.set_masks(id, vec![HIDDEN, 2]);
     let hit = sim.raycast(D3::new(-50.0, 5.0, 5.0), D3::X).unwrap();
     assert!((hit.distance - 55.0).abs() < 1.0e-4 && hit.on_cut, "{}", hit.distance);
 }

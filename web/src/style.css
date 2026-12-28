@@ -182,7 +182,8 @@ dialog {
 }
 
 #side section {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 70px;
   max-height: 35%;
   overflow: auto;
   padding: 8px;
@@ -193,8 +194,8 @@ dialog {
 }
 
 #side #part-section {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: 120px;
   max-height: none;
 }
 
@@ -202,6 +203,11 @@ dialog {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+#side #properties {
+  flex: none;
+  max-height: none;
 }
 
 #divider {

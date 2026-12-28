@@ -1,7 +1,7 @@
 // Faces of the parts under the cursor.
 
 import { Matrix4, Vector3 } from "three/webgpu";
-import { type Body, bodies, physics, viewer } from "./app.ts";
+import { type Body, bodies, cutsOf, physics, viewer } from "./app.ts";
 import { surfaceOf } from "./features.ts";
 import { type Surface, type Vec3, faceOfTriangle } from "./model.ts";
 import type { Ray } from "./navigation.ts";
@@ -63,5 +63,6 @@ export function showFace(body: Body, part: number, face: number, color: number, 
   const { source, id, origin } = body;
   const ref = source.parts[part]!;
   const matrix = new Matrix4().makeTranslation(...origin).multiply(new Matrix4().fromArray(ref.matrix));
-  return viewer.makeFaceOverlay(id, source.items.get(ref.item)!, face, matrix, lift, color);
+  const cuts = cutsOf(source, part).planes.map((c) => c.plane);
+  return viewer.makeFaceOverlay(id, source.items.get(ref.item)!, face, matrix, lift, color, cuts);
 }
