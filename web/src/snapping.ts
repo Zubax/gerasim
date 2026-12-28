@@ -128,7 +128,7 @@ class Projection {
 export async function snap(x: number, y: number): Promise<Anchor | null> {
   // The edges are at the very border of the part, and the center of a hole is far from it, so look around as well.
   const around = Array.from({ length: 8 }, (_, k) => [Math.cos((k * Math.PI) / 4), Math.sin((k * Math.PI) / 4)] as const);
-  const points = [0.8 * REACH, 3 * REACH, NEIGHBORHOOD].flatMap((r) => around.map(([c, s]) => [x + c * r, y + s * r] as const));
+  const points = [0.8 * REACH, 3 * REACH, NEIGHBORHOOD, 3 * NEIGHBORHOOD].flatMap((r) => around.map(([c, s]) => [x + c * r, y + s * r] as const));
   points.unshift([x, y]);
   const rays = points.map(([px, py]) => viewer.navigation.ray(px, py));
   // The camera may move before the reply.
@@ -188,7 +188,8 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
         const ends = edge.points.map(world) as [Vec3, Vec3];
         // Its extension has to pass under the cursor.
         const isAhead = offLine((view.clip(...ends) ?? []).map((p) => view.project(p)), x, y) < REACH;
-        if (isAhead && (isVisible(source, part, near.point) || near.off > REACH)) {
+        const isLeft = [near.point, ...ends].some((p) => !isCutAway(source, part, p));
+        if (isAhead && isLeft && (isVisible(source, part, near.point) || near.off > REACH)) {
           straight.push({ source, part, ends, matrix, off: near.off });
         }
         const middle = edge.points[0]!.map((a, k) => (a + edge.points[1]![k]!) / 2) as Vec3;

@@ -111,7 +111,7 @@ export class Viewer {
   private readonly contacts: Sprite;
   private readonly contactPoints = new InstancedBufferAttribute(new Float32Array(3 * MAX_CONTACTS), 3);
   private readonly centerMark = makeCenterMark();
-  private showEdges = true;
+  private edgesShown = true;
   private needsRender = true;
   private needsShadows = true;
   private lastFrame = 0;
@@ -334,7 +334,7 @@ export class Viewer {
         body.meshes.push(object);
         if (mesh.edges.length === 0) continue;
         const outline = new LineSegments(select(layer.edges, mesh.edges, "edges"), edgeMaterial(look));
-        outline.visible = this.showEdges;
+        outline.visible = this.edgesShown;
         outline.renderOrder = 1;
         container.add(outline);
         body.outlines.push(outline);
@@ -343,11 +343,16 @@ export class Viewer {
     }
     // The sections do not depend on the layers.
     for (const { look, parts } of layers === body.layers ? looks.values() : []) {
-      const solid = new Set([...parts].filter((p) => body.solids.has(p)));
-      for (const cut of solid.size ? look.cuts : []) {
-        const surface = new Mesh(new BufferGeometry(), sectionMaterial(look));
+      const solids = [...parts].filter((p) => body.solids.has(p));
+      const isClear = (part: number) => [...colorOf(body, part)][3]! < 0xffff;
+      const sections = [false, true].flatMap((clear) => {
+        const solid = new Set(solids.filter((p) => isClear(p) === clear));
+        return solid.size ? look.cuts.map((cut) => ({ cut, solid, clear })) : [];
+      });
+      for (const { cut, solid, clear } of sections) {
+        const surface = new Mesh(new BufferGeometry(), sectionMaterial(look, clear));
         const outline = new LineSegments(new BufferGeometry(), edgeMaterial(look));
-        outline.material.visible = this.showEdges;
+        outline.material.visible = this.edgesShown;
         surface.receiveShadow = true;
         surface.frustumCulled = outline.frustumCulled = false;
         outline.renderOrder = 1;
@@ -387,8 +392,12 @@ export class Viewer {
     }
   }
 
-  setShowEdges(show: boolean): void {
-    this.showEdges = show;
+  get showEdges(): boolean {
+    return this.edgesShown;
+  }
+
+  set showEdges(show: boolean) {
+    this.edgesShown = show;
     for (const { outlines, sections } of this.bodies.values()) {
       for (const o of outlines) o.visible = show;
       for (const s of sections) s.outline.material.visible = show;

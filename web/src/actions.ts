@@ -54,9 +54,13 @@ export function showAll(): void {
 }
 
 /** Hides everything else. */
-export function isolate(parts = current()): void {
+export function isolate(): void {
+  const parts = current();
   const others = [...allParts()].map(([s, set]) => [s, new Set([...set].filter((p) => !parts.get(s)?.has(p)))] as const);
-  if (opacityOf(parts) === 0) show(parts);
+  for (const item of selection.values()) {
+    const own = partSet([item]);
+    if (opacityOf(own) === 0) show(own);
+  }
   hide(new Map(others));
 }
 

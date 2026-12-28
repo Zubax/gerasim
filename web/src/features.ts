@@ -123,8 +123,9 @@ function classify(points: Vec3[]): Edge {
     const allowed = Math.max(tolerance, Math.min(1e-3 * length, 1e-3));
     if (points.every((p) => off(p) < allowed)) return { ...curve, kind: "line", points: [first, last], length: size };
   }
-  // Three points that are far from each other define the circle.
-  const [a, b, c] = [first, points[Math.floor(points.length / 3)]!, points[Math.floor((points.length * 2) / 3)]!];
+  // Three points that are far from each other define the circle. The numbers are rounded, which matters for short arcs.
+  const at = (fraction: number) => points[Math.round((points.length - 1) * fraction)]!;
+  const [a, b, c] = size > tolerance ? [first, at(1 / 2), last] : [first, at(1 / 3), at(2 / 3)];
   const [u, v] = [subtract(b, a), subtract(c, a)];
   const n = cross(u, v);
   const square = dot(n, n);

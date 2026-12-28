@@ -161,6 +161,7 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Shift+H");
   await row("rig").click();
   await page.keyboard.press("t");
+  await page.keyboard.press("t");
   await page.waitForTimeout(100);
   check((await opacities()) === "1,1,1,1,1", `opaque again: ${await opacities()}`);
   await page.keyboard.press("Escape");
@@ -393,8 +394,10 @@ await run(4183, async (page, url) => {
   await page.waitForTimeout(150);
 
   // All of this can be saved.
+  await page.keyboard.press("e");
   const state = async () => ({
     mates: await mates(),
+    edges: await page.getAttribute("#edges", "aria-pressed"),
     measurements: await page.locator("#measurements li").allTextContents(),
     cuts: await page.locator("#cuts li").allTextContents(),
     bodies: await page.locator(BODY).allTextContents(),

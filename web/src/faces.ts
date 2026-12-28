@@ -78,6 +78,8 @@ export function showFace(body: Body, part: number, face: number, color: number, 
   const { source, id, origin } = body;
   const ref = source.parts[part]!;
   const matrix = new Matrix4().makeTranslation(...origin).multiply(new Matrix4().fromArray(ref.matrix));
+  // The items may be scaled.
+  lift /= Math.cbrt(Math.abs(matrix.determinant()));
   const planes: Plane[] = [];
   const mark = { source, part, planes };
   const remove = viewer.makeFaceOverlay(id, source.items.get(ref.item)!, face, matrix, lift, color, planes);

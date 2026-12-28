@@ -20,7 +20,7 @@ import { showConflicts, toggleMating } from "./mating.ts";
 import { toggleMeasuring } from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
 import { type Ray, wheelRotation } from "./navigation.ts";
-import { isPaused, setPaused, updatePoses } from "./playback.ts";
+import { isPaused, setPaused, setShowEdges, updatePoses } from "./playback.ts";
 import { openScene, saveScene } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
 import { activeTool, useTool } from "./tools.ts";
@@ -52,7 +52,6 @@ const MOVE_KEYS: Record<string, [number, number]> = {
 
 const pressed = new Set<string>();
 let showContacts = false;
-let showEdges = true;
 
 function togglePause(): void {
   setPaused(!isPaused());
@@ -65,12 +64,6 @@ function toggleContacts(): void {
   if (!showContacts) viewer.setContacts(new Float32Array());
 }
 
-function toggleEdges(): void {
-  showEdges = !showEdges;
-  byId("edges").ariaPressed = String(showEdges);
-  viewer.setShowEdges(showEdges);
-}
-
 /** The buttons of the toolbar; the tools let go of whatever is held. */
 const COMMANDS = {
   save: () => void saveScene(),
@@ -79,11 +72,11 @@ const COMMANDS = {
   parallel: () => startTool(() => toggleMating("parallel")),
   lock: () => startTool(() => toggleMating("lock")),
   measure: () => startTool(toggleMeasuring),
-  cut: addCut,
+  cut: () => afterClicks(addCut),
   pause: togglePause,
   contacts: toggleContacts,
-  edges: toggleEdges,
-  fit: () => fit(),
+  edges: () => setShowEdges(!viewer.showEdges),
+  fit: () => afterClicks(fit),
   help: helpDialog,
 };
 
@@ -111,6 +104,15 @@ function remove(): void {
 let clicks = Promise.resolve();
 /** How many times something has been selected by them, see `numSelections`. */
 let numPicked = 0;
+
+/** Does something to what is selected; what has just been clicked may not be selected yet. */
+function afterClicks(action: () => void): void {
+  const others = numSelections - numPicked;
+  clicks = clicks.then(() => {
+    // This is not about what the user has selected in the meantime.
+    if (others === numSelections - numPicked) action();
+  });
+}
 
 function setUpPointer(): void {
   const { canvas, navigation } = viewer;
@@ -189,7 +191,7 @@ function keyOf(e: KeyboardEvent): string {
 }
 
 /** The keys that do something to what is selected. */
-const ON_SELECTION = new Set(["KeyF", "KeyH", "KeyI", "KeyL", "KeyP", "KeyT", "Digit6", "Delete", "Backspace"]);
+const ON_SELECTION = new Set(["KeyH", "KeyI", "KeyL", "KeyP", "KeyT", "Delete", "Backspace"]);
 
 function setUpKeyboard(): void {
   const isTyping = (e: Event) =>
@@ -232,8 +234,8 @@ function setUpKeyboard(): void {
       Digit5: COMMANDS.measure,
       Digit6: COMMANDS.cut,
       KeyC: toggleContacts,
-      KeyE: toggleEdges,
-      KeyF: () => fit(),
+      KeyE: COMMANDS.edges,
+      KeyF: COMMANDS.fit,
       KeyH: () => (e.shiftKey ? showAll() : toggleVisible()),
       KeyI: () => selection.size && isolate(),
       KeyL: () => toggleFixed(),
@@ -248,13 +250,8 @@ function setUpKeyboard(): void {
       e.preventDefault();
       if (code === "Escape") return action();
       closeMenu();
-      // What has been clicked may not be selected yet.
-      if (!ON_SELECTION.has(code)) return action();
-      const others = numSelections - numPicked;
-      clicks = clicks.then(() => {
-        // This is not about what the user has selected in the meantime.
-        if (others === numSelections - numPicked) action();
-      });
+      if (ON_SELECTION.has(code)) afterClicks(action);
+      else action();
     }
   });
   window.addEventListener("keyup", (e) => pressed.delete(keyOf(e)));

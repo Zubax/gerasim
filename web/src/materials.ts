@@ -32,13 +32,13 @@ export function partMaterial(transparent: boolean, surface: boolean, look: Look)
 }
 
 /** The surfaces that appear where the parts are cut. Neighboring parts are told from each other by the hatching. */
-export function sectionMaterial(look: Look): MeshStandardNodeMaterial {
-  const material = partMaterial(false, true, look);
+export function sectionMaterial(look: Look, transparent: boolean): MeshStandardNodeMaterial {
+  const material = partMaterial(transparent, true, look);
   const hatch = attribute<"vec4">("hatch", "vec4");
   const position = screenCoordinate.xy.dot(hatch.xy.mul(2).sub(1)).mul(hatch.z).fract();
   const color = vertexColor();
   material.vertexColors = false;
-  material.colorNode = vec4(color.rgb.mul(select(position.lessThan(0.16), float(0.62), float(1))), 1);
+  material.colorNode = vec4(color.rgb.mul(select(position.lessThan(0.16), float(0.62), float(1))), color.a);
   return material;
 }
 

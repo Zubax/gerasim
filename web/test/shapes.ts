@@ -104,6 +104,9 @@ const strip = (() => {
   return { positions, indices: new Uint32Array([5, 1, 0, 5, 2, 1, 5, 3, 2, 5, 4, 3]), faceStarts: new Uint32Array([0, 4]), faceIds: new Uint32Array(1) };
 })() as unknown as ItemMesh;
 check(counts(strip) === "4,4,0,0", `a divided edge is straight: ${counts(strip)}`);
+const shallow = cad.common(cad.makeBox(530, 30, 10), cad.translate(cad.makeCylinder(500, 10), 0, 0, 0));
+const wide = featuresOf((await load(shallow)).mesh).edges.filter((e) => e.kind === "arc").map((e) => 2 * e.radius);
+check(wide.length === 2 && wide.every((d) => Math.abs(d - 1000) < 0.3), `a shallow arc has a diameter of ${wide}`);
 const drilled = (await load(hollow)).mesh;
 const [circle] = featuresOf(drilled).edges.filter((e) => e.kind === "arc");
 const isExact = Math.abs(circle!.radius - 4) < 1e-3 && Math.hypot(circle!.center[0] - 10, circle!.center[1] - 10) < 1e-3;
@@ -141,6 +144,12 @@ for (const z of [-5, 0]) {
   const { mesh } = await load(cad.translate(cad.makeBox(10, 10, 10), -5, -5, z));
   check(borders(mesh).length === 24, `a symmetric cube has ${borders(mesh).length / 2} edges`);
 }
+const edge = (from: Vec3, to: Vec3): Shape => ({ kind: "line", point: from, direction: [1, 0, 0], ends: [from, to] });
+const [left, right, above] = [edge([0, 0, 0], [10, 0, 0]), edge([15, 0, 0], [25, 0, 0]), edge([13, 3, 0], [23, 3, 0])];
+check(measure(left, right).distance === 5, "edges in the same line are as far from each other as their ends");
+check(measure(left, point(12, 0, 0)).distance === 2, "so is a point next to an edge");
+const aside = measure(left, above);
+check(aside.distance === 3 && aside.notes.includes("nearest 4.243 mm"), `parallel edges: ${aside.distance}, ${aside.notes}`);
 const arch: Vec3[] = Array.from({ length: 41 }, (_, i) => [10 * Math.cos((i * Math.PI) / 40), 6 * Math.sin((i * Math.PI) / 40), 0]);
 const curve: Shape = { kind: "curve", point: arch[20]!, length: 26, points: arch };
 for (const [name, other, expected] of [

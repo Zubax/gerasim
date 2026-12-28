@@ -23,6 +23,7 @@ export interface Scene {
   measurements: SavedMeasurements;
   view: { position: Vec3; rotation: number[]; center: Vec3 };
   paused: boolean;
+  showEdges: boolean;
 }
 
 /** An imported file. */

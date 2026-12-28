@@ -68,7 +68,9 @@ export function measure(a: Shape, b: Shape): Measurement {
   // The other one has a direction, because it is a line or a plane.
   if (isPoint(a) || isPoint(b)) {
     const [point, other] = isPoint(a) ? [a, b] : [b, a];
-    return between(point.point, project(point.point, other as Directed));
+    const { ends } = other as Directed;
+    const result = between(point.point, project(point.point, other as Directed));
+    return ends ? withEnds(result, [point.point, projectOnSegment(point.point, ...ends)]) : result;
   }
   const [first, second] = [a, b] as [Directed, Directed];
   const between90 = acute(angleBetween(first.direction, second.direction));
@@ -78,7 +80,8 @@ export function measure(a: Shape, b: Shape): Measurement {
   if (angle < PARALLEL) {
     const [from, onto] = first.kind === "plane" && second.kind === "line" ? [second, first] : [first, second];
     const start = from.kind === "line" && from.ends ? middle(...from.ends) : from.point;
-    return between(start, project(start, onto));
+    const result = between(start, project(start, onto));
+    return first.ends && second.ends ? withEnds(result, approachSegment(...first.ends, ...second.ends)) : result;
   }
   const result: Measurement = { angle, notes: Math.PI / 2 - angle > PARALLEL ? [`or ${formatAngle(Math.PI - angle)}`] : [] };
   if (first.kind === "line" && second.kind === "line") {
@@ -110,6 +113,15 @@ export function measure(a: Shape, b: Shape): Measurement {
     result.corner = [vertex, add(vertex, from, size), add(vertex, to, size)];
   }
   return result;
+}
+
+/** Lines are measured as if they were infinite, but the nearest points of the actual edges matter too. */
+function withEnds(result: Measurement, nearest: [Vec3, Vec3]): Measurement {
+  const gap = distance(...nearest);
+  if (gap - result.distance! < 1e-3) return result;
+  // One of them is on the extension of the other.
+  if (result.distance! < 1e-3) return between(...nearest);
+  return { ...result, notes: [...result.notes, `nearest ${formatLength(gap)}`] };
 }
 
 type Directed = Extract<Shape, { direction: Vec3 }> & { ends?: [Vec3, Vec3] };
@@ -174,6 +186,11 @@ function approachCurve(a: Vec3[], b: Vec3[]): [Vec3, Vec3] {
     }
   }
   return best;
+}
+
+function projectOnSegment(p: Vec3, a: Vec3, b: Vec3): Vec3 {
+  const side = subtract(b, a);
+  return add(a, side, Math.min(Math.max(dot(subtract(p, a), side) / (dot(side, side) || 1), 0), 1));
 }
 
 /** The nearest points of two segments. */

@@ -1,4 +1,4 @@
-// Pausing the simulation and taking the results from it.
+// The switches of the toolbar that are saved along with the scene, and the results of the simulation.
 
 import { bodies, physics, viewer } from "./app.ts";
 import { icon } from "./icons.ts";
@@ -13,6 +13,11 @@ export function setPaused(value: boolean): void {
   void physics.call.setPaused(paused);
   byId("pause").ariaPressed = String(paused);
   byId("pause").replaceChildren(icon(paused ? "play" : "pause"), paused ? "Resume" : "Pause");
+}
+
+export function setShowEdges(value: boolean): void {
+  viewer.showEdges = value;
+  byId("edges").ariaPressed = String(value);
 }
 
 /** Returns false if there is nothing new. */

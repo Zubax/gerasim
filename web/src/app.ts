@@ -298,8 +298,8 @@ export function setOpacity(parts: PartSet, opacity: number): void {
   const all = [...parts].every(([source, set]) => [...set].every((p) => source.hidden[p]));
   for (const [source, set] of parts) {
     for (const part of set) {
-      source.opacity[part] = opacity;
       if (all) source.hidden[part] = false;
+      if (!source.hidden[part]) source.opacity[part] = opacity;
     }
   }
   lookChanged(parts);
