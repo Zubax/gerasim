@@ -41,18 +41,19 @@ that moves:
 
 If one of the parts would end up under the ground, both of them are raised to make room, unless they are fixed.
 
-The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue), which
-consist of parts; the number at the top is that of the bodies. Click a part in the view to select its body, and click again to select the component inside of it, one
-level deeper each time. *Split* divides a body into the components of the next level, which can be divided further; they
-keep their motion, mates, and measurements. The context menu changes the opacity, hides, isolates, fixes, and removes
-what is selected.
+The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue),
+which consist of parts; the number at the top is that of the bodies. Click a part in the view to select its body,
+and click again to select the component inside of it, one level deeper each time. *Split* divides a body into the
+components of the next level, which can be divided further; they keep their motion, mates, and measurements. The
+context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be fixed and
+removed.
 
 *Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle or by entering its
 position; it stays in the world when the parts move. The button in the list applies it to another selection.
 
 *Measure* gives distances and angles between two features, or the size of one if it is clicked twice. It snaps to
-corners, edges, their middles, centers of arcs, axes, flat faces, and the points where the extensions of nearby edges
-meet, such as corners that have been rounded or beveled. The measurements follow the parts.
+corners, edges, their middles, centers of arcs, axes, flat faces, and the points where the extensions of nearby
+edges meet, such as corners that have been rounded or beveled. The measurements follow the parts.
 
 The import dialog defines the mass (by density or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
@@ -122,7 +123,8 @@ Units are millimeters, grams, and seconds; Z is up.
   simple parts, or tens of detailed ones with many round surfaces that fit each other, such as pins and bearings.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
-- Thin layers and surfaces are open where they are cut.
+- Thin layers and surfaces are open where they are cut. The surfaces made by a cut cannot be measured or mated.
+- Translucent parts are not transparent to the mouse; hide or cut them to reach what is inside.
 - Edges of thin layers, which do not collide, are not displayed, and these layers cannot be measured.
 - Nothing is saved automatically.
 

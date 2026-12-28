@@ -178,6 +178,15 @@ await run(4183, async (page, url) => {
   check((await page.locator("#cuts li.selected").count()) === 0, "selecting a part deactivates the cut");
   await page.locator("#cuts").getByTitle("Remove").click();
 
+  await page.click("#cut");
+  await page.keyboard.press("5");
+  const isHandleHidden = (await page.locator("#cuts li.selected").count()) === 0;
+  check(isHandleHidden && (await page.getAttribute("#measure", "aria-pressed")) === "true", "the handle is not in the way of the tools");
+  await page.click("#cut");
+  check((await page.getAttribute("#measure", "aria-pressed")) === "false", "a new cut stops the tool");
+  for (let k = 0; k < 2; k++) await page.locator("#cuts").getByTitle("Remove").first().click();
+  await row("front").click();
+
   // Dragging the slider through zero does not reveal what is hidden.
   await page.keyboard.press("h");
   await row("rig").click();

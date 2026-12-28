@@ -257,10 +257,6 @@ export function bodiesOf(parts: PartSet): Body[] {
   return [...new Set([...parts].flatMap(([source, set]) => [...set].map((p) => source.owners[p]!)))].filter(Boolean);
 }
 
-export function selectedBodies(): Body[] {
-  return bodiesOf(partSet(selection.values()));
-}
-
 export function setHeld(body: Body | null): void {
   heldBody = body;
   refresh();

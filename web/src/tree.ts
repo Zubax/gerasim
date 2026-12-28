@@ -63,12 +63,14 @@ function build(): void {
     const kind = body ? "body" : inside ? "inner" : "group";
     const { name } = source.tree[node]!;
     const mass = body && el("span", { className: "mass" });
+    const pin = body && el("span", { className: "pin", title: "Fixed" }, icon("pin"));
     const row = el(
       "li",
       { className: kind },
       twisty,
       icon(body ? "body" : children.length ? "assembly" : "solid"),
       el("span", { className: "name", title: name }, name),
+      pin,
       mass,
       eye,
     );
@@ -230,6 +232,8 @@ function massField(body: Body): HTMLElement {
 }
 
 structureChanged.connect(() => {
+  // Show what the divided bodies consist of.
+  for (const [key, { body }] of rows) if (body && !bodies.has(body.id)) expanded.add(key);
   // Show what the only file consists of.
   for (const source of sources) {
     const key = keyOf({ source, node: 0 });

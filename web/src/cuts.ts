@@ -6,6 +6,7 @@ import { type PartSet, type Source, numSelections, partSet, physics, refresh, se
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { MAX_CUTS } from "./protocol.ts";
+import { activeTool, useTool } from "./tools.ts";
 import { byId, el, iconButton, toast } from "./ui.ts";
 
 interface Cut {
@@ -159,6 +160,7 @@ export function addCut(): void {
   strength[2]! *= 0.7;
   const axis = AXES[strength.indexOf(Math.max(...strength))]![1];
   const normal = axis.clone().multiplyScalar(axis.dot(view) < 0 ? -1 : 1);
+  useTool(null);
   activate(create(`Cut ${++numCuts}`, normal, center, parts));
 }
 
@@ -171,7 +173,10 @@ function create(name: string, normal: Vector3, point: Vector3, parts: PartSet | 
   setPlane(cut);
   cuts.push(cut);
   byId("cuts").append(row);
-  row.onclick = () => activate(active === cut ? null : cut);
+  row.onclick = () => {
+    useTool(null);
+    activate(active === cut ? null : cut);
+  };
   buildRow(cut);
   changed();
   return cut;
@@ -203,7 +208,7 @@ function buildRow(cut: Cut): void {
     const sign = cut.cut.plane.normal.dot(axis) < 0 ? -1 : 1;
     cut.handle.quaternion.setFromUnitVectors(Z, axis.clone().multiplyScalar(sign));
     moved(cut);
-    activate(cut);
+    if (!activeTool()) activate(cut);
   };
   const flip = () => {
     cut.handle.quaternion.setFromUnitVectors(Z, cut.cut.plane.normal.clone().negate());
@@ -213,7 +218,7 @@ function buildRow(cut: Cut): void {
     cut.enabled = !cut.enabled;
     toggle.ariaPressed = String(!cut.enabled);
     changed();
-    activate(cut.enabled ? cut : null);
+    activate(cut.enabled && !activeTool() ? cut : null);
   });
   toggle.ariaPressed = String(!cut.enabled);
   const target = el("button", { type: "button", className: "target" });

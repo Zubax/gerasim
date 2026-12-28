@@ -287,9 +287,13 @@ dialog {
   color: #a5afbb;
 }
 
-#parts li.fixed .name::after {
-  content: " (fixed)";
+#parts .pin {
+  display: none;
   color: var(--muted);
+}
+
+#parts li.fixed .pin {
+  display: flex;
 }
 
 #side li .twisty,

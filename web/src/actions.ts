@@ -34,6 +34,13 @@ export function wholeBodies(parts = current()): Body[] {
   return bodiesOf(parts).filter(({ source, parts: own }) => own.every((p) => parts.get(source)!.has(p)));
 }
 
+/** The same, but tells the user if there are none. */
+function chosenBodies(): Body[] {
+  const bodies = wholeBodies();
+  if (!bodies.length && selection.size) toast("This is a part of a body, split it first", "info");
+  return bodies;
+}
+
 export function toggleVisible(parts = current()): void {
   if (opacityOf(parts) > 0) hide(parts);
   else show(parts);
@@ -59,7 +66,8 @@ export function fit(parts = current()): void {
   viewer.fit(boxes.length ? boxes : undefined);
 }
 
-export function toggleFixed(bodies = wholeBodies()): void {
+export function toggleFixed(): void {
+  const bodies = chosenBodies();
   const fixed = !bodies.every((b) => b.fixed);
   for (const body of bodies) {
     // This also makes the simulation let it go.
@@ -71,7 +79,7 @@ export function toggleFixed(bodies = wholeBodies()): void {
 }
 
 export function removeSelected(): void {
-  removeBodies(wholeBodies());
+  removeBodies(chosenBodies());
 }
 
 export function canDivide(body: Body): boolean {
@@ -83,7 +91,7 @@ const dividing = new Set<Body>();
 
 /** Replaces the selected bodies with their components. */
 export async function divideSelected(): Promise<void> {
-  const chosen = wholeBodies().filter((b) => canDivide(b) && !dividing.has(b));
+  const chosen = chosenBodies().filter((b) => canDivide(b) && !dividing.has(b));
   if (!chosen.length) return;
   chosen.forEach((b) => dividing.add(b));
   try {

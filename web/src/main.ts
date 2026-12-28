@@ -89,6 +89,8 @@ const COMMANDS = {
 
 function startTool(start: () => void): void {
   release();
+  // Its handle would be in the way.
+  deactivateCut();
   start();
 }
 

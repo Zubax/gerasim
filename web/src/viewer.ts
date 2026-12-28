@@ -39,6 +39,8 @@ import { POSE_SIZE, type RenderMesh } from "./protocol.ts";
 import { type Range, gather, rangesOf } from "./render.ts";
 import { slice } from "./section.ts";
 
+/** How far the surfaces and the edges made by a cut are from the planes, mm. */
+const INSET = 1e-3;
 /** If there are about this many translucent parts, those of the same body are not sorted, because it would be slow. */
 const MAX_SORTED = 500;
 const DEFAULT_LOOK: Look = { opacity: 1, highlight: 0, cuts: [] };
@@ -568,6 +570,8 @@ function updateSection(body: BodyView, section: SectionView): void {
   section.state = state;
   const place = new Matrix4().makeTranslation(...body.origin);
   const local = cut.plane.clone().applyMatrix4(body.group.matrixWorld.clone().invert());
+  // Another plane at the same place must not cut the surface away.
+  local.constant -= INSET;
   const lists = { positions: [] as number[], colors: [] as number[], hatches: [] as number[], indices: [] as number[], edges: [] as number[] };
   for (const part of parts) {
     if (!body.boxes.get(part)?.intersectsPlane(local)) continue;
@@ -604,7 +608,8 @@ function updateSection(body: BodyView, section: SectionView): void {
     const toLocal = body.group.matrixWorld.clone().invert();
     for (const { plane } of others) {
       const across = plane.clone().applyMatrix4(toLocal);
-      across.constant -= RIDGE_DEPTH;
+      if (Math.abs(across.normal.dot(local.normal)) > 1 - 1e-6) continue;
+      across.constant -= INSET;
       addRidge(lists, across);
     }
     edges.setAttribute("position", new BufferAttribute(new Float32Array(lists.positions), 3));
@@ -613,9 +618,6 @@ function updateSection(body: BodyView, section: SectionView): void {
   surface.geometry = geometry;
   outline.geometry = edges;
 }
-
-/** mm */
-const RIDGE_DEPTH = 1e-3;
 
 /** Adds the edges where the plane crosses the triangles. */
 function addRidge({ positions, indices, edges }: { positions: number[]; indices: number[]; edges: number[] }, plane: Plane): void {
