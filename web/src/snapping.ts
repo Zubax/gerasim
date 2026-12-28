@@ -29,6 +29,20 @@ const POINT_BONUS = 5;
 /** Features of the parts that were under the cursor recently are found as well, because a center may be in the air. */
 const NUM_RECENT = 4;
 
+/** How many of the edges are checked for intersections, and how many of the features are checked for being visible. */
+const MAX_STRAIGHT = 60;
+const NUM_TESTED = 12;
+
+/** A straight edge in the world. */
+interface Straight {
+  source: Source;
+  part: number;
+  ends: [Vec3, Vec3];
+  matrix: Matrix4;
+  /** Distance from the cursor, pixels. */
+  off: number;
+}
+
 const recent: { source: Source; part: number }[] = [];
 
 // Do not keep the files that have been removed.
@@ -48,6 +62,7 @@ export function moveShape(shape: Shape, m: Matrix4): Shape {
   const moved = { ...shape, point: apply(m, shape.point) };
   if ("direction" in moved) moved.direction = turn(m, moved.direction);
   if (moved.kind === "line" && moved.ends) moved.ends = moved.ends.map((p) => apply(m, p)) as [Vec3, Vec3];
+  if (moved.kind === "curve") moved.points = moved.points.map((p) => apply(m, p));
   // The items may be scaled.
   const factor = Math.cbrt(Math.abs(m.determinant()));
   if ("radius" in moved && moved.radius !== undefined) moved.radius *= factor;
@@ -123,8 +138,8 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
     const off = at ? Math.hypot(at[0] - x, at[1] - y) : Infinity;
     if (off < reach && isVisible(c.source, c.part, c.at)) candidates.push({ ...c, score: off - bonus });
   };
-  /** Straight edges near the cursor, in the world. */
-  const straight: { source: Source; part: number; ends: [Vec3, Vec3]; matrix: Matrix4 }[] = [];
+  /** The edges whose extensions pass under the cursor. */
+  const straight: Straight[] = [];
   const corners: Vec3[] = [];
   for (const { source, part } of parts.values()) {
     const ref = source.parts[part]!;
@@ -148,21 +163,40 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
       }
       if (near.off < NEIGHBORHOOD && edge.kind === "line") {
         const ends = edge.points.map(world) as [Vec3, Vec3];
-        if (isVisible(source, part, near.point) || near.off > REACH) straight.push({ source, part, ends, matrix });
+        // Its extension has to pass under the cursor.
+        const isAhead = offLine(ends.map((p) => view.project(p)), x, y) < REACH;
+        if (isAhead && (isVisible(source, part, near.point) || near.off > REACH)) {
+          straight.push({ source, part, ends, matrix, off: near.off });
+        }
         const middle = edge.points[0]!.map((a, k) => (a + edge.points[1]![k]!) / 2) as Vec3;
         offer({ ...base, lines, name: "Midpoint", shape: { kind: "point", point: middle }, at: world(middle) }, POINT_BONUS - 2);
       }
       offer({ ...base, lines, name: EDGE_NAMES[edge.kind], shape: edgeShape(edge), at: near.point }, 0);
     }
   }
-  for (const c of virtualCorners(straight, corners)) offer(c, POINT_BONUS);
+  const closest = straight.sort((a, b) => a.off - b.off).slice(0, MAX_STRAIGHT);
+  const isUnderCursor = (p: Vec3) => {
+    const at = view.project(p);
+    return at !== null && Math.hypot(at[0] - x, at[1] - y) < REACH;
+  };
+  for (const c of virtualCorners(closest, corners, isUnderCursor)) offer(c, POINT_BONUS);
 
   const [center] = found;
   if (center) {
     recent.splice(0, recent.length, center, ...recent.filter((r) => r.source !== center.source || r.part !== center.part).slice(0, NUM_RECENT - 1));
   }
-  const best = candidates.reduce<Candidate | null>((a, b) => (a && a.score <= b.score ? a : b), null);
-  if (best) return toAnchor(best);
+  // The test above is approximate, so look at the best ones directly.
+  const best = candidates.sort((a, b) => a.score - b.score).slice(0, NUM_TESTED);
+  const eye = viewer.camera.position.clone();
+  const lengths = best.map(({ at }) => eye.distanceTo(new Vector3(...at)));
+  const direct = await physics.call.probe(
+    best.map(({ at }) => [eye.toArray(), new Vector3(...at).sub(eye).normalize().toArray()]),
+  );
+  const visible = best.find(({ source }, i) => {
+    const allowance = 0.01 + source.tolerance + 2e-4 * lengths[i]!;
+    return (direct[i]?.distance ?? Infinity) > lengths[i]! - allowance;
+  });
+  if (visible && visible.source.owners[visible.part]) return toAnchor(visible);
   return center && !center.hit.onCut ? faceAnchor(center) : null;
 }
 
@@ -177,7 +211,16 @@ function edgeShape({ kind, points, center, axis, radius, length }: Edge): Shape 
   const ends: [Vec3, Vec3] = [points[0]!, points.at(-1)!];
   if (kind === "line") return { kind, point: ends[0], direction: normalize(subtract(ends[1], ends[0])), ends };
   if (kind === "arc") return { kind: "circle", point: center, direction: axis, radius, length };
-  return { kind, point: points[points.length >> 1]!, length };
+  return { kind, point: points[points.length >> 1]!, length, points };
+}
+
+/** Distance from the cursor to the line through two points of the window. */
+function offLine(ends: ([number, number, number] | null)[], x: number, y: number): number {
+  const [a, b] = ends;
+  if (!a || !b) return Infinity;
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const length = Math.hypot(dx, dy);
+  return length < 1 ? Infinity : Math.abs((x - a[0]) * dy - (y - a[1]) * dx) / length;
 }
 
 /** The point of a polyline that is the nearest to the cursor. */
@@ -202,8 +245,9 @@ function nearestOnPath(points: Vec3[], view: Projection, x: number, y: number): 
 
 /** Where the extensions of straight edges meet, such as the corners that have been rounded or beveled. */
 function* virtualCorners(
-  edges: { source: Source; part: number; ends: [Vec3, Vec3]; matrix: Matrix4 }[],
+  edges: Straight[],
   corners: Vec3[],
+  isUnderCursor: (p: Vec3) => boolean,
 ): Generator<Omit<Candidate, "score">> {
   const lines = edges.map((e) => ({ ...e, point: e.ends[0], direction: normalize(subtract(e.ends[1], e.ends[0])) }));
   for (const [i, a] of lines.entries()) {
@@ -213,7 +257,7 @@ function* virtualCorners(
       if (Math.hypot(...cross(a.direction, b.direction)) < 0.05) continue;
       const [p, q] = nearest(a, b);
       if (distance(p, q) > 2e-3 + 1e-5 * (distance(...a.ends) + distance(...b.ends))) continue;
-      if (corners.some((c) => distance(c, p) < 1e-2)) continue;
+      if (!isUnderCursor(p) || corners.some((c) => distance(c, p) < 1e-2)) continue;
       const inverse = a.matrix.clone().invert();
       const extension = ({ ends }: typeof a): Vec3[] => {
         const [from, to] = [...ends].sort((u, v) => distance(u, p) - distance(v, p)) as [Vec3, Vec3];

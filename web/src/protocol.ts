@@ -167,7 +167,7 @@ export interface PhysicsApi {
   removeBody(id: number): void;
   /**
    * Replaces a body with the ones made of the given groups of its parts, which continue its motion. The mates are given
-   * along with the group that they go to; the others are removed.
+   * along with the group that they go to; the others are removed. The masks are the same as in `setMasks`.
    */
   splitBody(
     id: number,
@@ -175,6 +175,7 @@ export interface PhysicsApi {
     groups: PartRef[][],
     tolerance: number,
     mates: [number, number][],
+    masks: Uint32Array[],
   ): { id: number; origin: Vec3; mass: number }[];
   snapshot(): Snapshot;
   /**
@@ -187,7 +188,7 @@ export interface PhysicsApi {
   };
   setFixed(id: number, fixed: boolean): void;
   setMass(id: number, mass: MassSpec): number;
-  /** What is transparent to the rays, for every part of the body: `HIDDEN`, or one bit for every cut of this part. */
+  /** What is transparent to the rays, for every part of the body: `HIDDEN`, or one bit for every cut of this part and perhaps `OPEN`. */
   setMasks(id: number, masks: Uint32Array): void;
   /** The normals and the offsets of the planes; what is left is on the positive side. */
   setCuts(planes: Float64Array): void;
@@ -224,6 +225,8 @@ export interface PhysicsStats {
 }
 
 export const HIDDEN = 2 ** 31;
+/** One can see the inside of the part through the cuts. */
+export const OPEN = 2 ** 30;
 export const MAX_CUTS = 8;
 
 /** Limit on the number of bodies ever created, because the identifiers are not reused. */

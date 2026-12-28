@@ -1,7 +1,7 @@
 // The tool that measures distances and angles, and the list of what has been measured.
 
 import { Vector3 } from "three/webgpu";
-import { type Body, type Source, bodyDisturbed, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, bodyDisturbed, stateChanged, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
 import { type Mark, makeMark } from "./marks.ts";
 import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
@@ -117,10 +117,11 @@ function makeTool() {
       first?.clear();
       first = null;
     },
-    /** The body is about to disappear. */
-    forget(body: Body) {
-      leave();
-      if (first?.anchor.source.owners[first.anchor.part] === body) self.stop();
+    /** The body is about to disappear, or some parts may have been hidden. */
+    forget(body: Body | null) {
+      const isLost = (a: Anchor) => !isShown(a) || a.source.owners[a.part] === body;
+      if (hovered && isLost(hovered.anchor)) leave();
+      if (first && isLost(first.anchor)) self.stop();
     },
   };
   return self;
@@ -224,6 +225,8 @@ structureChanged.connect(() => {
 bodyDisturbed.connect((body) => {
   if (tool && isActive(tool)) tool.forget(body);
 });
+
+stateChanged.connect(() => tool && isActive(tool) && tool.forget(null));
 
 export function saveMeasurements(indexOf: (source: Source) => number) {
   return [...entries].map(({ anchors }) => anchors.map(({ source, ...rest }) => ({ ...rest, source: indexOf(source) })));

@@ -11,7 +11,7 @@ import {
   toggleVisible,
 } from "./actions.ts";
 import { bodies, itemOf, numSelections, partSet, physics, select, selection, viewer } from "./app.ts";
-import { addCut, deactivateCut, isOnHandle, removeActiveCut } from "./cuts.ts";
+import { addCut, deactivateCut, removeActiveCut } from "./cuts.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
 import { type IconName, icon } from "./icons.ts";
@@ -146,7 +146,6 @@ function setUpPointer(): void {
     }
     openMenu(x, y);
   };
-  navigation.isOccupied = isOnHandle;
   canvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !(e.shiftKey || e.ctrlKey || e.metaKey)) return;
     // The camera must not move.

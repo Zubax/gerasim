@@ -132,7 +132,8 @@ export function reveal({ source, node }: Item): void {
   }
   if (changed) build();
   anchor = keyOf({ source, node });
-  rows.get(keyOf({ source, node }))?.node.scrollIntoView({ block: "nearest" });
+  // The properties are going to take some of the space.
+  requestAnimationFrame(() => rows.get(keyOf({ source, node }))?.node.scrollIntoView({ block: "nearest" }));
 }
 
 /**
@@ -195,7 +196,10 @@ function massField(body: Body): HTMLElement {
     if (!(input.valueAsNumber > 0)) return void (input.valueAsNumber = Number(body.mass.toPrecision(4)));
     const value = input.valueAsNumber;
     await inOrder(async () => {
-      if (bodies.has(body.id)) body.mass = await physics.call.setMass(body.id, { value, total: true });
+      // It may have been divided in the meantime; its components keep their proportions.
+      const parts = new Set(body.parts.map((p) => body.source.owners[p]).filter((b) => b !== undefined));
+      const total = body.mass;
+      for (const b of parts) b.mass = await physics.call.setMass(b.id, { value: (b.mass / total) * value, total: true });
     });
     stateChanged.emit();
   };

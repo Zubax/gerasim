@@ -8,7 +8,7 @@ export type Shape =
   /** The ends are given if this is an edge, and the radius if this is the axis of a cylinder. */
   | { kind: "line"; point: Vec3; direction: Vec3; ends?: [Vec3, Vec3]; radius?: number }
   | { kind: "circle"; point: Vec3; direction: Vec3; radius: number; length: number }
-  | { kind: "curve"; point: Vec3; length: number }
+  | { kind: "curve"; point: Vec3; length: number; points: Vec3[] }
   | { kind: "plane"; point: Vec3; direction: Vec3 };
 
 export interface Measurement {
@@ -48,10 +48,12 @@ export function measureOne(shape: Shape): Measurement | null {
   }
 }
 
-/** Relation between two features. Circles are represented by their centers. */
+/** Relation between two features. Circles are represented by their centers, and other curves by their nearest points. */
 export function measure(a: Shape, b: Shape): Measurement {
+  if (a.kind === "curve") return between(...approach(a.points, b));
+  if (b.kind === "curve") return between(...(approach(b.points, a).reverse() as [Vec3, Vec3]));
   const [directionA, directionB] = [a, b].map((s) => ("direction" in s ? s.direction : null)) as [Vec3 | null, Vec3 | null];
-  const isPoint = (s: Shape) => s.kind === "point" || s.kind === "circle" || s.kind === "curve";
+  const isPoint = (s: Shape) => s.kind === "point" || s.kind === "circle";
   if (isPoint(a) && isPoint(b)) {
     const result: Measurement = { ...between(a.point, b.point) };
     if (directionA && directionB) {
@@ -121,6 +123,37 @@ function axes(a: Vec3, b: Vec3): string[] {
   const d = subtract(b, a).map(Math.abs);
   if (d.filter((x) => x > 5e-4).length < 2) return [];
   return [d.map((x, k) => `${"XYZ"[k]} ${formatNumber(x)}`).join(", ")];
+}
+
+/** The nearest points of a sequence of segments and something else. */
+function approach(points: Vec3[], other: Shape): [Vec3, Vec3] {
+  const target = (p: Vec3): Vec3 => {
+    if (other.kind === "line" || other.kind === "plane") return project(p, other);
+    if (other.kind !== "curve") return other.point;
+    const on = other.points.slice(1).map((q, i) => projectOnSegment(p, other.points[i]!, q));
+    return on.reduce((x, y) => (distance(p, x) <= distance(p, y) ? x : y));
+  };
+  const gap = (p: Vec3) => distance(p, target(p));
+  const gaps = points.map(gap);
+  const nearest = gaps.indexOf(Math.min(...gaps));
+  let best = points[nearest]!;
+  // The nearest point is on one of the segments next to the nearest vertex.
+  for (const end of [points[nearest - 1], points[nearest + 1]]) {
+    if (!end) continue;
+    let [from, to] = [points[nearest]!, end];
+    for (let i = 0; i < 40; i++) {
+      const [p, q] = [add(from, subtract(to, from), 1 / 3), add(from, subtract(to, from), 2 / 3)];
+      if (gap(p) <= gap(q)) to = q;
+      else from = p;
+    }
+    if (gap(from) < gap(best)) best = from;
+  }
+  return [best, target(best)];
+}
+
+function projectOnSegment(p: Vec3, a: Vec3, b: Vec3): Vec3 {
+  const side = subtract(b, a);
+  return add(a, side, Math.min(Math.max(dot(subtract(p, a), side) / (dot(side, side) || 1), 0), 1));
 }
 
 /** The nearest point of the line or the plane. */

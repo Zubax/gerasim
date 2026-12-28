@@ -1,6 +1,6 @@
 // The tools that make mates, and the list of the mates.
 
-import { type Body, type Source, bodies, bodyDisturbed, inOrder, physics, setMateOwners, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, bodies, bodyDisturbed, inOrder, physics, setMateOwners, stateChanged, structureChanged, viewer } from "./app.ts";
 import { type FacePick, pickFace, showFace } from "./faces.ts";
 import type { Surface, Vec3 } from "./model.ts";
 import type { FeatureSpec, MateKind } from "./protocol.ts";
@@ -48,6 +48,9 @@ const [FIRST, SECOND] = [0x2f6fed, 0x18a558];
 /** Stops the last tool if it does not make sense anymore. */
 let onDisturbed: (body: Body) => void = () => {};
 bodyDisturbed.connect((body) => onDisturbed(body));
+/** The same, but only a part of the body may have been hidden. */
+let onHidden: () => void = () => {};
+stateChanged.connect(() => onHidden());
 
 function makeTool(kind: MateKind): Tool {
   const { name, accepts, hint } = MATES[kind];
@@ -111,6 +114,7 @@ function makeTool(kind: MateKind): Tool {
       hovered = first = null;
     },
   };
+  onHidden = () => isActive(self) && first?.pick.body.source.opacity[first.pick.part] === 0 && useTool(null);
   onDisturbed = (body) => isActive(self) && first?.pick.body === body && useTool(null);
   // The button is not pressed until the tool is in use.
   queueMicrotask(() => isActive(self) && ask());

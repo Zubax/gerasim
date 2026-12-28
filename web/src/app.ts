@@ -5,7 +5,7 @@ import "./requirements.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { PhysicsClient } from "./physics.ts";
-import { HIDDEN, type RenderMesh, type SourceData } from "./protocol.ts";
+import { HIDDEN, OPEN, type RenderMesh, type SourceData } from "./protocol.ts";
 import { extractParts, rangesOf } from "./render.ts";
 import { byId } from "./ui.ts";
 import { type Solid, type Style, Viewer } from "./viewer.ts";
@@ -92,10 +92,11 @@ export function inOrder<T>(task: () => Promise<T>): Promise<T> {
 
 let numSources = 0;
 
-export function addSource(data: SourceData, opacity?: number[]): Source {
+export function addSource(data: SourceData, look: Partial<Pick<Source, "opacity" | "lastOpacity">> = {}): Source {
   const children: number[][] = data.tree.map(() => []);
   data.tree.forEach(({ parent }, i) => parent !== null && children[parent]!.push(i));
-  const source = { ...data, id: numSources++, children, owners: [], opacity: opacity ?? data.parts.map(() => 1), lastOpacity: data.parts.map(() => 1) };
+  const opaque = () => data.parts.map(() => 1);
+  const source = { ...data, id: numSources++, children, owners: [], opacity: opaque(), lastOpacity: opaque(), ...look };
   sources.add(source);
   return source;
 }
@@ -192,7 +193,7 @@ async function replace(body: Body): Promise<Body[]> {
   const items = new Map([...source.items].filter(([item]) => used.has(item)));
   const mates = mateOwners(body).map(([mate, part]): [number, number] => [mate, groups.findIndex((g) => g.includes(part))]);
   const refs = groups.map((group) => group.map((p) => source.parts[p]!));
-  const created = await physics.call.splitBody(body.id, items, refs, source.tolerance, mates);
+  const created = await physics.call.splitBody(body.id, items, refs, source.tolerance, mates, groups.map((g) => maskOf(source, g)));
   if (!bodies.has(body.id)) {
     // It has been removed in the meantime.
     created.forEach(({ id }) => void physics.call.removeBody(id));
@@ -281,7 +282,7 @@ export function setOpacity(parts: PartSet, opacity: number): void {
       const current = source.opacity[part]!;
       if (visible && current === 0) continue;
       source.opacity[part] = opacity;
-      source.lastOpacity[part] = opacity || 1;
+      if (current > 0 || opacity > 0) source.lastOpacity[part] = opacity || 1;
     }
   }
   if (opacity === 0) for (const body of bodiesOf(parts)) if (!isVisible(body)) bodyDisturbed.emit(body);
@@ -316,18 +317,26 @@ export function setCutsOf(f: typeof cutsOf): void {
 
 const masks = new WeakMap<Body, string>();
 
+/** See `PhysicsApi.setMasks`. */
+function maskOf(source: Source, parts: number[]): Uint32Array {
+  return Uint32Array.from(parts, (part) => {
+    if (source.opacity[part] === 0) return HIDDEN;
+    const { mask } = cutsOf(source, part);
+    return mask && source.parts[part]!.surface ? mask + OPEN : mask;
+  });
+}
+
 /** Updates the look of a body. */
 function restyle(body: Body, selected = partSet(selection.values())): void {
   const { source, parts, id } = body;
   const own = selected.get(source);
   const styles = new Map<number, Style>();
-  const mask = new Uint32Array(parts.length);
-  parts.forEach((part, i) => {
+  const mask = maskOf(source, parts);
+  parts.forEach((part) => {
     const opacity = source.opacity[part]!;
-    const { planes, mask: bits } = cutsOf(source, part);
+    const { planes } = cutsOf(source, part);
     const highlight = body === heldBody ? 0.09 : own?.has(part) ? 0.05 : 0;
     styles.set(part, { opacity, highlight, cuts: planes });
-    mask[i] = opacity > 0 ? bits : HIDDEN;
   });
   viewer.setStyles(id, styles);
   const key = mask.join();

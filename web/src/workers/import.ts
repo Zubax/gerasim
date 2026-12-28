@@ -163,7 +163,11 @@ async function sendDetails(run: Run, bodies: BodyPlan[], members: Occurrence[]):
   const partOf = new Map(members.map((m, part) => [key(m.node, m.item), part]));
   const bodyOf = new Map(bodies.flatMap(({ parts }, body) => parts.map((part) => [part, body])));
   const occurrences = Map.groupBy(
-    model.hosts.map(([node, item, ...host]) => ({ node, item, part: partOf.get(key(...host)) ?? 0 })),
+    // The host may be missing if it could not be imported.
+    model.hosts.flatMap(([node, item, ...host]) => {
+      const part = partOf.get(key(...host));
+      return part === undefined ? [] : { node, item, part };
+    }),
     (o) => o.item,
   );
 

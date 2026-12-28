@@ -2403,6 +2403,12 @@ fn rays_respect_cuts() {
     assert_eq!([cast(&sim, -5.0, 5.0), cast(&sim, 5.0, 5.0)], [Some((0, 6.0, true)), None]);
     let hit = sim.raycast(D3::new(-5.0, 5.0, -50.0), D3::Z).unwrap();
     assert!((hit.distance - 54.0).abs() < 1.0e-4 && hit.on_cut, "{}", hit.distance);
+    // An empty shell is seen from the inside.
+    sim.set_masks(id, vec![3 | OPEN, HIDDEN]);
+    assert_eq!(cast(&sim, -5.0, 5.0), None);
+    sim.set_masks(id, vec![1 | OPEN, HIDDEN]);
+    assert_eq!(cast(&sim, -5.0, 5.0), Some((0, 0.0, false)));
+    sim.set_masks(id, vec![3, HIDDEN]);
     // Nothing is left between the cuts.
     sim.set_cuts(vec![(-D3::Z, 4.0), (D3::Z, -6.0)]);
     assert_eq!(cast(&sim, -5.0, 5.0), None);

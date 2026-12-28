@@ -136,13 +136,14 @@ const api: PhysicsApi = {
     });
   },
   removeBody: (id) => world.remove_body(id),
-  splitBody(id, items, groups, tolerance, mates) {
+  splitBody(id, items, groups, tolerance, mates, masks) {
     reserve(groups.length);
     for (const parts of groups) {
       addParts(items, parts, tolerance);
       world.end_group();
     }
     const ids = [...world.split_body(id, new Uint32Array(mates.flat()))];
+    ids.forEach((id, i) => world.set_masks(id, masks[i]!));
     numBodies = Math.max(...ids) + 1;
     return ids.map(describe);
   },

@@ -220,6 +220,8 @@ pub struct Hit {
 
 /// See `Body::masks`. There may be fewer cuts than there are other bits.
 pub const HIDDEN: u32 = 1 << 31;
+/// The part is hollow, so one can see its inside through the cuts.
+pub const OPEN: u32 = 1 << 30;
 
 #[derive(Default)]
 pub struct Sim {
@@ -465,8 +467,22 @@ impl Sim {
             histories.push((other, moved));
         }
         for (other, history) in histories {
+            let first = self.body(other).unwrap().position;
+            let first_rotation = self.body(other).unwrap().rotation;
             for &new in &ids {
-                self.restore_contacts([other, new], history.iter().copied());
+                let body = self.body(new).unwrap();
+                let turn = body.rotation.conjugate();
+                let shift = (turn * (first - body.position)).as_vec3();
+                let rotation = (turn * first_rotation).as_quat();
+                let (center, half) = body.mesh.bounds();
+                let is_near = |(p, n, dist): &(V3, V3, f32)| {
+                    let point = rotation * (p + n * dist) + shift;
+                    (point - center).abs().cmple(half + 1.0).all()
+                };
+                let own: Vec<_> = history.iter().copied().filter(is_near).collect();
+                if !own.is_empty() {
+                    self.restore_contacts([other, new], own.into_iter());
+                }
             }
         }
         for &(mate, group) in mates {
@@ -590,7 +606,8 @@ impl Sim {
             for (part, (distance, tri)) in nearest {
                 let (from, to) = range(part);
                 // If the ray leaves the part without entering it, it has got in through the cut.
-                let on_cut = from > 0.0 && body.mesh.tris[tri as usize].n.dot(d) > 0.0;
+                let open = body.masks.get(part as usize).is_some_and(|m| m & OPEN != 0);
+                let on_cut = !open && from > 0.0 && body.mesh.tris[tri as usize].n.dot(d) > 0.0;
                 let distance = if on_cut { from } else { distance as f64 };
                 if distance <= to {
                     found(distance as f32, tri, on_cut);

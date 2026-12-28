@@ -6,7 +6,7 @@ import { OcctKernel, type ShapeHandle } from "occt-wasm";
 import { borders, featuresOf } from "../src/features.ts";
 import { tessellate } from "../src/kernel.ts";
 import { type Shape, formatMeasurement, measure, measureOne } from "../src/measure.ts";
-import { fitSurface, type ItemMesh, type ModelInfo, type Vec3 } from "../src/model.ts";
+import { fitSurface, type ItemMesh, type ModelInfo, type Vec3, weld } from "../src/model.ts";
 import { slice } from "../src/section.ts";
 import { StepFile, World, initSync } from "../src/wasm/gerasim_wasm.js";
 
@@ -134,7 +134,22 @@ for (const z of [-5, 0]) {
   const { mesh } = await load(cad.translate(cad.makeBox(10, 10, 10), -5, -5, z));
   check(borders(mesh).length === 24, `a symmetric cube has ${borders(mesh).length / 2} edges`);
 }
+const arch: Vec3[] = Array.from({ length: 41 }, (_, i) => [10 * Math.cos((i * Math.PI) / 40), 6 * Math.sin((i * Math.PI) / 40), 0]);
+const curve: Shape = { kind: "curve", point: arch[20]!, length: 26, points: arch };
+for (const [name, other, expected] of [
+  ["a wall", plane([11, 0, 0], [1, 0, 0]), 1],
+  ["a point", point(0, 8, 0), 2],
+  ["another curve", { ...curve, points: arch.map(([x, y]): Vec3 => [x, y, 3]) }, 3],
+] as const) {
+  const found = [measure(curve, other), measure(other, curve)].map((m) => m.distance!);
+  check(found.every((d) => Math.abs(d - expected) < 1e-3), `an ellipse and ${name}: ${found}`);
+}
 check(measureOne({ kind: "circle", point: [0, 0, 0], direction: [0, 0, 1], radius: 2, length: 4 * Math.PI })!.distance === 4, "size of a circle");
+
+// The same point may be slightly different in different faces.
+const almost = (x: number) => ({ positions: new Float32Array([x, 0, 0, x + 1.5e-6, 0, 0, x + 1, 0, 0]) }) as ItemMesh;
+const broken = Array.from({ length: 400 }, (_, i) => weld(almost(1 + i * 1.1e-6))).filter(([a, b, c]) => a !== b || b === c);
+check(broken.length === 0, `close points are the same: ${broken.length} of 400 are not`);
 
 // Areas of the surfaces that appear where solids are cut.
 const area = ({ positions: p, indices }: ReturnType<typeof slice>) => {

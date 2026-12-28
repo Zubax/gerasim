@@ -45,8 +45,6 @@ export class Navigation {
   probe: (x: number, y: number) => Promise<Vector3 | null> = async () => null;
   /** The left button has been pressed and released at the same place. */
   onClick: (x: number, y: number) => void = () => {};
-  /** Whether something else is going to be dragged with the left button. */
-  isOccupied = (): boolean => false;
   /** Same for the right button. */
   onMenu: (x: number, y: number) => void = () => {};
   private readonly raycaster = new Raycaster();
@@ -162,8 +160,12 @@ export class Navigation {
     return p.equals(position) && q.equals(quaternion) ? point : null;
   }
 
+  /** Something else is being dragged. */
+  cancel(): void {
+    this.drag = null;
+  }
+
   private onDown(e: PointerEvent): void {
-    if (e.button === 0 && this.isOccupied()) return;
     if (this.drag) return;
     const at = new Vector2(e.clientX, e.clientY);
     const drag: Drag = { button: e.button, start: at, last: at.clone(), moved: false, point: null, moves: this.moves };

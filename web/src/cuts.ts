@@ -67,12 +67,9 @@ arrow.addEventListener("axis-changed", () => {
   rings.enabled = arrow.axis === null;
   rings.axis = null;
 });
+// The camera must not move together with the cut.
+controls.forEach((c) => c.addEventListener("dragging-changed", () => viewer.navigation.cancel()));
 rings.addEventListener("dragging-changed", () => (arrow.enabled = !rings.dragging));
-
-/** Whether the pointer is on the handle, so it must not do anything else. */
-export function isOnHandle(): boolean {
-  return controls.some((c) => c.object && (c.axis !== null || c.dragging));
-}
 
 function activate(cut: Cut | null): void {
   active = cut;

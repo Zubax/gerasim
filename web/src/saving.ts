@@ -88,7 +88,7 @@ export async function saveScene(): Promise<void> {
 async function captureScene(): Promise<Scene> {
   // Everything has to be of the same moment, even if the user changes something in the meantime.
   const saved = [...bodies.values()].sort((a, b) => a.id - b.id).map((b) => ({ ...b, render: [...b.render] }));
-  const files = [...sources].map((source) => ({ source, opacity: [...source.opacity] }));
+  const files = [...sources].map((source) => ({ source, opacity: [...source.opacity], lastOpacity: [...source.lastOpacity] }));
   const indexOf = (source: Source) => files.findIndex((f) => f.source === source);
   const [view, paused, cuts, measurements] = [viewer.navigation.state, isPaused(), saveCuts(indexOf), saveMeasurements(indexOf)];
   const kept = new Map([...mates].map(([id, { parts, row }]) => [id, { parts, conflict: row.classList.contains("conflict") }]));
@@ -98,11 +98,11 @@ async function captureScene(): Promise<Scene> {
     for (const k of [i, i + 1]) contacts[k] = index.get(contacts[k]!)!;
   }
   return {
-    sources: files.map(({ source, opacity }) => {
+    sources: files.map(({ source, ...look }) => {
       const { name, items, parts, tree, tolerance, detailThickness } = source;
       // Some of the parts may have been removed.
       const used = new Set(saved.filter((b) => b.source === source).flatMap((b) => b.parts.map((p) => parts[p]!.item)));
-      return { name, items: [...items].filter(([item]) => used.has(item)), parts, tree, tolerance, detailThickness, opacity };
+      return { name, items: [...items].filter(([item]) => used.has(item)), parts, tree, tolerance, detailThickness, ...look };
     }),
     bodies: saved.map(({ id, source, parts, render, fixed }) => {
       return { source: indexOf(source), parts, render, fixed, ...states.get(id)! };
@@ -167,7 +167,9 @@ async function restoreScene(scene: Scene): Promise<void> {
   removeCuts();
   removeMeasurements();
   replaced.forEach(forgetBody);
-  const files = scene.sources.map(({ opacity, items, ...data }) => addSource({ ...data, items: new Map(items) }, opacity));
+  const files = scene.sources.map(({ opacity, lastOpacity, items, ...data }) =>
+    addSource({ ...data, items: new Map(items) }, { opacity, lastOpacity }),
+  );
   scene.bodies.forEach(({ source, parts, render, fixed, mass }, i) => {
     addBody({ ...ids.bodies[i]!, source: files[source]!, parts, render, fixed, mass });
   });
