@@ -16,7 +16,6 @@ import {
   physics,
   refresh,
   removeBodies,
-  select,
   selection,
   setOpacity,
   show,
@@ -98,8 +97,10 @@ export async function divideSelected(): Promise<void> {
     const added = await Promise.all(chosen.map(divide));
     // The user may have selected something else in the meantime.
     chosen.forEach((body, i) => {
-      if (selection.delete(keyOf(itemOf(body)))) select(added[i]!.map(itemOf), true);
+      if (!selection.delete(keyOf(itemOf(body)))) return;
+      for (const item of added[i]!.map(itemOf)) selection.set(keyOf(item), item);
     });
+    refresh();
   } catch (error) {
     toast(`Cannot split: ${(error as Error).message}`);
   } finally {

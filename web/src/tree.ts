@@ -227,7 +227,7 @@ function massField(body: Body): HTMLElement {
 structureChanged.connect(() => {
   // Show what the divided bodies consist of.
   for (const [key, { body }] of rows) if (body && !bodies.has(body.id)) expanded.add(key);
-  // Show what the only file consists of.
+  // Show what the new files consist of.
   for (const source of sources) {
     const key = keyOf({ source, node: 0 });
     if (!seen.has(source)) expanded.add(key);

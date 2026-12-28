@@ -59,13 +59,10 @@ pub struct Mate {
     /// Orientation of the second body relative to the first one for `Lock`.
     pub lock: DQuat,
     /// The mate is still pulling the bodies together.
-    #[serde(default)]
     pub settling: bool,
     /// For how long it has been pulling them, s.
-    #[serde(default)]
     pub elapsed: f64,
     /// The bodies that were connected to these ones when it gave up.
-    #[serde(default)]
     pub obstacles: Vec<BodyId>,
     /// The axes are being aligned either way, whichever is nearer. This is only used while looking for a placement.
     #[serde(skip)]

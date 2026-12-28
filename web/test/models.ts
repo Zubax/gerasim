@@ -118,7 +118,7 @@ const shuffle = () => {
     const rotation = [Math.sin(tilt / 2) * Math.cos(yaw / 2), Math.sin(tilt / 2) * Math.sin(yaw / 2)];
     rotation.push(Math.cos(tilt / 2) * Math.sin(yaw / 2), Math.cos(tilt / 2) * Math.cos(yaw / 2));
     const pose = [random(20), random(20), 40 + 45 * id, ...rotation];
-    world.set_state(id, new Float64Array([...pose, ...pose, 0, 0, 0, 0, 0, 0]));
+    world.set_state(id, new Float64Array([...pose, ...pose, ...Array(12).fill(0)]));
   }
 };
 run("random drops", 2, undefined, Array.from({ length: 12 }, () => shuffle));

@@ -124,6 +124,7 @@ Units are millimeters, grams, and seconds; Z is up.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
 - Thin layers and surfaces are open where they are cut. The surfaces made by a cut cannot be measured or mated.
+- What is hidden or cut away still collides.
 - Translucent parts are not transparent to the mouse; hide or cut them to reach what is inside.
 - Edges of thin layers, which do not collide, are not displayed, and these layers cannot be measured.
 - Nothing is saved automatically.

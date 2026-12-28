@@ -433,5 +433,13 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Delete");
   await page.waitForTimeout(100);
   check((await mates()) === "", "the mate disappears with the part");
+  // The last cut is the one to be deleted, even if its body has been divided since then.
+  await row("back").click();
+  await page.keyboard.press("6");
+  await page.keyboard.press("p");
+  await expectRows("divided", "group rig", "body base fixed", "group back", "body block selected", "body pin selected");
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(100);
+  check((await page.locator("#cuts li").count()) === 0 && (await page.locator(BODY).count()) === 3, "only the cut is deleted");
   check((await page.locator(".toast.error").count()) === 0, "no error messages");
 });
