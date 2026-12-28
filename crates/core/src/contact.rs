@@ -796,6 +796,13 @@ fn edge_edge(e1: &Edge, e2: &Edge, tolerance: f32, reach: f32) -> Option<(V3, V3
 }
 
 impl Pair {
+    /// How much work it takes to find the contacts, the number of the features that have to be looked at.
+    pub fn complexity(&self) -> usize {
+        let Neighbors { corners1, corners2, edges, .. } = &self.neighbors;
+        // Nothing is known about it yet.
+        if self.neighbors.anchor.is_none() { 1000 } else { corners1.len() + corners2.len() + edges.len() }
+    }
+
     /// Points, normals, and distances of the contacts at the beginning of the last step, which are needed to
     /// tell them from the overlaps after the world has been restored.
     pub fn history(&self) -> Vec<(V3, V3, f32)> {

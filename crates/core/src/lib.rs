@@ -2,6 +2,7 @@
 
 pub mod contact;
 pub mod geom;
+pub mod pool;
 pub mod shapes;
 pub mod sim;
 pub mod solver;

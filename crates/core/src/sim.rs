@@ -2,6 +2,7 @@
 
 use crate::contact::{self, Joint, MARGIN, Motion, Pair, Pose};
 use crate::geom::{CollisionMesh, D3, Moments, Part, SHEET, V3, find_root, join};
+use crate::pool;
 use crate::solver::{self, FIXED, Free, Row, Solver, Stats};
 use glam::{DMat3, DQuat};
 use std::collections::BTreeMap;
@@ -68,6 +69,8 @@ const WAKE_FORCE: f64 = 0.02;
 /// Same for the bodies that have mates.
 const WAKE_FORCE_MECHANISM: f64 = 1.0e-3;
 
+/// Pairs of bodies that are more complex than this, see `Pair::complexity`, are given to the threads one by one.
+const LARGE_SEARCH: usize = 200;
 /// Limit on the number of times that the contacts may be revised during a step.
 const MAX_PASSES: usize = 5;
 
@@ -136,8 +139,7 @@ impl Body {
     /// Displacement of a point over the step that is not accounted for by its velocity because it moves
     /// along an arc. It has to be exact, otherwise the correction of the errors would spin up the mated bodies.
     fn arc(&self, p: D3, dt: f64) -> D3 {
-        let arm = p - self.com();
-        DQuat::from_scaled_axis(self.spin * dt) * arm - arm - self.spin.cross(arm) * dt
+        arc(self.spin * dt) * (p - self.com())
     }
 
     /// Center and half-extents of the bounding box in the world.
@@ -171,6 +173,28 @@ impl Body {
         let guess = (self.velocity * 2.0 - self.last.0, self.spin * 2.0 - self.last.1);
         (self.velocity, self.spin) = Self::limited(guess.0, guess.1);
         self.last = now;
+    }
+}
+
+/// The matrix that maps the arms of the points to what is defined by `Body::arc`, given the rotation vector.
+fn arc(turn: D3) -> DMat3 {
+    DMat3::from_quat(DQuat::from_scaled_axis(turn)) - DMat3::IDENTITY - solver::cross_matrix(turn)
+}
+
+/// What is needed to find the effect of an impulse applied to a body, and how its points deviate from straight lines.
+struct Turning {
+    inverse_mass: f64,
+    inverse_inertia: DMat3,
+    arc: DMat3,
+}
+
+impl Turning {
+    fn new(body: &Body, dt: f64) -> Self {
+        Self {
+            inverse_mass: 1.0 / body.mass,
+            inverse_inertia: body.inertia().inverse(),
+            arc: arc(body.spin * dt),
+        }
     }
 }
 
@@ -1061,23 +1085,28 @@ impl Sim {
         while !waiting.is_empty() {
             let mut later = vec![];
             let mut disturbed: Vec<u64> = vec![];
+            let mut searches: Vec<([BodyId; 2], Pair)> = vec![];
             for key in waiting {
                 let same = |id: &BodyId| changed.is_some_and(|c| c.get(*id as usize) != Some(&true));
                 if key.iter().all(same)
                     && let Some(pair) = old.remove(&key)
                 {
                     self.pairs.insert(key, pair);
-                    continue;
-                }
-                let mut pair = old.remove(&key).unwrap_or_default();
-                let awake = key.map(|id| self.body(id).is_some_and(Body::awake));
-                if awake == [false; 2] {
+                } else if key.iter().any(|id| self.body(*id).is_some_and(Body::awake)) {
+                    searches.push((key, old.remove(&key).unwrap_or_default()));
+                } else {
                     // It may turn out later that they have to be woken up.
                     later.push(key);
-                    old.insert(key, pair);
-                    continue;
                 }
-                self.collide(key, &mut pair, changed.is_some());
+            }
+            searches.sort_by_key(|(_, pair)| std::cmp::Reverse(pair.complexity()));
+            let large = searches.iter().take_while(|(_, pair)| pair.complexity() > LARGE_SEARCH).count();
+            let this = &*self;
+            pool::for_each_mut(&mut searches, large, 8, |(key, pair)| {
+                this.collide(*key, pair, changed.is_some())
+            });
+            for (key, pair) in searches {
+                let awake = key.map(|id| self.body(id).is_some_and(Body::awake));
                 // What rests on a body that is awake must be awake too.
                 if awake != [true; 2]
                     && let Some([_, upper]) = self.support(key, &pair)
@@ -1249,7 +1278,8 @@ impl Sim {
             .filter_map(|&id| self.body(id))
             .map(|b| Free { mass: b.mass, inertia: b.inertia(), velocity: b.free.0, spin: b.free.1 })
             .collect();
-        let inverse: Vec<DMat3> = free.iter().map(|b| b.inertia.inverse()).collect();
+        let motions: Vec<Turning> =
+            ids.iter().filter_map(|&id| self.body(id)).map(|b| Turning::new(b, self.dt)).collect();
         let slot_of = |id: BodyId| if id == GROUND { FIXED } else { slot[id as usize] };
         let mass: f64 = free.iter().map(|b| b.mass).sum();
         let dt = self.dt;
@@ -1262,18 +1292,20 @@ impl Sim {
             let Some(a) = self.body(key[0]) else { continue };
             let coms = key.map(|id| self.body(id).map_or(D3::ZERO, Body::com));
             let bodies = key.map(slot_of);
+            // What does not move has none.
+            let turning = bodies.map(|b| motions.get(b as usize));
             for c in &self.pairs[key].contacts {
                 let normal = a.rotation * c.n.as_dvec3();
                 let point = a.point(c.p1) + normal * (c.dist as f64 * 0.5);
                 let arms = coms.map(|c| point - c);
-                let arc = |k: usize| self.body(key[k]).map_or(D3::ZERO, |b| b.arc(point, dt));
+                let arc = |k: usize| turning[k].map_or(D3::ZERO, |b| b.arc * arms[k]);
                 let arc = (arc(1) - arc(0)).dot(normal) / dt;
                 let dist = c.dist as f64;
                 let speed = if dist > 0.0 { -dist / dt } else { (-dist / (dt * RECOVERY)).min(PUSH_SPEED) };
                 let mobility = |k: usize| {
-                    free.get(bodies[k] as usize).map_or(0.0, |b| {
+                    turning[k].map_or(0.0, |b| {
                         let turn = arms[k].cross(normal);
-                        1.0 / b.mass + turn.dot(inverse[bodies[k] as usize] * turn)
+                        b.inverse_mass + turn.dot(b.inverse_inertia * turn)
                     })
                 };
                 let force = a.rotation * c.force;
