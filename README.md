@@ -6,8 +6,8 @@ like "does this part fit into that one", "how does this assembly move", and "how
 
 ## Running
 
-Requires Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` of the version found in
-`Cargo.lock`, and Node.js.
+Requires [rustup](https://rustup.rs), which installs the right version of Rust on its own, `wasm-bindgen-cli` of the version
+found in `Cargo.lock`, and Node.js.
 
     cd web
     npm install
@@ -72,6 +72,7 @@ changes along with the application, and files saved by incompatible versions are
 | `crates/core/src/geom.rs` | Collision meshes with the convex edges and vertex cones, bounding volumes, mass properties. |
 | `crates/core/src/contact.rs` | Contacts between arbitrary polyhedra. |
 | `crates/core/src/solver.rs` | Implicit velocity solver. |
+| `crates/core/src/pool.rs` | Loops divided among several threads. |
 | `crates/core/src/sim.rs` | Bodies, the hand, islands, sleeping, time stepping. |
 | `crates/core/src/sim/mates.rs` | Mates: placement of the bodies, and the constraints. |
 | `crates/core/src/shapes.rs` | Simple shapes for the tests. |
@@ -79,6 +80,7 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/workers/import.ts` | Import of one file, distributed over a pool of CAD kernels. |
 | `web/src/workers/kernel.ts`, `web/src/kernel.ts` | One of these kernels: its worker and the tessellation as such. |
 | `web/src/workers/physics.ts`, `web/src/physics.ts` | Real-time loop, which publishes the poses through shared memory, and its client. |
+| `web/src/workers/helper.ts` | Additional threads of the simulation. |
 | `web/src/model.ts`, `protocol.ts` | Imported models with the recognition of faces; messages between the threads. |
 | `web/src/viewer.ts`, `materials.ts`, `navigation.ts` | Rendering and the camera. |
 | `web/src/render.ts`, `section.ts` | Meshes to be displayed, which consist of many parts; surfaces of the cuts. |
@@ -105,7 +107,12 @@ curves are moved behind them, so a pin enters a hole of the same nominal diamete
 
 **Dynamics.** Every step minimizes a convex function of the velocities with Newton's method and a sparse
 Cholesky factorization. Unlike the iterative solvers used in games, it is not sensitive to mass ratios or to
-redundant contacts: a kilogram resting on a 0.1 g shim sinks by less than a micrometer.
+redundant contacts: a kilogram resting on a 0.1 g shim sinks by less than a micrometer. The contacts are springs that
+remember the force they carried at the previous step (this is known as the augmented Lagrangian method). So they hold
+almost as well as rigid ones while being soft enough for the method to converge quickly.
+
+**Threads.** The contacts are searched for by several threads that share the memory of WebAssembly. The result does not
+depend on their number. The standard library of Rust has to be built from source for this, see `web/build-wasm.sh`.
 
 **Rendering.** WebGPU is used if the browser has it, otherwise WebGL 2; the status line tells which. The simulation
 runs on the CPU in either case.
@@ -119,8 +126,8 @@ Units are millimeters, grams, and seconds; Z is up.
 - A flat part that slides from one body onto another one of the same height may catch on its edge. Adjacent solids of
   the same body are not affected.
 - A mate that cannot be satisfied is marked and gives up after five seconds.
-- Dividing a complex assembly into loose bodies is slow: an impact may take seconds to compute. It takes hundreds of
-  simple parts, or tens of detailed ones with many round surfaces that fit each other, such as pins and bearings.
+- An assembly divided into more than a hundred loose bodies that fit each other is simulated in slow motion while it
+  falls or while a part is being pulled out of it. The more round surfaces there are, the slower it is.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
 - Thin layers and surfaces are open where they are cut. The surfaces made by a cut cannot be measured or mated.
@@ -141,7 +148,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run models -- a.step b.step                       # import and physics on real models, in Node
     npm run e2e -- [a.step b.step]                        # the built application in Chrome
     npm run inspect                                       # the same for the tree, cuts, and measurements
-    npm run split -- a.step                               # one body per component
+    npm run split -- a.step solids                        # speed of an assembly divided into loose bodies
 
 ## Deployment
 
