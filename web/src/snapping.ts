@@ -83,35 +83,42 @@ interface Candidate {
   score: number;
 }
 
-/** Points in the window along with the distances from the camera. */
+/** Points in the window along with their distances. */
 class Projection {
   private readonly matrix: Matrix4;
   private readonly box = viewer.canvas.getBoundingClientRect();
-  private readonly eye = viewer.camera.position.clone();
+  private readonly near: number;
+  private readonly inverse: Matrix4;
+  private readonly eye: Vector3;
+  /** Of the rays, if they are parallel. */
+  private readonly direction: Vector3 | null;
 
   constructor() {
+    viewer.navigation.update();
     const { camera } = viewer;
-    camera.updateMatrixWorld();
+    this.near = camera.near;
+    this.inverse = camera.matrixWorldInverse.clone();
+    this.eye = camera.position.clone();
+    this.direction = viewer.navigation.orthographic ? camera.getWorldDirection(new Vector3()) : null;
     this.matrix = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
   }
 
   /** The position in the window and the depth; null if it is behind the camera. */
   project(p: Vec3): [number, number, number] | null {
-    const [x, y, , w] = this.transform(p);
-    if (w! <= 0) return null;
+    const depth = this.depth(p);
+    if (depth <= this.near) return null;
+    const { x, y } = new Vector3(...p).applyMatrix4(this.matrix);
     const { left, top, width, height } = this.box;
-    return [left + ((x! / w! + 1) / 2) * width, top + ((1 - y! / w!) / 2) * height, w!];
+    return [left + ((x + 1) / 2) * width, top + ((1 - y) / 2) * height, depth];
   }
 
-  private transform(p: Vec3): number[] {
-    const e = this.matrix.elements;
-    return [0, 1, 2, 3].map((k) => e[k]! * p[0] + e[k + 4]! * p[1] + e[k + 8]! * p[2] + e[k + 12]!);
+  private depth(p: Vec3): number {
+    return -new Vector3(...p).applyMatrix4(this.inverse).z;
   }
 
   /** What is in front of the camera; null if it is nothing. */
   clip(a: Vec3, b: Vec3): [Vec3, Vec3] | null {
-    const { near } = viewer.camera;
-    const [u, v] = [this.transform(a)[3]! - near, this.transform(b)[3]! - near];
+    const [u, v] = [this.depth(a) - this.near, this.depth(b) - this.near];
     if (u <= 0 && v <= 0) return null;
     if (u > 0 && v > 0) return [a, b];
     // Slightly farther, because of the rounding errors.
@@ -120,8 +127,16 @@ class Projection {
     return u > 0 ? [a, inside(a)] : [inside(b), b];
   }
 
+  /** Along the ray, see `rayTo`. */
   distance(p: Vec3): number {
-    return this.eye.distanceTo(new Vector3(...p));
+    return this.direction ? this.depth(p) - this.near : this.eye.distanceTo(new Vector3(...p));
+  }
+
+  /** The origin and the direction of the ray that passes through the point, same as `Navigation.ray`. */
+  rayTo(p: Vec3): [Vec3, Vec3] {
+    const at = new Vector3(...p);
+    if (this.direction) return [at.addScaledVector(this.direction, -this.distance(p)).toArray(), this.direction.toArray()];
+    return [this.eye.toArray(), at.sub(this.eye).normalize().toArray()];
   }
 }
 
@@ -133,7 +148,6 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   const rays = points.map(([px, py]) => viewer.navigation.ray(px, py));
   // The camera may move before the reply.
   const view = new Projection();
-  const eye = viewer.camera.position.clone();
   const hits = await physics.call.probe(rays.map((r) => [r.origin.toArray(), r.direction.toArray()]));
   const found = hits.map((hit) => hit && locate(hit));
   const parts = new Map<string, { source: Source; part: number }>();
@@ -211,10 +225,8 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   }
   // The test above is approximate, so look at the best ones directly.
   const best = candidates.sort((a, b) => a.score - b.score).slice(0, NUM_TESTED);
-  const lengths = best.map(({ at }) => eye.distanceTo(new Vector3(...at)));
-  const direct = await physics.call.probe(
-    best.map(({ at }) => [eye.toArray(), new Vector3(...at).sub(eye).normalize().toArray()]),
-  );
+  const lengths = best.map(({ at }) => view.distance(at));
+  const direct = await physics.call.probe(best.map(({ at }) => view.rayTo(at)));
   const visible = best.find(({ source, part }, i) => {
     const hit = direct[i];
     if (!hit) return true;

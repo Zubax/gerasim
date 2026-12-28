@@ -2,7 +2,7 @@
 // be in the middle of the view. The speed of everything else depends on the distance to what is under the
 // cursor, so it works equally well for small parts that are far from each other.
 
-import { Matrix4, type PerspectiveCamera, Plane, Quaternion, Raycaster, Vector2, Vector3 } from "three/webgpu";
+import { Matrix4, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Vector2, Vector3 } from "three/webgpu";
 import type { Vec3 } from "./model.ts";
 
 /** Pointer displacement, pixels, that distinguishes dragging from clicking. */
@@ -16,6 +16,11 @@ const MAX_DISTANCE = 10_000;
 /** The view direction must not become exactly vertical, rad. */
 const POLE = 1e-3;
 const UP = new Vector3(0, 0, 1);
+/** Vertical field of view, degrees, and the height of the view at the unit distance. */
+const FIELD = 40;
+const HEIGHT = 2 * Math.tan(((FIELD / 2) * Math.PI) / 180);
+const NEAR = 0.1;
+const FAR = 20_000;
 
 export interface Ray {
   origin: Vector3;
@@ -39,15 +44,29 @@ interface Drag {
   moves: number;
 }
 
+/** Everything that defines the view. */
+export interface View {
+  position: Vec3;
+  rotation: number[];
+  center: Vec3;
+  orthographic: boolean;
+  distance: number;
+}
+
 export class Navigation {
   readonly center = new Vector3();
+  /** How far behind the camera there may be something. The orthographic projection displays that as well. */
+  depthBehind: () => number = () => 0;
+  private readonly cameras = [new PerspectiveCamera(FIELD, 1, NEAR, FAR), new OrthographicCamera()] as const;
+  private current: PerspectiveCamera | OrthographicCamera = this.cameras[0];
+  /** The scale of the orthographic projection is that of the perspective one at this distance, mm. */
+  private distance = 1;
   /** Finds what is visible at the given point of the window; the ground is not included. */
   probe: (x: number, y: number) => Promise<Vector3 | null> = async () => null;
   /** The left button has been pressed and released at the same place. */
   onClick: (x: number, y: number) => void = () => {};
   /** Same for the right button. */
   onMenu: (x: number, y: number) => void = () => {};
-  private readonly raycaster = new Raycaster();
   private drag: Drag | null = null;
   /** Wheel rotation that has not been processed yet. */
   private wheel = 0;
@@ -57,10 +76,10 @@ export class Navigation {
   private focus: { x: number; y: number; time: number; point: Vector3 } | null = null;
 
   constructor(
-    private readonly camera: PerspectiveCamera,
     private readonly canvas: HTMLElement,
     private readonly onChange: () => void,
   ) {
+    for (const camera of this.cameras) camera.up.copy(UP);
     canvas.addEventListener("pointerdown", (e) => this.onDown(e));
     canvas.addEventListener("pointermove", (e) => this.onMove(e));
     canvas.addEventListener("pointerup", (e) => this.onUp(e));
@@ -70,22 +89,88 @@ export class Navigation {
     canvas.addEventListener("mousedown", (e) => e.button === 1 && e.preventDefault());
   }
 
+  get camera(): PerspectiveCamera | OrthographicCamera {
+    return this.current;
+  }
+
+  get orthographic(): boolean {
+    return this.current === this.cameras[1];
+  }
+
+  /** The size of whatever is at the depth of the center does not change. */
+  set orthographic(value: boolean) {
+    if (value === this.orthographic) return;
+    const { position, quaternion } = this.current;
+    const depth = this.depth(this.center);
+    if (value) this.distance = depth > MIN_DISTANCE ? depth : position.distanceTo(this.center);
+    else position.addScaledVector(this.direction, depth - this.distance);
+    this.current = this.cameras[value ? 1 : 0];
+    this.current.position.copy(position);
+    this.current.quaternion.copy(quaternion);
+    if (this.drag) this.drag.point = null;
+    this.focus = null;
+    this.moves++;
+    this.update();
+    this.onChange();
+  }
+
+  private get direction(): Vector3 {
+    return this.camera.getWorldDirection(new Vector3());
+  }
+
+  /** Distance from the plane of the camera. */
+  depth(p: Vector3): number {
+    return p.clone().sub(this.camera.position).dot(this.direction);
+  }
+
+  /** Width divided by height. */
+  get aspect(): number {
+    return this.canvas.clientWidth / Math.max(this.canvas.clientHeight, 1);
+  }
+
+  /** Height of what is visible at the distance of the point, mm. */
+  viewHeight(p: Vector3): number {
+    return HEIGHT * (this.orthographic ? this.distance : p.distanceTo(this.camera.position));
+  }
+
+  /** Distance to the center of the view from which a box of the given size, centered there, is entirely visible. */
+  distanceToFit(p: Vector3): number {
+    return p.z + (2 * Math.max(Math.abs(p.y), Math.abs(p.x) / this.aspect)) / HEIGHT;
+  }
+
+  /** Makes the matrices of the camera up to date. */
+  update(): void {
+    const { camera } = this;
+    if (camera instanceof PerspectiveCamera) camera.aspect = this.aspect;
+    else {
+      const top = (HEIGHT * this.distance) / 2;
+      const right = top * this.aspect;
+      const near = -Math.max(this.distance, this.depthBehind());
+      Object.assign(camera, { top, right, bottom: -top, left: -right, near, far: FAR });
+    }
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+  }
+
   /** Places the camera and the center of rotation, which gets to the middle of the view. */
   look(position: Vector3, center: Vector3): void {
     if (this.drag) this.drag.point = null; // It would bring the camera back.
+    this.distance = position.distanceTo(center);
     this.camera.position.copy(position);
     this.camera.lookAt(center);
     this.setCenter(center);
   }
 
-  /** Everything that defines the view. */
-  get state(): { position: Vec3; rotation: number[]; center: Vec3 } {
+  get state(): View {
+    const { orthographic, distance } = this;
     const { position, quaternion } = this.camera;
-    return { position: position.toArray(), rotation: quaternion.toArray(), center: this.center.toArray() };
+    return { position: position.toArray(), rotation: quaternion.toArray(), center: this.center.toArray(), orthographic, distance };
   }
 
-  set state({ position, rotation, center }: { position: Vec3; rotation: number[]; center: Vec3 }) {
+  set state({ position, rotation, center, orthographic, distance }: View) {
     if (this.drag) this.drag.point = null;
+    this.orthographic = orthographic;
+    this.distance = distance;
     this.camera.position.fromArray(position);
     this.camera.quaternion.fromArray(rotation);
     this.setCenter(new Vector3(...center));
@@ -101,18 +186,34 @@ export class Navigation {
   /** Ray through the given point of the window. */
   ray(x: number, y: number): Ray {
     const box = this.canvas.getBoundingClientRect();
-    const ndc = new Vector2(((x - box.x) / box.width) * 2 - 1, 1 - ((y - box.y) / box.height) * 2);
-    this.camera.updateMatrixWorld();
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const { origin, direction } = this.raycaster.ray;
-    return { origin: origin.clone(), direction: direction.clone() };
+    const right = ((x - box.x - box.width / 2) / box.height) * HEIGHT;
+    const up = (0.5 - (y - box.y) / box.height) * HEIGHT;
+    const { position, quaternion } = this.camera;
+    if (!this.orthographic) {
+      return { origin: position.clone(), direction: new Vector3(right, up, -1).applyQuaternion(quaternion).normalize() };
+    }
+    this.update();
+    const shift = new Vector3(right * this.distance, up * this.distance, -this.camera.near).applyQuaternion(quaternion);
+    return { origin: shift.add(position), direction: this.direction };
+  }
+
+  /** Moves the point farther from the camera such that it remains at the same place of the window. */
+  push(p: Vector3, factor: number): Vector3 {
+    if (this.orthographic) return p.clone().addScaledVector(this.direction, this.distance * (factor - 1));
+    const { position } = this.camera;
+    return p.clone().sub(position).multiplyScalar(factor).add(position);
+  }
+
+  /** How far along the ray whatever is at the distance of the center is. */
+  private distanceToCenter({ origin, direction }: Ray): number {
+    return this.orthographic ? this.center.clone().sub(origin).dot(direction) : origin.distanceTo(this.center);
   }
 
   /** Point of the ground at the given point of the window, if it is not too far away. */
   ground(x: number, y: number): Vector3 | null {
     const { origin, direction } = this.ray(x, y);
     // It is only visible from above.
-    if (origin.z < 0) return null;
+    if (origin.z < 0 || direction.z >= 0) return null;
     const t = -origin.z / direction.z;
     return t > 0 && t < MAX_DISTANCE ? origin.addScaledVector(direction, t) : null;
   }
@@ -120,7 +221,7 @@ export class Navigation {
   /** Intersection of the ray with the plane that passes through the point and faces the camera. */
   acrossView(x: number, y: number, through: Vector3): Vector3 | null {
     const { origin, direction } = this.ray(x, y);
-    const normal = this.camera.getWorldDirection(new Vector3());
+    const normal = this.direction;
     const t = -new Plane().setFromNormalAndCoplanarPoint(normal, through).distanceToPoint(origin) / direction.dot(normal);
     return t > 0 ? origin.addScaledVector(direction, t) : null;
   }
@@ -129,7 +230,7 @@ export class Navigation {
   move(right: number, forward: number): void {
     const x = new Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
     const step = UP.clone().cross(x).normalize().multiplyScalar(forward).addScaledVector(x, right);
-    step.multiplyScalar(this.camera.position.distanceTo(this.center));
+    step.multiplyScalar(this.orthographic ? this.distance : this.camera.position.distanceTo(this.center));
     this.camera.position.add(step);
     this.setCenter(this.center.clone().add(step));
   }
@@ -138,7 +239,7 @@ export class Navigation {
   private async locate(x: number, y: number): Promise<Vector3> {
     const { origin, direction } = this.ray(x, y);
     const ground = this.ground(x, y);
-    const fallback = origin.clone().addScaledVector(direction, origin.distanceTo(this.center));
+    const fallback = origin.clone().addScaledVector(direction, this.distanceToCenter({ origin, direction }));
     const candidates = [await this.probe(x, y), ground].filter((p) => p !== null);
     candidates.sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin));
     return candidates[0] ?? fallback;
@@ -147,17 +248,18 @@ export class Navigation {
   /** Same without asking the simulation, which may be busy: the ground, or a point at the distance of the center. */
   private estimate({ x, y }: Vector2): Vector3 {
     const { origin, direction } = this.ray(x, y);
-    const [ground, distance] = [this.ground(x, y), origin.distanceTo(this.center)];
+    const [ground, distance] = [this.ground(x, y), this.distanceToCenter({ origin, direction })];
     if (ground && ground.distanceTo(origin) < distance) return ground;
     return origin.addScaledVector(direction, distance);
   }
 
   /** Same, but nothing is returned if the camera has moved before the answer was found, so it is out of date. */
   private async locateNow(x: number, y: number): Promise<Vector3 | null> {
-    const { position, quaternion } = this.camera;
+    const { camera } = this;
+    const { position, quaternion } = camera;
     const [p, q] = [position.clone(), quaternion.clone()];
     const point = await this.locate(x, y);
-    return p.equals(position) && q.equals(quaternion) ? point : null;
+    return camera === this.camera && p.equals(position) && q.equals(quaternion) ? point : null;
   }
 
   /** Something else is being dragged. */
@@ -203,7 +305,7 @@ export class Navigation {
 
   private orbit(shift: Vector2): void {
     const scale = (2 * Math.PI) / this.canvas.clientHeight;
-    const direction = this.camera.getWorldDirection(new Vector3());
+    const { direction } = this;
     const right = new Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
     const polar = direction.angleTo(UP);
     const tilt = Math.min(Math.max(polar + shift.y * scale, POLE), Math.PI - POLE) - polar;
@@ -252,11 +354,12 @@ export class Navigation {
     }
     this.focus = { ...focus, time: performance.now() };
     const offset = focus.point.clone().sub(this.camera.position);
-    const distance = offset.length();
+    const distance = this.orthographic ? this.distance : offset.length();
     const wanted = distance * Math.exp(this.wheel * ZOOM_SPEED);
     this.wheel = 0;
     const next = Math.min(Math.max(wanted, Math.min(distance, MIN_DISTANCE)), Math.max(distance, MAX_DISTANCE));
     this.camera.position.addScaledVector(offset, (distance - next) / distance);
+    this.distance = next;
     this.moves++;
     this.onChange();
   }

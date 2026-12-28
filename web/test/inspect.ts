@@ -197,29 +197,53 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Shift+H");
   await page.keyboard.press("Escape");
 
-  // The edges.
-  const withEdges = await color(edge);
-  await page.keyboard.press("e");
-  const withoutEdges = await color(edge);
-  await page.keyboard.press("e");
-  check(withEdges[0]! < withoutEdges[0]! - 10, `the edges are visible: ${withEdges.map(Math.round)}, ${withoutEdges.map(Math.round)}`);
+  // The edges, and the measurements, which snap to the features, including the corner that has been cut off.
+  const spread = async () => {
+    const [a, b] = [await place([10, 5, 14]), await place([40, 50, 16])];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  for (const projection of ["orthographic", "perspective"]) {
+    const size = await spread();
+    await page.keyboard.press("o");
+    await page.waitForTimeout(150);
+    const ratio = (await spread()) / size;
+    check(Math.abs(ratio - 1) < 0.1, `the size is almost the same after switching to the ${projection} projection: ${ratio.toFixed(3)}`);
+    const [low, high] = [await place([40, 50, 8]), await place([40, 50, 16])];
+    check(projection !== "orthographic" || Math.abs(low.x - high.x) < 0.1, `vertical edges are vertical: ${high.x - low.x}`);
+    const withEdges = await color(edge);
+    await page.keyboard.press("e");
+    const withoutEdges = await color(edge);
+    await page.keyboard.press("e");
+    check(withEdges[0]! < withoutEdges[0]! - 10, `the edges are visible: ${withEdges.map(Math.round)}, ${withoutEdges.map(Math.round)}`);
 
-  // Measurements snap to the features, including the corner that has been cut off.
-  await page.keyboard.press("m");
-  await click([10, 5, 14]);
-  await click([30, 5, 14]);
-  await expectMeasured(1, "20 mm", "the beveled corner is found");
-  await click([15, 5, 14]);
-  await click([10, 20, 14]);
-  await expectMeasured(2, "90°", "angle between the edges");
-  const rim: Point = [40, 12, 16];
-  await click(rim);
-  await click(rim);
-  await expectMeasured(3, "⌀ 6 mm", "size of a circle");
-  await click([40, 15, 16]);
-  await click([40, 50, 16]);
-  await expectMeasured(4, "35 mm", "distance between the centers");
-  await page.keyboard.press("m");
+    await page.keyboard.press("m");
+    await click([10, 5, 14]);
+    await click([30, 5, 14]);
+    await expectMeasured(1, "20 mm", "the beveled corner is found");
+    await click([15, 5, 14]);
+    await click([10, 20, 14]);
+    await expectMeasured(2, "90°", "angle between the edges");
+    const rim: Point = [40, 12, 16];
+    await click(rim);
+    await click(rim);
+    await expectMeasured(3, "⌀ 6 mm", "size of a circle");
+    await click([40, 15, 16]);
+    await click([40, 50, 16]);
+    await expectMeasured(4, "35 mm", "distance between the centers");
+    await page.keyboard.press("m");
+    if (projection === "perspective") break;
+    await shot(page, "orthographic");
+    const [before, { x, y }] = [await spread(), await place(rim)];
+    await page.mouse.move(x, y);
+    for (const direction of [-1, 1]) {
+      for (let k = 0; k < 6; k++) await page.mouse.wheel(0, direction * 120);
+      await page.waitForTimeout(700);
+      const [moved, zoom] = [await place(rim), (await spread()) / before];
+      const isZoomed = direction < 0 ? zoom > 1.2 : Math.abs(zoom - 1) < 0.01;
+      check(isZoomed && Math.hypot(moved.x - x, moved.y - y) < 1, `the point under the cursor stays there: ${zoom.toFixed(3)}, ${JSON.stringify(moved)}`);
+    }
+    for (let k = 0; k < 4; k++) await page.locator("#measurements").getByTitle("Remove").first().click();
+  }
   await shot(page, "measurements");
 
   const sections = async () => {
@@ -396,8 +420,11 @@ await run(4183, async (page, url) => {
   // All of this can be saved.
   await page.keyboard.press("e");
   await page.keyboard.press("g");
+  await page.keyboard.press("o");
   const state = async () => ({
     mates: await mates(),
+    projection: await page.getAttribute("#ortho", "aria-pressed"),
+    view: await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.navigation.state),
     displayed: await page.locator("#edges[aria-pressed=true], #grid[aria-pressed=true]").count(),
     measurements: await page.locator("#measurements li").allTextContents(),
     cuts: await page.locator("#cuts li").allTextContents(),

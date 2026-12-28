@@ -72,8 +72,7 @@ function moveHeld(target: Vector3): void {
 /** Changes the distance from the camera. */
 export function pushHeld(factor: number): void {
   if (!held) return;
-  const { position } = viewer.camera;
-  moveHeld(held.target.clone().sub(position).multiplyScalar(factor).add(position));
+  moveHeld(viewer.navigation.push(held.target, factor));
 }
 
 export function toggleGrip(): void {

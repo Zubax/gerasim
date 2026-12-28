@@ -1,7 +1,7 @@
 // Materials of the parts.
 
-import { Color, DoubleSide, LineBasicNodeMaterial, MeshStandardNodeMaterial, type Plane } from "three/webgpu";
-import { attribute, cameraProjectionMatrix, float, positionView, screenCoordinate, select, vec4, vertexColor } from "three/tsl";
+import { Color, DoubleSide, LineBasicNodeMaterial, MeshStandardNodeMaterial, OrthographicCamera, type Plane } from "three/webgpu";
+import { Fn, attribute, cameraProjectionMatrix, float, positionView, screenCoordinate, select, vec3, vec4, vertexColor } from "three/tsl";
 
 /** A plane that cuts the parts; what is left is on its positive side. */
 export interface CutPlane {
@@ -20,7 +20,7 @@ export interface Look {
 
 const HIGHLIGHT = new Color(0x2f7dff);
 const EDGE = new Color(0x10161d);
-/** The edges are moved towards the camera by this fraction of the distance. */
+/** The edges are moved towards the camera by this fraction of the distance, or of the height of the view. */
 const DEPTH_BIAS = 3e-4;
 
 export function partMaterial(transparent: boolean, surface: boolean, look: Look): MeshStandardNodeMaterial {
@@ -52,7 +52,12 @@ export function edgeMaterial({ opacity, highlight }: Look): LineBasicNodeMateria
   const material = new LineBasicNodeMaterial();
   setHighlight(material, highlight);
   if (opacity < 1) Object.assign(material, { transparent: true, opacity: Math.sqrt(opacity) * 0.6, depthWrite: false });
-  material.vertexNode = cameraProjectionMatrix.mul(vec4(positionView.mul(1 - DEPTH_BIAS), 1));
+  const shifted = Fn(({ camera }) => {
+    if (!(camera instanceof OrthographicCamera)) return positionView.mul(1 - DEPTH_BIAS);
+    const height = float(2).div(cameraProjectionMatrix.mul(vec4(0, 1, 0, 0)).y);
+    return positionView.add(vec3(0, 0, height.mul(DEPTH_BIAS)));
+  });
+  material.vertexNode = cameraProjectionMatrix.mul(vec4(shifted(), 1));
   return material;
 }
 

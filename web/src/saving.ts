@@ -6,7 +6,7 @@ import { release } from "./holding.ts";
 import { importing } from "./importing.ts";
 import { type MatedPart, addMate, mates } from "./mating.ts";
 import { removeMeasurements, restoreMeasurements, saveMeasurements } from "./measuring.ts";
-import { isPaused, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
+import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
 import { EXTENSION, type Scene } from "./scene.ts";
 import { useTool } from "./tools.ts";
 import { confirmDialog, el, progressToast, toast } from "./ui.ts";
@@ -186,4 +186,5 @@ async function restoreScene(scene: Scene): Promise<void> {
   restoreCuts(scene.cuts, files);
   restoreMeasurements(scene.measurements, files);
   viewer.navigation.state = scene.view;
+  setOrthographic(scene.view.orthographic);
 }

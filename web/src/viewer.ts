@@ -18,9 +18,10 @@ import {
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
+  type OrthographicCamera,
   type MeshStandardNodeMaterial,
   Object3D,
-  PerspectiveCamera,
+  type PerspectiveCamera,
   type Plane,
   PlaneGeometry,
   PointsNodeMaterial,
@@ -101,7 +102,6 @@ export class Viewer {
   readonly navigation: Navigation;
   readonly canvas: HTMLCanvasElement;
   readonly bodies = new Map<number, BodyView>();
-  readonly camera = new PerspectiveCamera(40, 1, 0.1, 20000);
   onFrame: (dt: number) => void = () => {};
   /** Functions to be called right before drawing. */
   readonly beforeRender: (() => void)[] = [];
@@ -124,7 +124,6 @@ export class Viewer {
     this.renderer = new WebGPURenderer({ antialias: true, reversedDepthBuffer: true });
     this.canvas = this.renderer.domElement;
     container.append(this.canvas);
-    this.camera.up.set(0, 0, 1);
 
     this.scene.background = new Color(0xe9edf2);
     this.scene.add(new AmbientLight(0xf2f5fa, 1.7), this.sun, this.sun.target, this.headlight);
@@ -152,9 +151,15 @@ export class Viewer {
     this.scene.add(this.contacts);
 
     this.scene.add(this.centerMark);
-    this.navigation = new Navigation(this.camera, this.canvas, () => this.invalidate());
+    this.navigation = new Navigation(this.canvas, () => this.invalidate());
+    this.navigation.depthBehind = () =>
+      Math.max(...[...this.bodies.values()].map(({ group, radius }) => radius - this.navigation.depth(group.position)));
     this.navigation.look(new Vector3(180, -260, 190), new Vector3());
     new ResizeObserver(() => this.resize()).observe(container);
+  }
+
+  get camera(): PerspectiveCamera | OrthographicCamera {
+    return this.navigation.camera;
   }
 
   /** Name of the graphics interface in use. */
@@ -175,7 +180,7 @@ export class Viewer {
       if (this.needsShadows) this.updateShadows();
       this.centerMark.position.copy(this.navigation.center);
       this.centerMark.scale.setScalar(this.pixelSize(this.navigation.center));
-      this.camera.updateMatrixWorld();
+      this.navigation.update();
       this.headlight.position.set(-0.35, 0.45, 1).applyQuaternion(this.camera.quaternion);
       for (const body of this.bodies.values()) {
         body.sections.forEach((s) => updateSection(body, s));
@@ -508,8 +513,7 @@ export class Viewer {
 
   /** Size of a pixel, mm, at the distance of the given point. */
   pixelSize(point: Vector3): number {
-    const height = 2 * point.distanceTo(this.camera.position) * Math.tan(((this.camera.fov / 2) * Math.PI) / 180);
-    return height / this.canvas.clientHeight;
+    return this.navigation.viewHeight(point) / this.canvas.clientHeight;
   }
 
   toWorld(body: number, point: Vec3): Vector3 {
@@ -533,13 +537,11 @@ export class Viewer {
     const drop = falling ? Math.max(box.min.z, 0) : 0;
     const center = box.getCenter(new Vector3());
     // Find how far the camera has to be to see every corner.
-    const vertical = Math.tan(((this.camera.fov / 2) * Math.PI) / 180);
     const inverse = this.camera.quaternion.clone().invert();
     const distances = boxes.flatMap(({ min, max }) =>
       Array.from({ length: 8 }, (_, k) => {
         const corner = new Vector3(k & 1 ? max.x : min.x, k & 2 ? max.y : min.y, k & 4 ? max.z : min.z);
-        const p = corner.sub(center).applyQuaternion(inverse);
-        return p.z + Math.max(Math.abs(p.y), Math.abs(p.x) / this.camera.aspect) / vertical;
+        return this.navigation.distanceToFit(corner.sub(center).applyQuaternion(inverse));
       }),
     );
     center.z -= drop;
@@ -553,8 +555,6 @@ export class Viewer {
     if (!width || !height) return;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setSize(width, height);
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
     this.invalidate();
   }
 

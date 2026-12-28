@@ -20,6 +20,11 @@ export function setShowEdges(value: boolean): void {
   byId("edges").ariaPressed = String(value);
 }
 
+export function setOrthographic(value: boolean): void {
+  viewer.navigation.orthographic = value;
+  byId("ortho").ariaPressed = String(value);
+}
+
 export function setShowGrid(value: boolean): void {
   viewer.showGrid = value;
   byId("grid").ariaPressed = String(value);

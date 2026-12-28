@@ -6,7 +6,8 @@
 
 import type { SavedCuts } from "./cuts.ts";
 import type { SavedMeasurements } from "./measuring.ts";
-import type { ItemMesh, Vec3 } from "./model.ts";
+import type { ItemMesh } from "./model.ts";
+import type { View } from "./navigation.ts";
 import type { MateKind, RenderMesh, SourceData } from "./protocol.ts";
 
 export const EXTENSION = ".gerasim";
@@ -21,7 +22,7 @@ export interface Scene {
   contacts: Float32Array;
   cuts: SavedCuts;
   measurements: SavedMeasurements;
-  view: { position: Vec3; rotation: number[]; center: Vec3 };
+  view: View;
   paused: boolean;
   showEdges: boolean;
   showGrid: boolean;

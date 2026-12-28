@@ -240,6 +240,7 @@ export function helpDialog(): void {
     ["Shift+C, O, P, L", "Mate: coaxial, coplanar, parallel, lock"],
     ["Space", "Pause"],
     ["N, E, G", "Contacts, edges, grid"],
+    ["O", "Orthographic projection"],
     ["Ctrl+S, Ctrl+O", "Save, open"],
     ["Escape", "Cancel"],
   ];

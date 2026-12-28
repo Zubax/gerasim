@@ -235,7 +235,7 @@ viewer.beforeRender.push(() => {
     if (entry.label.hidden) continue;
     const p = entry.at.clone().project(viewer.camera);
     // Otherwise it would be displayed at the opposite side.
-    const isInFront = entry.at.clone().applyMatrix4(viewer.camera.matrixWorldInverse).z < 0;
+    const isInFront = viewer.navigation.depth(entry.at) > viewer.camera.near;
     entry.label.style.visibility = isInFront ? "" : "hidden";
     entry.label.style.translate = `calc(${((p.x + 1) / 2) * width}px - 50%) calc(${((1 - p.y) / 2) * height}px - 50%)`;
   }

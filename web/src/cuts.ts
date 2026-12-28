@@ -68,6 +68,7 @@ arrow.addEventListener("axis-changed", () => {
   rings.enabled = arrow.axis === null;
   rings.axis = null;
 });
+viewer.beforeRender.push(() => controls.forEach((c) => (c.camera = viewer.camera)));
 // The camera must not move together with the cut.
 controls.forEach((c) => c.addEventListener("dragging-changed", () => viewer.navigation.cancel()));
 rings.addEventListener("dragging-changed", () => (arrow.enabled = !rings.dragging));

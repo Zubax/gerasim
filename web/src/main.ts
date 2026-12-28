@@ -20,7 +20,7 @@ import { showConflicts, toggleMating } from "./mating.ts";
 import { toggleMeasuring } from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
 import { type Ray, wheelRotation } from "./navigation.ts";
-import { isPaused, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
+import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
 import { openScene, saveScene } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
 import { activeTool, useTool } from "./tools.ts";
@@ -78,6 +78,7 @@ const COMMANDS = {
   contacts: toggleContacts,
   edges: () => setShowEdges(!viewer.showEdges),
   grid: () => setShowGrid(!viewer.showGrid),
+  ortho: () => setOrthographic(!viewer.navigation.orthographic),
   fit: () => afterClicks(fit),
   help: helpDialog,
 };
@@ -232,6 +233,7 @@ function setUpKeyboard(): void {
       KeyM: COMMANDS.measure,
       KeyC: COMMANDS.cut,
       KeyN: toggleContacts,
+      KeyO: COMMANDS.ortho,
       KeyG: isHolding() ? toggleGrip : COMMANDS.grid,
       KeyE: COMMANDS.edges,
       KeyF: COMMANDS.fit,
