@@ -2,6 +2,7 @@
 
 import { Matrix4, Vector3 } from "three/webgpu";
 import { type Body, type Source, bodies, cutsOf, physics, viewer } from "./app.ts";
+import { DEPTH } from "./cuts.ts";
 import { type Edge, featuresOf, surfaceOf } from "./features.ts";
 import { type Shape, nearest } from "./measure.ts";
 import { type Vec3, cross, distance, faceOfTriangle, normalize, subtract } from "./model.ts";
@@ -104,7 +105,7 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   /** Whether nothing is in front of the point, judging by the nearest of the rays. */
   const isVisible = (source: Source, part: number, p: Vec3): boolean => {
     if (source.opacity[part] === 0) return false;
-    if (cutsOf(source, part).planes.some(({ plane }) => plane.distanceToPoint(new Vector3(...p)) < -1e-3)) return false;
+    if (cutsOf(source, part).planes.some(({ plane }) => plane.distanceToPoint(new Vector3(...p)) < -2 * DEPTH)) return false;
     const at = view.project(p);
     if (!at) return false;
     const offsets = points.map(([px, py]) => Math.hypot(px - at[0], py - at[1]));

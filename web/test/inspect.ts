@@ -158,6 +158,16 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("5");
   await shot(page, "measurements");
 
+  const sections = async () => {
+    // They are made when they are displayed for the first time.
+    await page.waitForTimeout(150);
+    return page.evaluate(() =>
+      [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].flatMap(({ sections }) =>
+        sections.map(({ surface }) => surface.geometry.index?.count ?? 0),
+      ),
+    );
+  };
+
   // Cut only one of the components.
   await row("front").click();
   await page.click("#cut");
@@ -166,6 +176,19 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Enter");
   await page.waitForTimeout(150);
   check((await page.locator("#cuts .target").textContent()) === "2 parts", "the cut is for the selected component");
+  // There is a face of the block at zero.
+  const setPosition = async (x: number) => {
+    await page.locator("#cuts input").fill(String(x));
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(150);
+  };
+  await setPosition(0);
+  check(!(await sections()).some((n) => n > 0), `nothing is left of a part whose face is in the plane: ${await sections()}`);
+  await page.locator("#cuts").getByTitle("Flip").click();
+  await page.waitForTimeout(150);
+  check((await sections()).some((n) => n > 0), `the face is visible from the other side: ${await sections()}`);
+  await page.locator("#cuts").getByTitle("Flip").click();
+  await setPosition(-5);
   // Pull it by the arrow, which is somewhere along the normal.
   const position = () => page.locator("#cuts input").evaluate((e) => (e as HTMLInputElement).valueAsNumber);
   const view = () => page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.camera.position.toArray().join());
@@ -197,12 +220,6 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await shot(page, "cut");
-  const sections = () =>
-    page.evaluate(() =>
-      [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].flatMap(({ sections }) =>
-        sections.map(({ surface }) => surface.geometry.index?.count ?? 0),
-      ),
-    );
   check((await sections()).some((n) => n > 0), `the inside is visible: ${await sections()}`);
 
   // Divide it step by step. Everything stays with the parts that it is attached to.
@@ -211,9 +228,17 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("p");
   await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "3", null, { timeout: 10000 });
   await expectRows("components", "group rig", "body base selected", "body front selected", "inner block", "inner pin", "body back selected");
+  const mates = () => page.locator("#mates li .name").allTextContents().then(String);
+  await page.keyboard.press("4");
+  await page.waitForTimeout(100);
+  await click([50, 5, 4]);
+  await click([28, 20, 14]);
+  await page.waitForSelector("#mates li", { timeout: 3000 });
+  check((await mates()) === "Lock: base, front", `parts are locked: ${await mates()}`);
   await row("front").click();
   await page.locator("#properties").getByText("Split").click();
   await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "4", null, { timeout: 10000 });
+  check((await mates()) === "Lock: base, block", `the mate is kept: ${await mates()}`);
   await expectRows("one of them is divided further", "group rig", "body base", "group front", "body block selected", "body pin selected", "body back");
   check((await measurements()).length === 4, "the measurements are kept");
   await page.keyboard.press("Escape");
@@ -228,6 +253,7 @@ await run(4183, async (page, url) => {
 
   // All of this can be saved.
   const state = async () => ({
+    mates: await mates(),
     measurements: await page.locator("#measurements li").allTextContents(),
     cuts: await page.locator("#cuts li").allTextContents(),
     bodies: await page.locator(BODY).allTextContents(),
@@ -261,5 +287,10 @@ await run(4183, async (page, url) => {
   check((await page.locator("#cuts .target").textContent()) === "All", "the cut can be applied to everything");
   await page.locator("#cuts").getByTitle("Remove").click();
   check(!(await page.locator("#cut-section").isVisible()) && !(await sections()).length, "the cut is removed");
+  check((await mates()) === "Lock: base, block", "the mate is still there");
+  await row("block").click();
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(100);
+  check((await mates()) === "", "the mate disappears with the part");
   check((await page.locator(".toast.error").count()) === 0, "no error messages");
 });

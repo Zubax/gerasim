@@ -24,6 +24,12 @@ let numCuts = 0;
 /** The one that can be moved in the view. */
 let active: Cut | null = null;
 
+/**
+ * What is left is cut this much deeper than asked, mm. The planes are often placed at the faces of parts, and it would
+ * depend on rounding errors otherwise, which side the faces are on.
+ */
+export const DEPTH = 1e-3;
+
 const Z = new Vector3(0, 0, 1);
 const AXES: [string, Vector3][] = [["X", new Vector3(1, 0, 0)], ["Y", new Vector3(0, 1, 0)], ["Z", Z]];
 
@@ -101,10 +107,14 @@ function sizeOf(boxes: ReturnType<typeof boxesOf>): number {
   return all.isEmpty() ? 100 : all.getSize(new Vector3()).length();
 }
 
+function setPlane({ cut: { plane }, handle }: Pick<Cut, "cut" | "handle">): void {
+  plane.setFromNormalAndCoplanarPoint(Z.clone().applyQuaternion(handle.quaternion), handle.position);
+  plane.constant -= DEPTH;
+}
+
 /** Applies the position of the handle to the plane. */
 function moved(cut: Cut): void {
-  const { plane } = cut.cut;
-  plane.setFromNormalAndCoplanarPoint(Z.clone().applyQuaternion(cut.handle.quaternion), cut.handle.position);
+  setPlane(cut);
   cut.cut.version++;
   updateRow(cut);
   sendCuts();
@@ -146,8 +156,8 @@ function create(name: string, normal: Vector3, point: Vector3, parts: PartSet | 
   handle.position.copy(point);
   handle.quaternion.copy(new Quaternion().setFromUnitVectors(Z, normal));
   const row = el("li");
-  const plane = new Plane().setFromNormalAndCoplanarPoint(normal, point);
-  const cut: Cut = { name, cut: { plane, version: 0 }, parts, enabled, row, handle };
+  const cut: Cut = { name, cut: { plane: new Plane(), version: 0 }, parts, enabled, row, handle };
+  setPlane(cut);
   cuts.push(cut);
   byId("cuts").append(row);
   row.onclick = () => activate(active === cut ? null : cut);

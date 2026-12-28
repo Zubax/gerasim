@@ -146,6 +146,7 @@ for (const [name, shape, normal, offset, expected] of [
   ["the same from the other side", hollow, [0, 0, -1], 5, 400 - 16 * Math.PI],
   ["a drilled box along the hole", hollow, [1, 0, 0], -10, 120],
   ["a drilled box at its face", hollow, [0, 0, -1], 10, 0],
+  ["a drilled box next to its face", hollow, [0, 0, 1], -10.001, 0],
   ["an island in a cavity", cavity, [0, 0, 1], -5, 400 - 48 * Math.PI],
   ["a sloped cut", cube, [slope, 0, slope], -10 * Math.SQRT2 + 5 * slope, 200 * Math.SQRT2],
   ["a sphere", cad.makeSphere(10), [0.6, 0, 0.8], 0, 100 * Math.PI],
