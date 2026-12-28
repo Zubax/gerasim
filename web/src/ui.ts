@@ -231,7 +231,7 @@ export function helpDialog(): void {
     ["H, Shift+H", "Hide or show, show all"],
     ["T, I", "Translucent, isolate"],
     ["P, L", "Split into components, fix"],
-    ["Delete", "Remove"],
+    ["Delete", "Remove the active cut or what is selected"],
     ["Shift+click", "Pick up, release"],
     ["Wheel while holding", "Distance"],
     ["QE, RF, ZX while holding", "Turn; with Shift, by 90°"],

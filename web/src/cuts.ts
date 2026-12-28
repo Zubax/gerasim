@@ -2,7 +2,7 @@
 
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
-import { type PartSet, type Source, partSet, physics, refresh, selection, setCutsOf, structureChanged, viewer } from "./app.ts";
+import { type PartSet, type Source, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { MAX_CUTS } from "./protocol.ts";
@@ -71,8 +71,12 @@ arrow.addEventListener("axis-changed", () => {
 controls.forEach((c) => c.addEventListener("dragging-changed", () => viewer.navigation.cancel()));
 rings.addEventListener("dragging-changed", () => (arrow.enabled = !rings.dragging));
 
+/** See `numSelections`; the last thing that the user has selected is either a cut or some parts. */
+let activeSince = 0;
+
 function activate(cut: Cut | null): void {
   active = cut;
+  activeSince = numSelections;
   frame.removeFromParent();
   if (cut?.enabled) {
     viewer.add(cut.handle);
@@ -257,6 +261,8 @@ function updateRow({ row, cut: { plane }, handle, parts }: Cut): void {
   const direction = signless(plane.normal);
   row.querySelector("input")!.valueAsNumber = Number(handle.position.dot(direction).toFixed(3));
 }
+
+stateChanged.connect(() => active && activeSince !== numSelections && activate(null));
 
 structureChanged.connect(() => {
   // Forget the parts that have been removed.

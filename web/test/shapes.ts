@@ -180,4 +180,15 @@ for (const [name, shape, normal, offset, expected] of [
   const found = area(result);
   check(Math.abs(found - expected) <= 0.01 * expected + 1e-3, `${name}: ${found.toFixed(2)} mm², expected ${expected.toFixed(2)}`);
 }
+// Two tetrahedra that share a side, which belongs to four triangles.
+const twins = [1, -1].map((x) => [[0, 0, -1], [0, 0, 1], [x, -0.5 * x, 0], [x, 0.5 * x, 0]]);
+const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+const hinged = {
+  positions: new Float32Array(twins.flat(2)),
+  indices: new Uint32Array([0, 4].flatMap((first) => faces.flat().map((v) => first + v))),
+} as ItemMesh;
+for (const side of [1, -1]) {
+  const found = area(slice(hinged, [0, 0, side], 1e-3));
+  check(Math.abs(found - 1) < 0.01, `solids that share a side: ${found.toFixed(3)} mm², expected 1`);
+}
 process.exit(failed ? 1 : 0);

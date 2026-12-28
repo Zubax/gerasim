@@ -80,8 +80,7 @@ function build(): void {
     row.oncontextmenu = (e) => {
       e.preventDefault();
       if (!selection.has(key)) select([item]);
-      // The selection is applied a little later.
-      queueMicrotask(() => openMenu(e.clientX, e.clientY));
+      openMenu(e.clientX, e.clientY);
     };
     rows.set(key, { item, node: row, body, mass, eye });
     nodes.push(row);

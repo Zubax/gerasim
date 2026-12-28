@@ -2336,7 +2336,6 @@ fn split_body_keeps_moving() {
     assert!((mate.points[1] - half.origin).distance(V3::new(30.0, 0.0, 5.0)) < 1.0e-4);
 }
 
-/// Rays pass through what is hidden or cut away.
 /// The parts must not sink into the plate that they have been pressed against, no matter which one was added first.
 #[test]
 fn split_body_keeps_contacts() {
@@ -2379,6 +2378,7 @@ fn split_body_keeps_contacts() {
     }
 }
 
+/// Rays pass through what is hidden or cut away.
 #[test]
 fn rays_respect_cuts() {
     let mut sim = Sim::default();

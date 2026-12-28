@@ -18,10 +18,9 @@ export interface Source extends SourceData {
   children: number[][];
   /** The body that every part belongs to, if it has not been removed. */
   owners: (Body | undefined)[];
-  /** Opacity of every part; zero means that it is hidden. */
+  /** Of every part; see `opacityAt`. */
   opacity: number[];
-  /** What it was before the part was hidden. */
-  lastOpacity: number[];
+  hidden: boolean[];
 }
 
 /** Several parts that move as a whole. */
@@ -92,11 +91,10 @@ export function inOrder<T>(task: () => Promise<T>): Promise<T> {
 
 let numSources = 0;
 
-export function addSource(data: SourceData, look: Partial<Pick<Source, "opacity" | "lastOpacity">> = {}): Source {
+export function addSource(data: SourceData, look: Partial<Pick<Source, "opacity" | "hidden">> = {}): Source {
   const children: number[][] = data.tree.map(() => []);
   data.tree.forEach(({ parent }, i) => parent !== null && children[parent]!.push(i));
-  const opaque = () => data.parts.map(() => 1);
-  const source = { ...data, id: numSources++, children, owners: [], opacity: opaque(), lastOpacity: opaque(), ...look };
+  const source = { ...data, id: numSources++, children, owners: [], opacity: data.parts.map(() => 1), hidden: data.parts.map(() => false), ...look };
   sources.add(source);
   return source;
 }
@@ -267,42 +265,51 @@ export function setHeld(body: Body | null): void {
 
 // ------------------------------------------------------------------------------------------------- look
 
-export function opacityOf(parts: PartSet): number {
-  return Math.max(0, ...[...parts].flatMap(([source, set]) => [...set].map((p) => source.opacity[p]!)));
+/** Zero if the part is not visible. */
+export function opacityAt({ opacity, hidden }: Source, part: number): number {
+  return hidden[part] ? 0 : opacity[part]!;
 }
 
-/**
- * Zero makes the parts invisible, and the user cannot pick them. The ones that are hidden already stay so, unless all of
- * them are.
- */
+export function opacityOf(parts: PartSet): number {
+  return Math.max(0, ...[...parts].flatMap(([source, set]) => [...set].map((p) => opacityAt(source, p))));
+}
+
+/** Zero makes the parts invisible. The ones that are hidden stay so, unless all of them are. */
 export function setOpacity(parts: PartSet, opacity: number): void {
-  const visible = opacityOf(parts) > 0;
+  const all = [...parts].every(([source, set]) => [...set].every((p) => source.hidden[p]));
   for (const [source, set] of parts) {
     for (const part of set) {
-      const current = source.opacity[part]!;
-      if (visible && current === 0) continue;
       source.opacity[part] = opacity;
-      if (current > 0 || opacity > 0) source.lastOpacity[part] = opacity || 1;
+      if (all) source.hidden[part] = false;
     }
   }
-  if (opacity === 0) for (const body of bodiesOf(parts)) if (!isVisible(body)) bodyDisturbed.emit(body);
-  refresh();
+  lookChanged(parts);
 }
 
+/** The user cannot pick these. */
 export function hide(parts: PartSet): void {
-  const before = [...parts].map(([source, set]) => [source, [...set].map((p) => [p, source.opacity[p]!] as const)] as const);
-  setOpacity(parts, 0);
-  for (const [source, list] of before) for (const [part, opacity] of list) if (opacity > 0) source.lastOpacity[part] = opacity;
+  for (const [source, set] of parts) for (const part of set) source.hidden[part] = true;
+  lookChanged(parts);
 }
 
 /** Shows the hidden parts the way they were before. */
 export function show(parts: PartSet): void {
-  for (const [source, set] of parts) for (const part of set) source.opacity[part] ||= source.lastOpacity[part]!;
+  for (const [source, set] of parts) {
+    for (const part of set) {
+      source.hidden[part] = false;
+      source.opacity[part] ||= 1;
+    }
+  }
+  lookChanged(parts);
+}
+
+function lookChanged(parts: PartSet): void {
+  for (const body of bodiesOf(parts)) if (!isVisible(body)) bodyDisturbed.emit(body);
   refresh();
 }
 
 export function isVisible({ source, parts }: Body): boolean {
-  return parts.some((p) => source.opacity[p]! > 0);
+  return parts.some((p) => opacityAt(source, p) > 0);
 }
 
 export function allParts(): PartSet {
@@ -320,7 +327,7 @@ const masks = new WeakMap<Body, string>();
 /** See `PhysicsApi.setMasks`. */
 function maskOf(source: Source, parts: number[]): Uint32Array {
   return Uint32Array.from(parts, (part) => {
-    if (source.opacity[part] === 0) return HIDDEN;
+    if (opacityAt(source, part) === 0) return HIDDEN;
     const { mask } = cutsOf(source, part);
     return mask && source.parts[part]!.surface ? mask + OPEN : mask;
   });
@@ -333,7 +340,7 @@ function restyle(body: Body, selected = partSet(selection.values())): void {
   const styles = new Map<number, Style>();
   const mask = maskOf(source, parts);
   parts.forEach((part) => {
-    const opacity = source.opacity[part]!;
+    const opacity = opacityAt(source, part);
     const { planes } = cutsOf(source, part);
     const highlight = body === heldBody ? 0.09 : own?.has(part) ? 0.05 : 0;
     styles.set(part, { opacity, highlight, cuts: planes });

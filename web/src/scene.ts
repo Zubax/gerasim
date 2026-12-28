@@ -28,9 +28,9 @@ export interface Scene {
 /** An imported file. */
 export interface SavedSource extends Omit<SourceData, "items"> {
   items: [number, ItemMesh][];
-  /** Of every part, and what it was before the part was hidden. */
+  /** Of every part. */
   opacity: number[];
-  lastOpacity: number[];
+  hidden: boolean[];
 }
 
 export interface SavedBody {

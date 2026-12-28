@@ -26,7 +26,7 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
   }
   // Every triangle that crosses the plane adds a piece of the outline between two of its sides. A point of the outline is
   // identified by the side of the triangle that it is on, so the pieces always fit together.
-  const next = new Map<number, number>();
+  const next = new Map<number, number[]>();
   for (let i = 0; i < indices.length; i += 3) {
     let [from, to] = [-1, -1];
     for (let k = 0; k < 3; k++) {
@@ -38,7 +38,11 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
       if (up) to = key;
       else from = key;
     }
-    if (from >= 0) next.set(from, to);
+    if (from < 0) continue;
+    // More than two triangles may share a side, for example, at the poles of spheres.
+    const others = next.get(from);
+    if (others) others.push(to);
+    else next.set(from, [to]);
   }
   const out: Section = { positions: [], indices: [], edges: [] };
   const u = normalize(cross(normal, Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
@@ -59,13 +63,14 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
   while (next.size) {
     const [start] = next.keys();
     const keys: number[] = [];
-    let key: number | undefined = start!;
-    while (key !== undefined && next.has(key)) {
+    let key = start!;
+    do {
       keys.push(key);
-      const to: number = next.get(key)!;
-      next.delete(key);
+      const others: number[] = next.get(key)!;
+      const to = others.pop()!;
+      if (!others.length) next.delete(key);
       key = to;
-    }
+    } while (key !== start && next.has(key));
     // The solid may have a crack.
     if (key !== start || keys.length < 3) continue;
     // Several points are the same if the plane goes through a vertex.

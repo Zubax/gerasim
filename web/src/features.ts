@@ -74,7 +74,7 @@ export function findFeatures(mesh: ItemMesh): Features {
     if (piece) piece.faces.push(face);
     else pieces.set(key, { ends: [a, b], faces: [face] });
   }
-  // A round face is closed by a seam, which is not an edge.
+  // A round face is closed by a seam. It is displayed, but there is no use in measuring it.
   const real = [...pieces.values()].filter(({ faces }) => faces.length !== 2 || faces[0] !== faces[1]);
   const around: { to: number; faces: string; used: boolean[] }[][] = points.map(() => []);
   for (const { ends: [a, b], faces } of real) {

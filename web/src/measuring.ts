@@ -1,7 +1,7 @@
 // The tool that measures distances and angles, and the list of what has been measured.
 
 import { Vector3 } from "three/webgpu";
-import { type Body, type Source, bodyDisturbed, stateChanged, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, opacityAt, stateChanged, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
 import { type Mark, makeMark } from "./marks.ts";
 import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
@@ -32,7 +32,7 @@ const COLOR = 0x7a1fa2;
 const ARC_POINTS = 24;
 
 const isPresent = ({ source, part }: Anchor) => source.owners[part] !== undefined;
-const isShown = (a: Anchor) => isPresent(a) && a.source.opacity[a.part]! > 0;
+const isShown = (a: Anchor) => isPresent(a) && opacityAt(a.source, a.part) > 0;
 
 /** Shows the feature on its body. */
 function showAnchor(anchor: Anchor, color: number): () => void {
@@ -70,8 +70,16 @@ const HINT = "Click a corner, an edge, an axis, or a flat face";
 let tool: ReturnType<typeof makeTool> | null = null;
 
 function makeTool() {
-  let first: { anchor: Anchor; clear: () => void } | null = null;
-  let hovered: { anchor: Anchor; clear: () => void } | null = null;
+  interface Picked {
+    anchor: Anchor;
+    body: Body;
+    clear: () => void;
+  }
+  const pick = (anchor: Anchor, color: number): Picked => {
+    return { anchor, body: anchor.source.owners[anchor.part]!, clear: showAnchor(anchor, color) };
+  };
+  let first: Picked | null = null;
+  let hovered: Picked | null = null;
   const leave = () => {
     hovered?.clear();
     hovered = null;
@@ -94,7 +102,7 @@ function makeTool() {
       const anchor = await snap(x, y);
       leave();
       if (!isActive(self) || (anchor && !isPresent(anchor))) return;
-      if (anchor) hovered = { anchor, clear: showAnchor(anchor, HOVER) };
+      if (anchor) hovered = pick(anchor, HOVER);
       show(anchor);
     }),
     async click(x: number, y: number) {
@@ -102,7 +110,7 @@ function makeTool() {
       if (!isActive(self) || !anchor || !isPresent(anchor)) return;
       if (!first || !isPresent(first.anchor)) {
         first?.clear();
-        first = { anchor, clear: showAnchor(anchor, PICKED) };
+        first = pick(anchor, PICKED);
         return show(null);
       }
       const anchors: Entry["anchors"] = isSame(first.anchor, anchor) ? [anchor] : [first.anchor, anchor];
@@ -117,11 +125,11 @@ function makeTool() {
       first?.clear();
       first = null;
     },
-    /** The body is about to disappear, or some parts may have been hidden. */
-    forget(body: Body | null) {
-      const isLost = (a: Anchor) => !isShown(a) || a.source.owners[a.part] === body;
-      if (hovered && isLost(hovered.anchor)) leave();
-      if (first && isLost(first.anchor)) self.stop();
+    /** The part may have been hidden, removed, or become another body. */
+    check() {
+      const isLost = ({ anchor, body }: Picked) => !isShown(anchor) || anchor.source.owners[anchor.part] !== body;
+      if (hovered && isLost(hovered)) leave();
+      if (first && isLost(first)) self.stop();
     },
   };
   return self;
@@ -222,11 +230,8 @@ viewer.beforeRender.push(() => {
 structureChanged.connect(() => {
   for (const entry of entries) if (!entry.anchors.every(isPresent)) remove(entry);
 });
-bodyDisturbed.connect((body) => {
-  if (tool && isActive(tool)) tool.forget(body);
-});
 
-stateChanged.connect(() => tool && isActive(tool) && tool.forget(null));
+stateChanged.connect(() => tool && isActive(tool) && tool.check());
 
 export function saveMeasurements(indexOf: (source: Source) => number) {
   return [...entries].map(({ anchors }) => anchors.map(({ source, ...rest }) => ({ ...rest, source: indexOf(source) })));

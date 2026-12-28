@@ -1,7 +1,7 @@
 // Finds the feature under the cursor: a corner, a center, an edge, an axis, or a flat face, but never an arbitrary point.
 
 import { Matrix4, Vector3 } from "three/webgpu";
-import { type Body, type Source, bodies, cutsOf, physics, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, bodies, cutsOf, opacityAt, physics, structureChanged, viewer } from "./app.ts";
 import { DEPTH } from "./cuts.ts";
 import { type Edge, featuresOf, surfaceOf } from "./features.ts";
 import { type Shape, nearest } from "./measure.ts";
@@ -114,15 +114,17 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   const around = Array.from({ length: 8 }, (_, k) => [Math.cos((k * Math.PI) / 4), Math.sin((k * Math.PI) / 4)] as const);
   const points = [[x, y] as const, ...around.map(([c, s]) => [x + c * REACH * 0.8, y + s * REACH * 0.8] as const)];
   const rays = points.map(([px, py]) => viewer.navigation.ray(px, py));
-  const hits = await physics.call.probe(rays.map((r) => [r.origin.toArray(), r.direction.toArray()]));
+  // The camera may move before the reply.
   const view = new Projection();
+  const eye = viewer.camera.position.clone();
+  const hits = await physics.call.probe(rays.map((r) => [r.origin.toArray(), r.direction.toArray()]));
   const found = hits.map((hit) => hit && locate(hit));
   const parts = new Map<string, { source: Source; part: number }>();
   for (const f of [...found, ...recent]) if (f && f.source.owners[f.part]) parts.set(`${f.source.id}/${f.part}`, f);
 
   /** Whether nothing is in front of the point, judging by the nearest of the rays. */
   const isVisible = (source: Source, part: number, p: Vec3): boolean => {
-    if (source.opacity[part] === 0) return false;
+    if (opacityAt(source, part) === 0) return false;
     if (cutsOf(source, part).planes.some(({ plane }) => plane.distanceToPoint(new Vector3(...p)) < -2 * DEPTH)) return false;
     const at = view.project(p);
     if (!at) return false;
@@ -187,7 +189,6 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   }
   // The test above is approximate, so look at the best ones directly.
   const best = candidates.sort((a, b) => a.score - b.score).slice(0, NUM_TESTED);
-  const eye = viewer.camera.position.clone();
   const lengths = best.map(({ at }) => eye.distanceTo(new Vector3(...at)));
   const direct = await physics.call.probe(
     best.map(({ at }) => [eye.toArray(), new Vector3(...at).sub(eye).normalize().toArray()]),

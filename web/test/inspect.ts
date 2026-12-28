@@ -150,7 +150,6 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Shift+H");
   await row("rig").click();
   await page.keyboard.press("t");
-  await page.keyboard.press("t");
   await page.waitForTimeout(100);
   check((await opacities()) === "1,1,1,1,1", `opaque again: ${await opacities()}`);
   await page.keyboard.press("Escape");
@@ -160,6 +159,21 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("6");
   await page.keyboard.press("Delete");
   check((await page.locator("#cuts li").count()) === 0 && (await page.locator(BODY).count()) === 1, "a new cut is deleted alone");
+  await page.keyboard.press("Escape");
+
+  await row("rig").click();
+  await page.keyboard.press("6");
+  await row("front").click();
+  check((await page.locator("#cuts li.selected").count()) === 0, "selecting a part deactivates the cut");
+  await page.locator("#cuts").getByTitle("Remove").click();
+
+  // Dragging the slider through zero does not reveal what is hidden.
+  await page.keyboard.press("h");
+  await row("rig").click();
+  for (const value of ["0", "100"]) await page.locator("#properties input[type=range]").fill(value);
+  await page.waitForTimeout(100);
+  check((await opacities()) === "1,0,0,1,1", `the slider does not affect hidden parts: ${await opacities()}`);
+  await page.keyboard.press("Shift+H");
   await page.keyboard.press("Escape");
 
   // The edges.

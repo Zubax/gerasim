@@ -88,7 +88,7 @@ export async function saveScene(): Promise<void> {
 async function captureScene(): Promise<Scene> {
   // Everything has to be of the same moment, even if the user changes something in the meantime.
   const saved = [...bodies.values()].sort((a, b) => a.id - b.id).map((b) => ({ ...b, render: [...b.render] }));
-  const files = [...sources].map((source) => ({ source, opacity: [...source.opacity], lastOpacity: [...source.lastOpacity] }));
+  const files = [...sources].map((source) => ({ source, opacity: [...source.opacity], hidden: [...source.hidden] }));
   const indexOf = (source: Source) => files.findIndex((f) => f.source === source);
   const [view, paused, cuts, measurements] = [viewer.navigation.state, isPaused(), saveCuts(indexOf), saveMeasurements(indexOf)];
   const kept = new Map([...mates].map(([id, { parts, row }]) => [id, { parts, conflict: row.classList.contains("conflict") }]));
@@ -167,8 +167,8 @@ async function restoreScene(scene: Scene): Promise<void> {
   removeCuts();
   removeMeasurements();
   replaced.forEach(forgetBody);
-  const files = scene.sources.map(({ opacity, lastOpacity, items, ...data }) =>
-    addSource({ ...data, items: new Map(items) }, { opacity, lastOpacity }),
+  const files = scene.sources.map(({ opacity, hidden, items, ...data }) =>
+    addSource({ ...data, items: new Map(items) }, { opacity, hidden }),
   );
   scene.bodies.forEach(({ source, parts, render, fixed, mass }, i) => {
     addBody({ ...ids.bodies[i]!, source: files[source]!, parts, render, fixed, mass });

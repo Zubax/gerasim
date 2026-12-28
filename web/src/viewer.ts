@@ -543,6 +543,7 @@ function updateSection(body: BodyView, section: SectionView): void {
       lists.colors.push(...color);
       lists.hatches.push(...hatch);
     }
+    if (toBody.determinant() < 0) result.indices.reverse();
     for (const i of result.indices) lists.indices.push(first + i);
     for (const i of result.edges) lists.edges.push(first + i);
   }
@@ -566,11 +567,13 @@ function updateSection(body: BodyView, section: SectionView): void {
   outline.geometry = edges;
 }
 
-/** Color of the first vertex of the part. */
+/** Color of the first triangle of the part. */
 function colorOf({ layers }: BodyView, part: number): Iterable<number> {
   for (const { mesh, ranges, detail } of layers) {
     const range = detail ? undefined : ranges.find((r) => r.part === part);
-    if (range) return mesh.colors.subarray(range.vertices[0] * 4, range.vertices[0] * 4 + 4);
+    if (!range || range.indices[0] === range.indices[1]) continue;
+    const vertex = mesh.indices[range.indices[0]]!;
+    return mesh.colors.subarray(vertex * 4, vertex * 4 + 4);
   }
   return [40000, 40000, 40000, 65535];
 }

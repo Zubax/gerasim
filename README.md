@@ -42,7 +42,7 @@ that moves:
 If one of the parts would end up under the ground, both of them are raised to make room, unless they are fixed.
 
 The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue), which
-consist of parts. Click a part in the view to select its body, and click again to select the component inside of it, one
+consist of parts; the number at the top is that of the bodies. Click a part in the view to select its body, and click again to select the component inside of it, one
 level deeper each time. *Split* divides a body into the components of the next level, which can be divided further; they
 keep their motion, mates, and measurements. The context menu changes the opacity, hides, isolates, fixes, and removes
 what is selected.
@@ -60,8 +60,8 @@ displayed but do not collide and are not counted in the mass. The former is sugg
 model, and both of them are larger for complex ones.
 
 *Save* writes the whole scene into a `.gerasim` file: the parts with their meshes, positions, and masses, the
-mates, the cuts, the measurements, and the view. *Open* restores it without the original STEP files. The format changes along with the
-application, and files saved by incompatible versions are rejected.
+mates, the cuts, the measurements, and the view. *Open* restores it without the original STEP files. The format
+changes along with the application, and files saved by incompatible versions are rejected.
 
 ## How it works
 
@@ -88,7 +88,7 @@ application, and files saved by incompatible versions are rejected.
 | `web/src/tools.ts`, `mating.ts`, `measuring.ts`, `snapping.ts`, `faces.ts` | The tools that take over the clicks. |
 | `web/src/cuts.ts`, `holding.ts`, `marks.ts` | The planes, the hand, and the lines and points on top of the view. |
 | `web/src/scene.ts`, `web/src/workers/scene.ts` | The format of the saved scenes. |
-| `web/src/ui.ts`, `icons.ts`, `main.ts` | Dialogs, and the handling of the input. |
+| `web/src/ui.ts`, `icons.ts`, `main.ts`, `requirements.ts` | Dialogs, and the handling of the input. |
 
 **Import.** OpenCASCADE cannot tessellate a complex 200 MB model within the 4 GB available to WebAssembly,
 and it takes a minute to try. The core splits the file into pieces of about a megabyte, which are processed
