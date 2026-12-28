@@ -236,10 +236,10 @@ export function helpDialog(): void {
     ["Wheel while holding", "Distance"],
     ["QE, RF, ZX while holding", "Turn; with Shift, by 90°"],
     ["G while holding", "Grip or hang"],
-    ["1, 2, 3, 4", "Coaxial, coplanar, parallel, lock"],
-    ["5, 6", "Measure, cut"],
+    ["M, C", "Measure, cut"],
+    ["Shift+C, O, P, L", "Mate: coaxial, coplanar, parallel, lock"],
     ["Space", "Pause"],
-    ["C, E", "Contacts, edges"],
+    ["N, E, G", "Contacts, edges, grid"],
     ["Ctrl+S, Ctrl+O", "Save, open"],
     ["Escape", "Cancel"],
   ];

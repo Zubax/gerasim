@@ -168,19 +168,19 @@ await run(4183, async (page, url) => {
 
   // Deleting a cut does not remove the part.
   await row("rig").click();
-  await page.keyboard.press("6");
+  await page.keyboard.press("c");
   await page.keyboard.press("Delete");
   check((await page.locator("#cuts li").count()) === 0 && (await page.locator(BODY).count()) === 1, "a new cut is deleted alone");
   await page.keyboard.press("Escape");
 
   await row("rig").click();
-  await page.keyboard.press("6");
+  await page.keyboard.press("c");
   await row("front").click();
   check((await page.locator("#cuts li.selected").count()) === 0, "selecting a part deactivates the cut");
   await page.locator("#cuts").getByTitle("Remove").click();
 
   await page.click("#cut");
-  await page.keyboard.press("5");
+  await page.keyboard.press("m");
   const isHandleHidden = (await page.locator("#cuts li.selected").count()) === 0;
   check(isHandleHidden && (await page.getAttribute("#measure", "aria-pressed")) === "true", "the handle is not in the way of the tools");
   await page.click("#cut");
@@ -205,7 +205,7 @@ await run(4183, async (page, url) => {
   check(withEdges[0]! < withoutEdges[0]! - 10, `the edges are visible: ${withEdges.map(Math.round)}, ${withoutEdges.map(Math.round)}`);
 
   // Measurements snap to the features, including the corner that has been cut off.
-  await page.keyboard.press("5");
+  await page.keyboard.press("m");
   await click([10, 5, 14]);
   await click([30, 5, 14]);
   await expectMeasured(1, "20 mm", "the beveled corner is found");
@@ -219,7 +219,7 @@ await run(4183, async (page, url) => {
   await click([40, 15, 16]);
   await click([40, 50, 16]);
   await expectMeasured(4, "35 mm", "distance between the centers");
-  await page.keyboard.press("5");
+  await page.keyboard.press("m");
   await shot(page, "measurements");
 
   const sections = async () => {
@@ -279,13 +279,13 @@ await run(4183, async (page, url) => {
     const point = (x: number, y: number, z: number) => group.localToWorld(viewer.camera.position.clone().set(x + origin[0]!, y + origin[1]!, z + origin[2]!));
     viewer.navigation.look(point(15, -6, 9), point(45, 0, 4));
   });
-  await page.keyboard.press("5");
+  await page.keyboard.press("m");
   await page.waitForTimeout(100);
   await click([50, 0, 4]);
   await click([50, 0, 4]);
   await expectMeasured(5, "60 mm", "an edge that begins behind the camera");
   await page.locator("#measurements").getByTitle("Remove").last().click();
-  await page.keyboard.press("5");
+  await page.keyboard.press("m");
   await page.evaluate(([from, center]) => {
     const { navigation, camera } = (window as unknown as Exposed).gerasim.viewer;
     const vector = (p: number[]) => camera.position.clone().fromArray(p);
@@ -371,7 +371,7 @@ await run(4183, async (page, url) => {
   check(String(await rows()) === String(selected3), "several bodies can be selected");
   await expectRows("components", "group rig", "body base selected", "body front selected", "inner block", "inner pin", "body back selected");
   const mates = () => page.locator("#mates li .name").allTextContents().then(String);
-  await page.keyboard.press("4");
+  await page.keyboard.press("Shift+KeyL");
   await page.waitForTimeout(100);
   await click([50, 5, 4]);
   await click([28, 20, 14]);
@@ -395,9 +395,10 @@ await run(4183, async (page, url) => {
 
   // All of this can be saved.
   await page.keyboard.press("e");
+  await page.keyboard.press("g");
   const state = async () => ({
     mates: await mates(),
-    edges: await page.getAttribute("#edges", "aria-pressed"),
+    displayed: await page.locator("#edges[aria-pressed=true], #grid[aria-pressed=true]").count(),
     measurements: await page.locator("#measurements li").allTextContents(),
     cuts: await page.locator("#cuts li").allTextContents(),
     bodies: await page.locator(BODY).allTextContents(),
@@ -408,6 +409,7 @@ await run(4183, async (page, url) => {
     ),
   });
   const before = JSON.stringify(await state());
+  check((await state()).displayed === 0, "the edges and the grid can be hidden");
   const saved = await save();
   const asked = page.waitForEvent("dialog", { timeout: 5000 }).then((d) => d.type(), () => "none");
   await openApplication(page, url);
@@ -440,7 +442,7 @@ await run(4183, async (page, url) => {
   check((await mates()) === "", "the mate disappears with the part");
   // The last cut is the one to be deleted, even if its body has been divided since then.
   await row("back").click();
-  await page.keyboard.press("6");
+  await page.keyboard.press("c");
   await page.keyboard.press("p");
   await expectRows("divided", "group rig", "body base fixed", "group back", "body block selected", "body pin selected");
   await page.keyboard.press("Delete");

@@ -6,7 +6,7 @@ import { release } from "./holding.ts";
 import { importing } from "./importing.ts";
 import { type MatedPart, addMate, mates } from "./mating.ts";
 import { removeMeasurements, restoreMeasurements, saveMeasurements } from "./measuring.ts";
-import { isPaused, setPaused, setShowEdges, updatePoses } from "./playback.ts";
+import { isPaused, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
 import { EXTENSION, type Scene } from "./scene.ts";
 import { useTool } from "./tools.ts";
 import { confirmDialog, el, progressToast, toast } from "./ui.ts";
@@ -125,6 +125,7 @@ async function captureScene(): Promise<Scene> {
     view,
     paused,
     showEdges: viewer.showEdges,
+    showGrid: viewer.showGrid,
   };
 }
 
@@ -149,6 +150,7 @@ export async function openScene(file: File): Promise<boolean> {
     await inOrder(() => restoreScene(reply.scene));
     setPaused(reply.scene.paused);
     setShowEdges(reply.scene.showEdges);
+    setShowGrid(reply.scene.showGrid);
     sceneName = file.name.replace(/\.[^.]*$/, "");
     return true;
   } catch (error) {

@@ -20,7 +20,7 @@ import { showConflicts, toggleMating } from "./mating.ts";
 import { toggleMeasuring } from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
 import { type Ray, wheelRotation } from "./navigation.ts";
-import { isPaused, setPaused, setShowEdges, updatePoses } from "./playback.ts";
+import { isPaused, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
 import { openScene, saveScene } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
 import { activeTool, useTool } from "./tools.ts";
@@ -77,6 +77,7 @@ const COMMANDS = {
   pause: togglePause,
   contacts: toggleContacts,
   edges: () => setShowEdges(!viewer.showEdges),
+  grid: () => setShowGrid(!viewer.showGrid),
   fit: () => afterClicks(fit),
   help: helpDialog,
 };
@@ -228,14 +229,10 @@ function setUpKeyboard(): void {
     const actions: Record<string, () => void> = {
       Escape: escape,
       Space: togglePause,
-      KeyG: toggleGrip,
-      Digit1: COMMANDS.coaxial,
-      Digit2: COMMANDS.coplanar,
-      Digit3: COMMANDS.parallel,
-      Digit4: COMMANDS.lock,
-      Digit5: COMMANDS.measure,
-      Digit6: COMMANDS.cut,
-      KeyC: toggleContacts,
+      KeyM: COMMANDS.measure,
+      KeyC: COMMANDS.cut,
+      KeyN: toggleContacts,
+      KeyG: isHolding() ? toggleGrip : COMMANDS.grid,
       KeyE: COMMANDS.edges,
       KeyF: COMMANDS.fit,
       KeyH: () => (e.shiftKey ? showAll() : toggleVisible()),
@@ -248,12 +245,19 @@ function setUpKeyboard(): void {
       ...(IS_MAC && { Backspace: remove }),
       F1: helpDialog,
     };
-    const action = e.key === "?" ? helpDialog : actions[code];
+    const mates: typeof actions = {
+      KeyC: COMMANDS.coaxial,
+      KeyO: COMMANDS.coplanar,
+      KeyP: COMMANDS.parallel,
+      KeyL: COMMANDS.lock,
+    };
+    const mate = e.shiftKey ? mates[code] : undefined;
+    const action = e.key === "?" ? helpDialog : (mate ?? actions[code]);
     if (action) {
       e.preventDefault();
       if (code === "Escape") return action();
       closeMenu();
-      if (ON_SELECTION.has(code)) afterClicks(action);
+      if (!mate && ON_SELECTION.has(code)) afterClicks(action);
       else action();
     }
   });

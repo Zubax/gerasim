@@ -114,6 +114,7 @@ export class Viewer {
   private readonly contacts: Sprite;
   private readonly contactPoints = new InstancedBufferAttribute(new Float32Array(3 * MAX_CONTACTS), 3);
   private readonly centerMark = makeCenterMark();
+  private readonly grid = new Group();
   private edgesShown = true;
   private needsRender = true;
   private needsShadows = true;
@@ -136,7 +137,8 @@ export class Viewer {
     const ground = new Mesh(new PlaneGeometry(8000, 8000), new MeshStandardMaterial({ color: 0xdde2e9, roughness: 1 }));
     ground.receiveShadow = true;
     ground.position.z = -0.05;
-    this.scene.add(ground, grid(10, 500, 0xc3cad4), grid(100, 2000, 0xa3adba));
+    this.grid.add(grid(10, 500, 0xc3cad4), grid(100, 2000, 0xa3adba));
+    this.scene.add(ground, this.grid);
 
     // `Points` are always one pixel in size.
     const material = new PointsNodeMaterial({ color: 0xe5383b, size: 8, sizeAttenuation: false, depthTest: false });
@@ -183,6 +185,15 @@ export class Viewer {
       this.beforeRender.forEach((f) => f());
       this.renderer.render(this.scene, this.camera);
     });
+  }
+
+  get showGrid(): boolean {
+    return this.grid.visible;
+  }
+
+  set showGrid(value: boolean) {
+    this.grid.visible = value;
+    this.invalidate();
   }
 
   /** Requests rendering of the next frame; nothing is drawn while nothing changes. */

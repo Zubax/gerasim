@@ -19,6 +19,7 @@ const ICONS = {
   measure: '<path d="M3 16.500L16.500 3l4.500 4.500L7.500 21zM7 12.500l2 2M10 9.500l3 3M13 6.500l2 2"/>',
   cut: '<path d="M4 8.500l8-4.500 8 4.500v8L12 21l-8-4.500z"/><path d="M12 1.500v21" stroke-dasharray="3 2.2"/><path d="M12 9.500l3-1.700M12 13.500l6-3.400M12 17.500l6-3.400"/>',
   edges: '<path d="M4 7.500l8-4.500 8 4.500v9L12 21l-8-4.500zM4 7.500l8 4.500 8-4.500M12 12v9"/>',
+  grid: '<path d="M4 4h16v16H4zM9.300 4v16M14.700 4v16M4 9.300h16M4 14.700h16"/>',
   split: '<path d="M9 4H4v16h5zM15 4h5v7h-5zM15 14.500h5V20h-5z"/>',
   assembly: '<rect x="3.500" y="4" width="8" height="7"/><rect x="12.500" y="13" width="8" height="7"/><path d="M7.500 11v5.500h5"/>',
   body: '<path d="M4 7.500l8-4.500 8 4.500v9L12 21l-8-4.500zM4 7.500l8 4.500 8-4.500M12 12v9" fill="#cfe0ff"/>',

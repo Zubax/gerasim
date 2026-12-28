@@ -162,7 +162,7 @@ await run(4179, async (page, url) => {
 
   if (files.length > 1) {
     // Lock the parts together by whatever faces are found in the view.
-    await page.keyboard.press("4");
+    await page.keyboard.press("Shift+KeyL");
     await page.waitForSelector("#prompt:not([hidden])");
     const view = (await page.locator("#view canvas").boundingBox())!;
     const middle = { x: view.x + view.width / 2, y: view.y + view.height / 2 };
@@ -622,9 +622,9 @@ await run(4179, async (page, url) => {
   check(String(await camera2()) === String(steady), "a double click on the mass does not move the camera");
   // The keys work after a number has been entered.
   await page.locator("#properties .mass-field input").press("Enter");
-  await page.keyboard.press("c");
+  await page.keyboard.press("n");
   check((await page.getAttribute("#contacts", "aria-pressed")) === "true", "the shortcuts work after entering a mass");
-  await page.keyboard.press("c");
+  await page.keyboard.press("n");
   check(draftScene.bodies[0]!.mass === 7, `the last edit is saved: ${draftScene.bodies[0]!.mass} g`);
   await page.locator("#mates li button").last().click();
   check((await page.locator("#mates li").count()) === 0, "a restored mate can be removed");

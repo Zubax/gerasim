@@ -6,10 +6,5 @@
 - Measuring: a feature that has a dimension of its own gets it as soon as it is clicked: the radius or diameter of a circle,
   the length of an edge, the diameter of a round face, perhaps the area of a flat face. The next click on something else
   turns this into a distance or an angle between the two. To keep the own dimension, stop the tool and start it again.
-- Shortcuts should be mnemonic, like M or Ctrl+M for the measuring tool instead of 5, and likewise for the other tools that
-  are on digits now (cut, mates).
 - An orthographic projection next to the present perspective one, which stays the default.
-- A button to hide the grid.
 - Undo (Ctrl+Z) and redo (Ctrl+Y).
-- Light: more diffuse, because the parts look dim from the shadowed side. Perhaps only diffuse light at all, as in CAD
-  programs.

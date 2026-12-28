@@ -20,6 +20,11 @@ export function setShowEdges(value: boolean): void {
   byId("edges").ariaPressed = String(value);
 }
 
+export function setShowGrid(value: boolean): void {
+  viewer.showGrid = value;
+  byId("grid").ariaPressed = String(value);
+}
+
 /** Returns false if there is nothing new. */
 export function updatePoses(): boolean {
   const poses = physics.read(Math.max(0, ...[...bodies.keys()].map((id) => id + 1)));

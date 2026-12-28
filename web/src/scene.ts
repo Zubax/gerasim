@@ -24,6 +24,7 @@ export interface Scene {
   view: { position: Vec3; rotation: number[]; center: Vec3 };
   paused: boolean;
   showEdges: boolean;
+  showGrid: boolean;
 }
 
 /** An imported file. */
