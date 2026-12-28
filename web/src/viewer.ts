@@ -107,7 +107,10 @@ export class Viewer {
   readonly beforeRender: (() => void)[] = [];
   private readonly scene = new Scene();
   private readonly renderer: WebGPURenderer;
-  private readonly sun = new DirectionalLight(0xffffff, 2.6);
+  /** Casts the shadows. */
+  private readonly sun = new DirectionalLight(0xffffff, 0.9);
+  /** Follows the camera, so there is no dark side. */
+  private readonly headlight = new DirectionalLight(0xffffff, 1.7);
   private readonly contacts: Sprite;
   private readonly contactPoints = new InstancedBufferAttribute(new Float32Array(3 * MAX_CONTACTS), 3);
   private readonly centerMark = makeCenterMark();
@@ -123,10 +126,7 @@ export class Viewer {
     this.camera.up.set(0, 0, 1);
 
     this.scene.background = new Color(0xe9edf2);
-    this.scene.add(new AmbientLight(0xdfe8f5, 1.5));
-    const fill = new DirectionalLight(0xcfe0ff, 0.7);
-    fill.position.set(-1, 0.6, 0.5);
-    this.scene.add(fill, this.sun, this.sun.target);
+    this.scene.add(new AmbientLight(0xf2f5fa, 1.7), this.sun, this.sun.target, this.headlight);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0005;
@@ -174,6 +174,7 @@ export class Viewer {
       this.centerMark.position.copy(this.navigation.center);
       this.centerMark.scale.setScalar(this.pixelSize(this.navigation.center));
       this.camera.updateMatrixWorld();
+      this.headlight.position.set(-0.35, 0.45, 1).applyQuaternion(this.camera.quaternion);
       for (const body of this.bodies.values()) {
         body.sections.forEach((s) => updateSection(body, s));
         body.group.updateMatrix();
