@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "check": "tsc",
     "e2e": "esbuild test/e2e.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/e2e.js",
+    "inspect": "esbuild test/inspect.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/inspect.js",
     "split": "esbuild test/split.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/split.js",
     "shapes": "esbuild test/shapes.ts --bundle --platform=node --format=esm --external:occt-wasm --outdir=test/out --log-level=warning && node test/out/shapes.js",
     "models": "esbuild test/models.ts test/kernel-worker.ts --bundle --platform=node --format=esm --external:occt-wasm --outdir=test/out --log-level=warning && node test/out/models.js"

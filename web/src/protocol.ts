@@ -1,7 +1,7 @@
 // Messages exchanged between the main thread and the workers.
 
 import type { ItemMesh, Vec3 } from "./model.ts";
-import type { SavedMate, Scene } from "./scene.ts";
+import type { MateState, Scene } from "./scene.ts";
 
 /** How to divide an imported file into bodies. */
 export type Split = "whole" | "components" | "solids";
@@ -14,6 +14,10 @@ export interface RenderMesh {
   /** Linear color; four normalized components per vertex. */
   colors: Uint16Array;
   indices: Uint32Array;
+  /** Pairs of vertices. */
+  edges: Uint32Array;
+  /** Which part everything belongs to, see `rangesOf`. */
+  ranges: Uint32Array;
   transparent: boolean;
   /** It is visible from both sides. */
   surface: boolean;
@@ -27,9 +31,30 @@ export interface PartRef {
   matrix: number[];
 }
 
-export interface BodyPlan {
+/** An assembly, a component, or a solid. */
+export interface TreeNode {
   name: string;
+  parent: number | null;
+  /** Index of the part if this is a solid. */
+  part: number | null;
+}
+
+/** The contents of an imported file. */
+export interface SourceData {
+  name: string;
+  items: Map<number, ItemMesh>;
   parts: PartRef[];
+  /** The first one is the root, and the parents precede their children. */
+  tree: TreeNode[];
+  /** The chord deviation that has been used. */
+  tolerance: number;
+  /** Thickness of the layers that are displayed but do not collide. */
+  detailThickness: number;
+}
+
+export interface BodyPlan {
+  /** Indices of the parts. */
+  parts: number[];
   render: RenderMesh[];
 }
 
@@ -68,19 +93,16 @@ export type ImportEvent =
   | { type: "progress"; done: number; total: number; details: boolean }
   | {
       type: "bodies";
+      source: SourceData;
       bodies: BodyPlan[];
-      items: Map<number, ItemMesh>;
       extent: Extent;
-      /** The chord deviation that has been used. */
-      tolerance: number;
-      /** Thickness of the layers that are displayed but do not collide. */
-      detailThickness: number;
       /** Number of items that could not be processed. */
       failed: number;
       /** Number of items that lack some of their faces, so their mass and collisions may be wrong. */
       incomplete: number;
     }
-  | { type: "details"; body: number; render: RenderMesh[] }
+  /** The layers that do not collide; they belong to the parts that they are on. */
+  | { type: "details"; render: RenderMesh[] }
   | { type: "done" }
   | { type: "error"; message: string };
 
@@ -100,7 +122,7 @@ export interface Snapshot {
   /** See `World.state`; the mass is in grams. */
   bodies: Map<number, { state: number[]; mass: number }>;
   /** States of the mates; the bodies are given by their identifiers. */
-  mates: Map<number, SavedMate>;
+  mates: Map<number, MateState>;
   contacts: Float32Array;
 }
 
@@ -111,6 +133,8 @@ export interface PickHit {
   /** In the frame of the body. */
   point: Vec3;
   distance: number;
+  /** The part is cut there; the triangle is behind this point. */
+  onCut: boolean;
 }
 
 export type MateKind = "coaxial" | "coplanar" | "parallel" | "lock";
@@ -141,20 +165,35 @@ export interface PhysicsApi {
     at: [number, number],
   ): ({ id: number; origin: Vec3; mass: number } | null)[];
   removeBody(id: number): void;
+  /**
+   * Replaces a body with the ones made of the given groups of its parts, which continue its motion. The mates are given
+   * along with the group that they go to; the others are removed.
+   */
+  splitBody(
+    id: number,
+    items: Map<number, ItemMesh>,
+    groups: PartRef[][],
+    tolerance: number,
+    mates: [number, number][],
+  ): { id: number; origin: Vec3; mass: number }[];
   snapshot(): Snapshot;
   /**
    * Puts everything that was saved in place of the given bodies; returns the identifiers. If it fails, nothing
    * changes.
    */
-  restore(scene: Pick<Scene, "files" | "bodies" | "mates" | "contacts">, replaced: number[]): {
+  restore(scene: Pick<Scene, "sources" | "bodies" | "mates" | "contacts">, replaced: number[]): {
     bodies: { id: number; origin: Vec3 }[];
     mates: number[];
   };
   setFixed(id: number, fixed: boolean): void;
   setMass(id: number, mass: MassSpec): number;
-  /** Bodies that are not pickable are transparent to `raycast` and `pickUp`. */
-  setPickable(id: number, pickable: boolean): void;
+  /** What is transparent to the rays, for every part of the body: `HIDDEN`, or one bit for every cut of this part. */
+  setMasks(id: number, masks: Uint32Array): void;
+  /** The normals and the offsets of the planes; what is left is on the positive side. */
+  setCuts(planes: Float64Array): void;
   raycast(origin: Vec3, direction: Vec3): PickHit | null;
+  /** The same for several rays at once. */
+  probe(rays: [Vec3, Vec3][]): (PickHit | null)[];
   /** Takes the body that the ray hits by that point at once, before it moves. Tells whether it can be held. */
   pickUp(origin: Vec3, direction: Vec3): (PickHit & { held: boolean }) | null;
   moveGrab(target: Vec3): void;
@@ -183,6 +222,9 @@ export interface PhysicsStats {
   /** Mates that contradict something. */
   conflicts: number[];
 }
+
+export const HIDDEN = 2 ** 31;
+export const MAX_CUTS = 8;
 
 /** Limit on the number of bodies ever created, because the identifiers are not reused. */
 export const MAX_BODIES = 65536;

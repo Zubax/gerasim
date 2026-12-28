@@ -9,7 +9,9 @@
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
-    <main id="view"></main>
+    <main id="view">
+      <div id="labels"></div>
+    </main>
 
     <header id="toolbar" role="toolbar" aria-label="Tools">
       <div class="group" role="group" aria-labelledby="file-title">
@@ -29,6 +31,13 @@
           <button id="lock" data-icon="lock" title="Join in place (4)">Lock</button>
         </div>
       </div>
+      <div class="group" role="group" aria-labelledby="inspect-title">
+        <span id="inspect-title">Inspect</span>
+        <div>
+          <button id="measure" data-icon="measure" title="Measure distances and angles (5)">Measure</button>
+          <button id="cut" data-icon="cut" title="Cut the selected parts or everything (6)">Cut</button>
+        </div>
+      </div>
       <div class="group" role="group" aria-labelledby="simulation-title">
         <span id="simulation-title">Simulation</span>
         <div>
@@ -39,6 +48,7 @@
       <div class="group" role="group" aria-labelledby="view-title">
         <span id="view-title">View</span>
         <div>
+          <button id="edges" aria-pressed="true" data-icon="edges" title="Show edges (E)">Edges</button>
           <button id="fit" data-icon="fit" title="Fit all or the selected part (F)">Fit</button>
           <button id="help" data-icon="help" title="Controls (?)">Help</button>
         </div>
@@ -50,15 +60,25 @@
       <input id="scene-file" type="file" accept=".gerasim" hidden />
     </header>
 
-    <aside id="side" hidden>
-      <section>
+    <aside id="side">
+      <section id="part-section">
         <h2>Parts <span id="part-count"></span></h2>
         <ul id="parts"></ul>
       </section>
+      <section id="properties" hidden></section>
       <section id="mate-section" hidden>
         <h2>Mates</h2>
         <ul id="mates"></ul>
       </section>
+      <section id="cut-section" hidden>
+        <h2>Cuts</h2>
+        <ul id="cuts"></ul>
+      </section>
+      <section id="measurement-section" hidden>
+        <h2>Measurements</h2>
+        <ul id="measurements"></ul>
+      </section>
+      <div id="divider"></div>
     </aside>
 
     <div id="empty">

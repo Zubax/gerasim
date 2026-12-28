@@ -1,9 +1,11 @@
 // Imports one STEP file: reads its structure, distributes the tessellation over the kernel workers, and
 // assembles the results into bodies.
 
+import { borders } from "../features.ts";
 import type { MeshOptions } from "../kernel.ts";
 import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type NodeInfo, type Vec3 } from "../model.ts";
-import type { BodyPlan, Extent, ImportEvent, ImportRequest, RenderMesh, Split } from "../protocol.ts";
+import type { BodyPlan, Extent, ImportEvent, ImportRequest, PartRef, RenderMesh, Split, TreeNode } from "../protocol.ts";
+import { RANGE_SIZE } from "../render.ts";
 import init, { StepFile } from "../wasm/gerasim_wasm.js";
 import type { KernelInit, KernelJob, KernelReply } from "./kernel.ts";
 
@@ -13,6 +15,8 @@ const DETAIL_PORTION = 400_000;
 
 const { promise: kernelModule, resolve: setKernel } = Promise.withResolvers<WebAssembly.Module>();
 let file: StepFile;
+/** Name of the file without the extension. */
+let fileName: string;
 let model: ModelInfo;
 /** The largest scale of the instances of every item. */
 let scales: number[];
@@ -40,6 +44,7 @@ addEventListener("message", ({ data }: MessageEvent<ImportRequest>) => {
 });
 
 async function open(request: ImportRequest & { type: "open" }): Promise<void> {
+  fileName = request.file.name.replace(/\.[^.]*$/, "");
   const [text] = await Promise.all([request.file.arrayBuffer(), init()]);
   file = new StepFile(new Uint8Array(text));
   model = readModel();
@@ -52,11 +57,12 @@ async function open(request: ImportRequest & { type: "open" }): Promise<void> {
 
 function summarize(): void {
   const items = model.nodes.flatMap((node) => node.items.map((i) => model.items[i]!));
+  const assembly = readAssembly(() => true);
   send({
     type: "summary",
     summary: {
-      components: groups("components").length,
-      solids: groups("solids").length,
+      components: groups(assembly, "components").length,
+      solids: groups(assembly, "solids").length,
       faces: items.reduce((n, item) => n + (item.detail ? 0 : item.faces), 0),
       single: items.length < 2,
       tolerance: model.tolerance,
@@ -93,18 +99,15 @@ async function build({ split, tolerance, detailThickness }: ImportRequest & { ty
   }
   await run.primary;
   await promoteDetached(run);
-  const plan = groups(split);
   const meshes = run.meshes;
-  const bodies: BodyPlan[] = plan.map(({ name, members }) => ({
-    name,
-    parts: members
-      .filter((m) => meshes.has(m.item))
-      .map(({ item, node }) => ({
-        item,
-        surface: !model.items[item]!.solid,
-        matrix: model.nodes[node]!.placement,
-      })),
-    render: merge(members, meshes),
+  const assembly = readAssembly((item) => meshes.has(item));
+  const { members } = assembly;
+  const render = (parts: number[]) => merge(parts.map((part) => ({ ...members[part]!, part })), meshes, true);
+  const bodies: BodyPlan[] = groups(assembly, split).map((parts) => ({ parts, render: render(parts) }));
+  const parts = members.map(({ item, node }): PartRef => ({
+    item,
+    surface: !model.items[item]!.solid,
+    matrix: model.nodes[node]!.placement,
   }));
   const used = model.items.keys().filter((i) => !model.items[i]!.detail && meshes.has(i));
   const items = new Map([...used].map((i) => [i, meshes.get(i)!]));
@@ -112,9 +115,10 @@ async function build({ split, tolerance, detailThickness }: ImportRequest & { ty
   const incomplete = [...items].filter(([i, mesh]) => mesh.faceIds.length < model.items[i]!.faces).length;
   if (items.size === 0) throw new Error("no solids could be imported");
   const buffers = bodies.flatMap((b) => transferables(b.render));
-  send({ type: "bodies", bodies, items, extent: extent(bodies), tolerance, detailThickness, failed, incomplete }, buffers);
+  const source = { name: fileName, items, parts, tree: assembly.tree, tolerance, detailThickness };
+  send({ type: "bodies", source, bodies, extent: extent(bodies), failed, incomplete }, buffers);
 
-  await sendDetails(run, plan);
+  await sendDetails(run, bodies, members);
   run.stop();
   send({ type: "done" });
 }
@@ -154,27 +158,29 @@ async function promoteDetached(run: Run): Promise<void> {
 }
 
 /** Shows the details as they become available. */
-async function sendDetails(run: Run, plan: Group[]): Promise<void> {
+async function sendDetails(run: Run, bodies: BodyPlan[], members: Occurrence[]): Promise<void> {
   const key = (node: number, item: number) => `${node} ${item}`;
-  const owners = new Map(plan.flatMap((g, i) => g.members.map((m) => [key(m.node, m.item), i])));
+  const partOf = new Map(members.map((m, part) => [key(m.node, m.item), part]));
+  const bodyOf = new Map(bodies.flatMap(({ parts }, body) => parts.map((part) => [part, body])));
   const occurrences = Map.groupBy(
-    model.hosts.map(([node, item, ...host]) => ({ node, item, body: owners.get(key(...host)) ?? 0 })),
+    model.hosts.map(([node, item, ...host]) => ({ node, item, part: partOf.get(key(...host)) ?? 0 })),
     (o) => o.item,
   );
 
   let pending = new Map<number, Member[]>();
   let triangles = 0;
   const flush = () => {
-    for (const [body, members] of pending) {
-      const render = merge(members, run.meshes);
-      if (render.length) send({ type: "details", body, render }, transferables(render));
+    for (const members of pending.values()) {
+      const render = merge(members, run.meshes, false);
+      if (render.length) send({ type: "details", render }, transferables(render));
     }
     pending = new Map();
     triangles = 0;
   };
   for await (const items of run.details()) {
     for (const item of items) {
-      for (const { body, ...member } of occurrences.get(item) ?? []) {
+      for (const member of occurrences.get(item) ?? []) {
+        const body = bodyOf.get(member.part)!;
         const list = pending.get(body) ?? [];
         list.push(member);
         pending.set(body, list);
@@ -186,55 +192,82 @@ async function sendDetails(run: Run, plan: Group[]): Promise<void> {
   flush();
 }
 
-interface Member {
+/** A solid at its place. */
+interface Occurrence {
   node: number;
   item: number;
 }
 
-interface Group {
-  name: string;
-  members: Member[];
+/** Something to be displayed, and the part that it belongs to. */
+interface Member extends Occurrence {
+  part: number;
 }
 
-/** Divides the model into bodies. */
-function groups(split: Split): Group[] {
-  const members = (node: number): Member[] =>
-    model.nodes[node]!.items.filter((i) => !model.items[i]!.detail).map((item) => ({ node, item }));
-  const all = model.nodes.keys().toArray();
-  if (split === "whole") {
-    return [{ name: model.nodes[0]!.name, members: all.flatMap(members) }];
+interface Assembly {
+  tree: TreeNode[];
+  /** For every node of the tree: whether this is a solid of the parent rather than a component. */
+  own: boolean[];
+  /** The parts. */
+  members: Occurrence[];
+}
+
+/** Finds the structure that the user is going to see, without the levels that have nothing to divide. */
+function readAssembly(isPresent: (item: number) => boolean): Assembly {
+  interface Draft {
+    name: string;
+    children: Draft[];
+    member: Occurrence | null;
+    own: boolean;
   }
-  if (split === "solids") {
-    return all.flatMap((n) => members(n).map((m) => ({ name: model.nodes[n]!.name, members: [m] })));
+  const drafts = model.nodes.map(({ name }): Draft => ({ name, children: [], member: null, own: false }));
+  const roots: Draft[] = [];
+  model.nodes.forEach(({ parent }, i) => (parent === null ? roots : drafts[parent]!.children).push(drafts[i]!));
+  // The parents come first, so go backwards.
+  for (let i = drafts.length - 1; i >= 0; i--) {
+    const draft = drafts[i]!;
+    // The components without solids that collide, such as sketches, do not count.
+    const components = draft.children.filter((c) => c.member || c.children.length);
+    const items = model.nodes[i]!.items.filter((item) => !model.items[item]!.detail && isPresent(item));
+    const solids = items.map((item, k): Draft => {
+      const name = model.items[item]!.name || (items.length > 1 ? `Solid ${k + 1}` : "");
+      return { name, children: [], member: { node: i, item }, own: true };
+    });
+    const several = components.length > 0 && solids.length > 1;
+    draft.children = several ? [{ name: "Solids", children: solids, member: null, own: false }, ...components] : [...solids, ...components];
+    if (draft.children.length === 1) {
+      const [child] = draft.children as [Draft];
+      if (!child.own && child.name !== draft.name) draft.name += ` · ${child.name}`;
+      [draft.children, draft.member] = [child.children, child.member];
+    }
   }
-  const children = new Map<number | null, number[]>();
-  // The parents come first. The components without solids that collide, such as sketches, do not count.
-  const filled = all.map((node) => members(node).length > 0);
-  for (let i = filled.length - 1; i > 0; i--) {
-    const { parent } = model.nodes[i]!;
-    if (filled[i] && parent !== null) filled[parent] = true;
-  }
-  model.nodes.forEach((node, i) => {
-    if (!filled[i]) return;
-    const list = children.get(node.parent) ?? [];
-    list.push(i);
-    children.set(node.parent, list);
+  const filled = roots.filter((r) => r.member || r.children.length);
+  const root = filled.length === 1 ? filled[0]! : { name: "", children: filled, member: null, own: false };
+  root.name = fileName;
+  const assembly: Assembly = { tree: [], own: [], members: [] };
+  const add = ({ name, children, member, own }: Draft, parent: number | null) => {
+    const part = member && assembly.members.push(member) - 1;
+    const index = assembly.tree.push({ name, parent, part }) - 1;
+    assembly.own.push(own);
+    children.forEach((c) => add(c, index));
+  };
+  add(root, null);
+  return assembly;
+}
+
+/** Divides the parts into bodies. */
+function groups({ tree, own, members }: Assembly, split: Split): number[][] {
+  if (split === "whole") return [[...members.keys()]];
+  if (split === "solids") return [...members.keys()].map((i) => [i]);
+  const top = tree.keys().filter((i) => tree[i]!.parent === 0).toArray();
+  // This is a component made of several solids.
+  if (top.every((i) => own[i])) return [[...members.keys()]];
+  const owner: number[] = [];
+  const parts = new Map(top.map((i): [number, number[]] => [i, []]));
+  tree.forEach(({ parent, part }, i) => {
+    owner[i] = parent ? owner[parent]! : i;
+    if (part !== null) parts.get(owner[i]!)!.push(part);
   });
-  // Skip the levels that have nothing to divide. An assembly may have solids of its own next to the components.
-  let level = children.get(null)!;
-  let own: number[] = [];
-  while (level.length === 1 && !own.length && children.has(level[0]!)) {
-    if (members(level[0]!).length) own = level;
-    level = children.get(level[0]!)!;
-  }
-  const collect = (node: number): Member[] => [
-    ...members(node),
-    ...(children.get(node) ?? []).flatMap(collect),
-  ];
-  const group = (node: number, members: Member[]): Group => ({ name: model.nodes[node]!.name, members });
-  return [...own.map((n) => group(n, members(n))), ...level.map((n) => group(n, collect(n)))].filter(
-    (g) => g.members.length > 0,
-  );
+  return [...parts.values()];
 }
 
 function extent(bodies: BodyPlan[]): Extent {
@@ -272,18 +305,21 @@ function determinant([a, b, c, , d, e, f, , g, h, i]: number[]): number {
 }
 
 /** Combines the items into as few meshes as possible to reduce the number of draw calls. */
-function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
+function merge(members: Member[], meshes: Map<number, ItemMesh>, withEdges: boolean): RenderMesh[] {
   const out: RenderMesh[] = [];
+  /** The ones whose edges are drawn already. */
+  const outlined = new Set<Member>();
   const available = members.filter(({ item }) => meshes.has(item));
   for (const [transparent, surface] of [[false, false], [false, true], [true, false], [true, true]] as const) {
     const chosen = available
       .filter(({ item }) => !model.items[item]!.solid === surface)
-      .map(({ node, item }) => {
+      .map((member) => {
+        const { node, item, part } = member;
         const mesh = meshes.get(item)!;
         const colors = faceColors(model.items[item]!, mesh, item, model.nodes[node]!);
         const faces = [...colors.keys()].filter((f) => colors[f]![3] < 0.99 === transparent);
         const size = (f: number) => (mesh.faceStarts[f + 1]! - mesh.faceStarts[f]!) * 3;
-        return { node, mesh, colors, faces, indices: faces.reduce((n, f) => n + size(f), 0) };
+        return { member, node, part, mesh, colors, faces, indices: faces.reduce((n, f) => n + size(f), 0) };
       })
       .filter((c) => c.faces.length > 0);
     if (chosen.length === 0) continue;
@@ -292,8 +328,16 @@ function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
     const normals = new Int8Array(vertices * 4);
     const colors = new Uint16Array(vertices * 4);
     const indices = new Uint32Array(chosen.reduce((n, c) => n + c.indices, 0));
-    let [v, t] = [0, 0];
-    for (const c of chosen) {
+    const outlines = chosen.map(({ member }) => {
+      if (!withEdges || outlined.has(member)) return new Uint32Array();
+      outlined.add(member);
+      return outline(member.item, meshes.get(member.item)!);
+    });
+    const edges = new Uint32Array(outlines.reduce((n, o) => n + o.length, 0));
+    const ranges = new Uint32Array(chosen.length * RANGE_SIZE);
+    let [v, t, e] = [0, 0, 0];
+    for (const [k, c] of chosen.entries()) {
+      const start = [v, t, e];
       const matrix = model.nodes[c.node]!.placement;
       const mirrored = determinant(matrix) < 0;
       const { positions: p, normals: n } = c.mesh;
@@ -317,11 +361,22 @@ function merge(members: Member[], meshes: Map<number, ItemMesh>): RenderMesh[] {
         // The outer side is defined by the order of the vertices.
         if (mirrored) for (let i = start; i < t; i += 3) indices.subarray(i, i + 3).reverse();
       }
+      for (const i of outlines[k]!) edges[e++] = v + i;
       v += count;
+      ranges.set([c.part, start[0]!, v, start[1]!, t, start[2]!, e], k * RANGE_SIZE);
     }
-    out.push({ positions, normals, colors, indices, transparent, surface });
+    out.push({ positions, normals, colors, indices, edges, ranges, transparent, surface });
   }
   return out;
+}
+
+/** The items may occur many times. */
+const outlineCache = new Map<number, { mesh: ItemMesh; edges: Uint32Array<ArrayBuffer> }>();
+
+function outline(item: number, mesh: ItemMesh): Uint32Array<ArrayBuffer> {
+  let entry = outlineCache.get(item);
+  if (entry?.mesh !== mesh) outlineCache.set(item, (entry = { mesh, edges: borders(mesh) }));
+  return entry.edges;
 }
 
 /** Colors of the faces of an occurrence of the item in the order of the mesh. */
@@ -342,7 +397,7 @@ function linear(c: Color): number[] {
 }
 
 function transferables(meshes: RenderMesh[]): Transferable[] {
-  return meshes.flatMap((m) => [m.positions, m.normals, m.colors, m.indices].map((a) => a.buffer));
+  return meshes.flatMap((m) => [m.positions, m.normals, m.colors, m.indices, m.edges, m.ranges].map((a) => a.buffer));
 }
 
 /** Tessellation of the whole model with the given accuracy. */

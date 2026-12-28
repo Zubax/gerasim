@@ -1,0 +1,230 @@
+// The tool that measures distances and angles, and the list of what has been measured.
+
+import { Vector3 } from "three/webgpu";
+import { type Source, bodyDisturbed, structureChanged, viewer } from "./app.ts";
+import { showFace } from "./faces.ts";
+import { type Mark, makeMark } from "./marks.ts";
+import { type Measurement, formatMeasurement, measure, measureOne } from "./measure.ts";
+import type { Vec3 } from "./model.ts";
+import { type Anchor, moveShape, snap, sourceMatrix } from "./snapping.ts";
+import { type Tool, isActive, latest, useTool } from "./tools.ts";
+import { byId, el, iconButton, prompt, toast } from "./ui.ts";
+import { subtract } from "./model.ts";
+import { angleBetween } from "./features.ts";
+
+interface Entry {
+  /** The second one is missing if this is the size of a feature. */
+  anchors: [Anchor] | [Anchor, Anchor];
+  mark: Mark;
+  /** The text in the view. */
+  label: HTMLElement;
+  row: HTMLLIElement;
+  /** Where the text is, in the world. */
+  at: Vector3;
+  /** To find out if anything has moved. */
+  state: string;
+}
+
+const entries = new Set<Entry>();
+const HOVER = 0xe08600;
+const PICKED = 0x2f6fed;
+const COLOR = 0x7a1fa2;
+/** Points on the arc that shows an angle. */
+const ARC_POINTS = 24;
+
+const isPresent = ({ source, part }: Anchor) => source.owners[part] !== undefined;
+const isShown = (a: Anchor) => isPresent(a) && a.source.opacity[a.part]! > 0;
+
+/** Shows the feature on its body. */
+function showAnchor(anchor: Anchor, color: number): () => void {
+  const { source, part, shape, lines, face } = anchor;
+  const body = source.owners[part]!;
+  const mark = makeMark(color);
+  // The body may be moving.
+  mark.object.position.set(...body.origin);
+  viewer.bodies.get(body.id)!.group.add(mark.object);
+  const dots = shape.kind === "point" ? [shape.point] : shape.kind === "circle" ? [shape.point] : [];
+  mark.set(lines, dots);
+  const clear = [() => mark.dispose()];
+  if (face !== undefined) clear.push(showFace(body, part, face, color));
+  viewer.invalidate();
+  return () => {
+    clear.forEach((f) => f());
+    viewer.invalidate();
+  };
+}
+
+function compute([a, b]: Entry["anchors"]): Measurement | null {
+  const [first, second] = [a, b].map((x) => x && moveShape(x.shape, sourceMatrix(x.source.owners[x.part]!)));
+  return second ? measure(first!, second) : measureOne(first!);
+}
+
+/** Starts or stops the tool. */
+export function toggleMeasuring(): void {
+  if (tool && isActive(tool)) return useTool(null);
+  tool = makeTool();
+  useTool(tool);
+  prompt(HINT);
+}
+
+const HINT = "Click a corner, an edge, an axis, or a flat face";
+let tool: Tool | null = null;
+
+function makeTool(): Tool {
+  let first: { anchor: Anchor; clear: () => void } | null = null;
+  let hovered: { anchor: Anchor; clear: () => void } | null = null;
+  const leave = () => {
+    hovered?.clear();
+    hovered = null;
+  };
+  const describe = (anchor: Anchor): string => {
+    const own = compute([anchor]);
+    const size = own && `${anchor.shape.kind === "circle" || anchor.name === "Axis" ? "⌀ " : ""}${formatMeasurement(own)}`;
+    return [anchor.name, size].filter(Boolean).join(" ");
+  };
+  const show = (anchor: Anchor | null) => {
+    if (!first) return prompt(anchor ? describe(anchor) : HINT);
+    if (!isPresent(first.anchor)) return;
+    if (!anchor) return prompt(`${describe(first.anchor)} · click the other feature, or the same one for its size`);
+    const result = isSame(first.anchor, anchor) ? compute([anchor]) : compute([first.anchor, anchor]);
+    prompt([`${describe(first.anchor)} – ${describe(anchor)}`, result && formatMeasurement(result)].filter(Boolean).join(": "));
+  };
+  const self: Tool = {
+    button: "measure",
+    hover: latest(async (x, y) => {
+      const anchor = await snap(x, y);
+      leave();
+      if (!isActive(self) || (anchor && !isPresent(anchor))) return;
+      if (anchor) hovered = { anchor, clear: showAnchor(anchor, HOVER) };
+      show(anchor);
+    }),
+    async click(x, y) {
+      const anchor = await snap(x, y);
+      if (!isActive(self) || !anchor || !isPresent(anchor)) return;
+      if (!first || !isPresent(first.anchor)) {
+        first?.clear();
+        first = { anchor, clear: showAnchor(anchor, PICKED) };
+        return show(null);
+      }
+      const anchors: Entry["anchors"] = isSame(first.anchor, anchor) ? [anchor] : [first.anchor, anchor];
+      if (compute(anchors)) addMeasurement(anchors);
+      else toast(`${anchor.name} has no size`, "info");
+      first.clear();
+      first = null;
+      show(null);
+    },
+    stop() {
+      leave();
+      first?.clear();
+      first = null;
+    },
+  };
+  return self;
+}
+
+function isSame(a: Anchor, b: Anchor): boolean {
+  return a.source === b.source && a.part === b.part && JSON.stringify(a.shape) === JSON.stringify(b.shape);
+}
+
+export function addMeasurement(anchors: Entry["anchors"]): void {
+  const mark = makeMark(COLOR, 2);
+  viewer.add(mark.object);
+  const label = el("div", { className: "label" });
+  byId("labels").append(label);
+  const row = el("li");
+  byId("measurements").append(row);
+  const entry: Entry = { anchors, mark, label, row, at: new Vector3(), state: "" };
+  entries.add(entry);
+  row.append(
+    el("span", { className: "name" }),
+    iconButton("remove", "", "Remove", () => remove(entry)),
+    el("span", { className: "notes" }),
+  );
+  row.onclick = () => viewer.fit(anchors.flatMap(({ source, part }) => viewer.boxes(source.owners[part]!.id, new Set([part]))));
+  update(entry);
+  updateSection();
+}
+
+function remove(entry: Entry): void {
+  entry.mark.dispose();
+  entry.label.remove();
+  entry.row.remove();
+  entries.delete(entry);
+  viewer.invalidate();
+  updateSection();
+}
+
+export function removeMeasurements(): void {
+  entries.forEach(remove);
+}
+
+function updateSection(): void {
+  byId("measurement-section").hidden = entries.size === 0;
+}
+
+/** The bodies may have moved. */
+function update(entry: Entry): void {
+  const { anchors, mark, label, row, at } = entry;
+  const shown = anchors.every(isShown);
+  mark.object.visible = shown;
+  label.hidden = !shown;
+  if (!anchors.every(isPresent)) return;
+  const state = anchors.map((a) => sourceMatrix(a.source.owners[a.part]!).elements.join()).join();
+  if (state === entry.state) return;
+  entry.state = state;
+  const result = compute(anchors)!;
+  const text = `${anchors.length === 1 && isRound(anchors[0]) ? "⌀ " : ""}${formatMeasurement(result)}`;
+  label.textContent = row.querySelector(".name")!.textContent = text;
+  row.querySelector(".notes")!.textContent = [anchors.map((a) => a.name).join(" – "), ...result.notes].join(" · ");
+  const [span, corner] = [result.span, result.corner];
+  const arc = corner ? arcOf(corner) : [];
+  mark.set([...(span ? [span] : []), ...(corner ? [[corner[1], corner[0], corner[2]], arc] : [])], span ?? []);
+  const middle = arc[arc.length >> 1] ?? (span && span[0].map((x, k) => (x + span[1][k]!) / 2)) ?? compute1(anchors[0]);
+  at.set(...(middle as Vec3));
+}
+
+const isRound = (a: Anchor) => a.shape.kind === "circle" || (a.shape.kind === "line" && a.shape.radius !== undefined);
+
+function compute1(a: Anchor): Vec3 {
+  return moveShape(a.shape, sourceMatrix(a.source.owners[a.part]!)).point;
+}
+
+/** An arc between the sides of the angle, half as far from the vertex as their ends. */
+function arcOf([vertex, from, to]: [Vec3, Vec3, Vec3]): Vec3[] {
+  const [u, v] = [subtract(from, vertex), subtract(to, vertex)];
+  const angle = angleBetween(u, v);
+  return Array.from({ length: ARC_POINTS + 1 }, (_, i) => {
+    const t = i / ARC_POINTS;
+    const [a, b] = [Math.sin((1 - t) * angle) / Math.sin(angle), Math.sin(t * angle) / Math.sin(angle)];
+    return vertex.map((c, k) => c + 0.5 * (u[k]! * a + v[k]! * b)) as Vec3;
+  });
+}
+
+/** Moves the texts along with what they are about. */
+viewer.beforeRender.push(() => {
+  const { width, height } = viewer.canvas.getBoundingClientRect();
+  for (const entry of entries) {
+    update(entry);
+    if (entry.label.hidden) continue;
+    const p = entry.at.clone().project(viewer.camera);
+    entry.label.style.visibility = p.z < 1 && p.z > -1 ? "" : "hidden";
+    entry.label.style.translate = `calc(${((p.x + 1) / 2) * width}px - 50%) calc(${((1 - p.y) / 2) * height}px - 50%)`;
+  }
+});
+
+structureChanged.connect(() => {
+  for (const entry of entries) if (!entry.anchors.every(isPresent)) remove(entry);
+});
+bodyDisturbed.connect(() => tool && isActive(tool) && tool.stop());
+
+export function saveMeasurements(indexOf: (source: Source) => number) {
+  return [...entries].map(({ anchors }) => anchors.map(({ source, ...rest }) => ({ ...rest, source: indexOf(source) })));
+}
+
+export type SavedMeasurements = ReturnType<typeof saveMeasurements>;
+
+export function restoreMeasurements(saved: SavedMeasurements, sources: Source[]): void {
+  for (const anchors of saved) {
+    addMeasurement(anchors.map((a) => ({ ...a, source: sources[a.source]! })) as Entry["anchors"]);
+  }
+}

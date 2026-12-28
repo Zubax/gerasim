@@ -3,8 +3,11 @@
 
 import { readFileSync } from "node:fs";
 import { OcctKernel, type ShapeHandle } from "occt-wasm";
+import { borders, featuresOf } from "../src/features.ts";
 import { tessellate } from "../src/kernel.ts";
-import { fitSurface, type ItemMesh, type ModelInfo } from "../src/model.ts";
+import { type Shape, formatMeasurement, measure, measureOne } from "../src/measure.ts";
+import { fitSurface, type ItemMesh, type ModelInfo, type Vec3 } from "../src/model.ts";
+import { slice } from "../src/section.ts";
 import { StepFile, World, initSync } from "../src/wasm/gerasim_wasm.js";
 
 initSync({ module: readFileSync("src/wasm/gerasim_wasm_bg.wasm") });
@@ -66,5 +69,91 @@ for (const r of [0.5, 1.5, 3, 10, 30]) {
     const height = world.state(b)[2]! + world.origin(b)[2]!;
     check(Math.abs(height) < 0.01, `a pin of ${2 * r} mm with a clearance of ${clearance} enters: ${height.toFixed(4)}`);
   }
+}
+
+// Features that the measurements snap to.
+const counts = (mesh: ItemMesh) => {
+  const { edges, corners } = featuresOf(mesh);
+  const of = (kind: string) => edges.filter((e) => e.kind === kind).length;
+  return [corners.length, of("line"), of("arc"), of("curve")].join();
+};
+const cube = cad.makeBox(20, 20, 10);
+/** The edges along one of the axes. */
+const edgesAlong = (shape: ShapeHandle, axis: number) =>
+  cad.getSubShapes(shape, "edge").filter((e) => {
+    const { xmin, ymin, zmin, xmax, ymax, zmax } = cad.getBoundingBox(e);
+    const size = [xmax - xmin, ymax - ymin, zmax - zmin];
+    return size.every((x, k) => (k === axis ? x > 1 : x < 0.1));
+  });
+const vertical = edgesAlong(cube, 2).slice(0, 1);
+const hollow = cad.cut(cube, cad.translate(cad.makeCylinder(4, 20), 10, 10, -1));
+for (const [name, shape, expected] of [
+  ["a box", cube, "8,12,0,0"],
+  ["a box with a fillet", cad.fillet(cube, vertical, 3), "10,13,2,0"],
+  ["a box with a chamfer", cad.chamfer(cube, vertical, 3), "10,15,0,0"],
+  ["a box with a hole", hollow, "8,12,2,0"],
+  ["a cylinder", cad.makeCylinder(5, 10), "0,0,2,0"],
+] as const) {
+  const { mesh } = await load(shape);
+  check(counts(mesh) === expected, `${name} has these corners, lines, arcs, and curves: ${counts(mesh)}`);
+}
+const drilled = (await load(hollow)).mesh;
+const [circle] = featuresOf(drilled).edges.filter((e) => e.kind === "arc");
+const isExact = Math.abs(circle!.radius - 4) < 1e-3 && Math.hypot(circle!.center[0] - 10, circle!.center[1] - 10) < 1e-3;
+check(isExact && Math.abs(circle!.length - 8 * Math.PI) < 1e-2, `the hole has a radius of ${circle!.radius.toFixed(4)}`);
+const seams = borders(drilled).length / 2;
+check(seams > 12, `the edges consist of ${seams} pieces`);
+
+// Relations between the features.
+const point = (...p: Vec3): Shape => ({ kind: "point", point: p });
+const line = (from: Vec3, direction: Vec3): Shape => ({ kind: "line", point: from, direction });
+const plane = (from: Vec3, direction: Vec3): Shape => ({ kind: "plane", point: from, direction });
+const slope = Math.SQRT1_2;
+for (const [name, a, b, distance, angle] of [
+  ["points", point(0, 0, 0), point(3, 4, 0), 5, undefined],
+  ["a point and a line", point(0, 5, 7), line([0, 0, 0], [0, 0, 1]), 5, undefined],
+  ["a point and a plane", point(1, 2, 7), plane([0, 0, 3], [0, 0, -1]), 4, undefined],
+  ["parallel lines", line([0, 0, 0], [0, 0, 1]), line([3, 0, 9], [0, 0, -1]), 3, undefined],
+  ["skew lines", line([0, 0, 0], [1, 0, 0]), line([5, 5, 2], [0, 1, 0]), 2, 90],
+  ["lines that meet", line([0, 0, 0], [1, 0, 0]), line([0, 0, 0], [slope, slope, 0]), undefined, 45],
+  ["parallel planes", plane([0, 0, 0], [0, 0, 1]), plane([5, 5, 6], [0, 0, -1]), 6, undefined],
+  ["planes at an angle", plane([0, 0, 0], [0, 0, 1]), plane([5, 5, 6], [0, slope, slope]), undefined, 45],
+  ["a line along a plane", line([0, 0, 4], [1, 0, 0]), plane([5, 5, 0], [0, 0, 1]), 4, undefined],
+  ["a line across a plane", line([0, 0, 4], [0, slope, slope]), plane([5, 5, 0], [0, 0, 1]), undefined, 45],
+] as const) {
+  const near = (x: number | undefined, y: number | undefined) => (x === undefined || y === undefined ? x === y : Math.abs(x - y) < 1e-6);
+  for (const m of [measure(a, b), measure(b, a)]) {
+    const degrees = m.angle === undefined ? undefined : (m.angle * 180) / Math.PI;
+    const isFinite = [...(m.corner ?? []), ...(m.span ?? [])].flat().every(Number.isFinite);
+    check(near(m.distance, distance) && near(degrees, angle) && isFinite, `${name}: ${formatMeasurement(m)}`);
+  }
+}
+check(measureOne({ kind: "circle", point: [0, 0, 0], direction: [0, 0, 1], radius: 2, length: 4 * Math.PI })!.distance === 4, "size of a circle");
+
+// Areas of the surfaces that appear where solids are cut.
+const area = ({ positions: p, indices }: ReturnType<typeof slice>) => {
+  let sum = 0;
+  for (let i = 0; i < indices.length; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => p.slice(indices[i + k]! * 3, indices[i + k]! * 3 + 3)) as [number[], number[], number[]];
+    const [u, v] = [b.map((x, k) => x - a[k]!), c.map((x, k) => x - a[k]!)] as [number[], number[]];
+    sum += 0.5 * Math.hypot(u[1]! * v[2]! - u[2]! * v[1]!, u[2]! * v[0]! - u[0]! * v[2]!, u[0]! * v[1]! - u[1]! * v[0]!);
+  }
+  return sum;
+};
+const cavity = cad.cut(cube, cad.translate(cad.makeTorus(6, 2), 10, 10, 5));
+for (const [name, shape, normal, offset, expected] of [
+  ["a drilled box across the hole", hollow, [0, 0, 1], -5, 400 - 16 * Math.PI],
+  ["the same from the other side", hollow, [0, 0, -1], 5, 400 - 16 * Math.PI],
+  ["a drilled box along the hole", hollow, [1, 0, 0], -10, 120],
+  ["a drilled box at its face", hollow, [0, 0, -1], 10, 0],
+  ["an island in a cavity", cavity, [0, 0, 1], -5, 400 - 48 * Math.PI],
+  ["a sloped cut", cube, [slope, 0, slope], -10 * Math.SQRT2 + 5 * slope, 200 * Math.SQRT2],
+  ["a sphere", cad.makeSphere(10), [0.6, 0, 0.8], 0, 100 * Math.PI],
+  ["a torus along its plane", cad.makeTorus(10, 3), [0, 0, 1], 0, Math.PI * (169 - 49)],
+] as const) {
+  const { mesh } = await load(shape);
+  const result = slice(mesh, [...normal], offset);
+  const found = area(result);
+  check(Math.abs(found - expected) <= 0.01 * expected + 1e-3, `${name}: ${found.toFixed(2)} mm², expected ${expected.toFixed(2)}`);
 }
 process.exit(failed ? 1 : 0);

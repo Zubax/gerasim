@@ -5,6 +5,7 @@
   --panel: rgb(255 255 255 / 92%);
   --accent: #2f6fed;
   --toolbar: 76px;
+  --side: 270px;
   font: 14px/1.4 system-ui, sans-serif;
   color: var(--ink);
 }
@@ -25,7 +26,8 @@ body {
 
 #view {
   position: fixed;
-  inset: var(--toolbar) 0 0;
+  inset: var(--toolbar) 0 0 var(--side);
+  overflow: hidden;
 }
 
 #view canvas {
@@ -80,8 +82,8 @@ button:disabled {
   cursor: default;
 }
 
-#side,
 #prompt,
+#menu,
 .toast,
 dialog {
   border: 1px solid var(--line);
@@ -171,16 +173,42 @@ dialog {
 
 #side {
   position: fixed;
-  top: calc(var(--toolbar) + 12px);
-  right: 12px;
-  width: 270px;
-  max-height: calc(100vh - var(--toolbar) - 50px);
-  overflow-y: auto;
-  padding: 10px;
+  inset: var(--toolbar) auto 0 0;
+  width: var(--side);
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  background: white;
+}
+
+#side section {
+  flex: none;
+  max-height: 35%;
+  overflow: auto;
+  padding: 8px;
 }
 
 #side section + section {
-  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+#side #part-section {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+#side h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#divider {
+  position: absolute;
+  inset: 0 -4px 0 auto;
+  width: 8px;
+  cursor: col-resize;
 }
 
 #part-count {
@@ -189,7 +217,7 @@ dialog {
 }
 
 #side ul {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -198,23 +226,103 @@ dialog {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
-  padding: 5px 6px;
-  border-radius: 6px;
-  content-visibility: auto;
-  contain-intrinsic-height: 30px;
-}
-
-#parts li {
+  gap: 2px 5px;
+  padding: 2px 4px;
+  border-radius: 5px;
   cursor: pointer;
 }
 
-#parts li:hover {
+#side li:hover {
   background: #eef2f7;
 }
 
-#parts li.selected {
-  background: #e3ecfd;
+#side li.selected {
+  background: #dce8fd;
+}
+
+#side li button {
+  display: flex;
+  align-items: center;
+  padding: 2px 5px;
+  font-size: 12px;
+}
+
+#side li .icon {
+  width: 16px;
+  height: 16px;
+}
+
+#parts li {
+  flex-wrap: nowrap;
+  padding-left: calc(4px + var(--level) * 14px);
+  user-select: none;
+  content-visibility: auto;
+  contain-intrinsic-height: 24px;
+}
+
+#parts li > .icon {
+  flex: none;
+  color: #7d8ca0;
+}
+
+#parts li.body > .icon {
+  color: var(--accent);
+}
+
+#parts li.inner {
+  color: #46525f;
+}
+
+#parts li.off .name {
+  color: #a5afbb;
+}
+
+#parts li.fixed .name::after {
+  content: " (fixed)";
+  color: var(--muted);
+}
+
+#side li .twisty,
+#side li .eye {
+  flex: none;
+  padding: 1px;
+  border-color: transparent;
+  background: none;
+}
+
+#side li .twisty {
+  width: 14px;
+  justify-content: center;
+  color: var(--muted);
+}
+
+/* The space is reserved, so that the names are aligned. */
+#side li .twisty[hidden] {
+  display: flex !important;
+  visibility: hidden;
+}
+
+.twisty::before {
+  content: "▸";
+}
+
+.twisty[aria-expanded="true"]::before {
+  content: "▾";
+}
+
+#side li .eye {
+  visibility: hidden;
+  color: var(--muted);
+}
+
+#side li:hover .eye,
+#side li.selected .eye,
+#side li.off .eye {
+  visibility: visible;
+}
+
+#side li .eye[aria-pressed="true"] {
+  color: #c4ccd6;
 }
 
 .name {
@@ -225,36 +333,58 @@ dialog {
   white-space: nowrap;
 }
 
-.mass {
+.mass,
+.notes {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
-.actions {
-  display: none;
+.notes {
   flex-basis: 100%;
-  gap: 4px;
-}
-
-li.selected .actions {
-  display: flex;
-}
-
-#side li button {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px 2px 5px;
   font-size: 12px;
 }
 
-#side li .icon {
+.actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.actions button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px 3px 6px;
+  font-size: 12px;
+}
+
+.actions .icon {
   width: 16px;
   height: 16px;
 }
 
-#mates .name {
-  flex-basis: 100%;
+.mass-field,
+.opacity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.mass-field span:first-child,
+.opacity span:first-child {
+  width: 52px;
+  color: var(--muted);
+}
+
+.mass-field input {
+  width: 100px;
+}
+
+.opacity input {
+  flex: 1;
+  min-width: 60px;
+  accent-color: var(--accent);
 }
 
 #mates li.conflict::after {
@@ -263,18 +393,72 @@ li.selected .actions {
   color: #b3261e;
 }
 
-.edit {
+#side .edit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   flex-basis: 100%;
   color: var(--muted);
 }
 
 .edit input {
-  width: 90px;
+  width: 84px;
+}
+
+#labels .label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #7a1fa2;
+  color: white;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+#menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 200px;
+  padding: 5px;
+  background: white;
+}
+
+#menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+}
+
+#menu button:hover {
+  background: #e3ecfd;
+}
+
+#menu kbd {
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+}
+
+#menu hr {
+  margin: 4px 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+
+#menu .opacity {
+  margin: 2px 8px 6px;
 }
 
 #empty {
   position: fixed;
-  inset: 0;
+  inset: 0 0 0 var(--side);
   display: grid;
   place-content: center;
   text-align: center;
@@ -290,7 +474,7 @@ li.selected .actions {
 #prompt {
   position: fixed;
   bottom: 44px;
-  left: 50%;
+  left: calc(50% + var(--side) / 2);
   translate: -50%;
   padding: 8px 14px;
 }
@@ -298,7 +482,7 @@ li.selected .actions {
 #status {
   position: fixed;
   bottom: 10px;
-  left: 14px;
+  left: calc(var(--side) + 14px);
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -308,7 +492,7 @@ li.selected .actions {
 #toasts {
   position: fixed;
   bottom: 34px;
-  left: 12px;
+  left: calc(var(--side) + 12px);
   display: flex;
   flex-direction: column;
   gap: 6px;

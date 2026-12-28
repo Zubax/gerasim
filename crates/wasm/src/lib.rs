@@ -23,6 +23,7 @@ struct NodeInfo<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ItemInfo<'a> {
+    name: &'a str,
     solid: bool,
     shapes: u32,
     faces: u32,
@@ -115,6 +116,7 @@ impl StepFile {
                 .items
                 .iter()
                 .map(|i| ItemInfo {
+                    name: &i.name,
                     solid: i.solid,
                     shapes: i.shapes,
                     faces: i.faces,
@@ -146,6 +148,8 @@ pub struct Hit {
     pub distance: f64,
     pub part: u32,
     pub triangle: u32,
+    /// This is where the part is cut; the triangle is behind this point.
+    pub on_cut: bool,
     point: V3,
 }
 
@@ -172,6 +176,7 @@ fn d3(v: &[f64]) -> D3 {
 pub struct World {
     sim: Sim,
     parts: Vec<Part>,
+    groups: Vec<Vec<Part>>,
 }
 
 #[wasm_bindgen]
@@ -280,9 +285,28 @@ impl World {
         self.sim.set_state(id, state);
     }
 
-    /// Bodies that are not pickable are transparent to `raycast`.
-    pub fn set_pickable(&mut self, id: u32, pickable: bool) {
-        self.sim.set_pickable(id, pickable);
+    /// What `raycast` ignores, for every part of the body: the highest bit is set if it is hidden, and the others
+    /// tell which of the cuts apply to it.
+    pub fn set_masks(&mut self, id: u32, masks: &[u32]) {
+        self.sim.set_masks(id, masks.to_vec());
+    }
+
+    /// Four numbers for every cut: the normal and the offset of the plane, which are positive on the side that is left.
+    pub fn set_cuts(&mut self, planes: &[f64]) {
+        self.sim.set_cuts(planes.as_chunks::<4>().0.iter().map(|p| (d3(p), p[3])).collect());
+    }
+
+    /// The parts added so far are going to be one of the bodies made by `split_body`.
+    pub fn end_group(&mut self) {
+        self.groups.push(std::mem::take(&mut self.parts));
+    }
+
+    /// Replaces the body with the groups of its parts, see `end_group`; returns the identifiers. For every mate that has
+    /// to be preserved, there is the index of the group that it goes to.
+    pub fn split_body(&mut self, id: u32, mates: &[u32]) -> Result<Vec<u32>, JsError> {
+        let mates: Vec<_> =
+            mates.as_chunks::<2>().0.iter().map(|&[mate, group]| (mate, group as usize)).collect();
+        self.sim.split_body(id, std::mem::take(&mut self.groups), &mates).map_err(JsError::new)
     }
 
     pub fn step(&mut self) {
@@ -312,7 +336,7 @@ impl World {
     pub fn raycast(&self, origin: &[f64], direction: &[f64]) -> Option<Hit> {
         let h = self.sim.raycast(d3(origin), d3(direction))?;
         let [part, triangle] = h.source;
-        Some(Hit { body: h.body, distance: h.distance, part, triangle, point: h.point })
+        Some(Hit { body: h.body, distance: h.distance, part, triangle, on_cut: h.on_cut, point: h.point })
     }
 
     pub fn grab(&mut self, id: u32, anchor: &[f32]) -> bool {

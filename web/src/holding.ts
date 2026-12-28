@@ -1,0 +1,99 @@
+// The part that is held by the mouse.
+
+import { Vector3 } from "three/webgpu";
+import { type Body, bodies, bodyDisturbed, isVisible, itemOf, physics, select, setHeld, viewer } from "./app.ts";
+import { prompt, toast } from "./ui.ts";
+
+type Axis = "up" | "right" | "view";
+
+/** The held part and the target position of the point it is held by. */
+let held: { body: Body; target: Vector3; firm: boolean } | null = null;
+/** A part is being picked up; the replies of the simulation may take a while. */
+let picking: {
+  cancelled: boolean;
+  /** Where the pointer has moved in the meantime. */
+  pointer: [number, number] | null;
+} | null = null;
+
+export const isHolding = () => held !== null;
+/** Something is held or is being picked up. */
+export const isBusy = () => held !== null || picking !== null;
+
+export async function pickUp(x: number, y: number): Promise<void> {
+  if (picking) return;
+  const attempt = { cancelled: false, pointer: null };
+  picking = attempt;
+  try {
+    const ray = viewer.navigation.ray(x, y);
+    const hit = await physics.call.pickUp(ray.origin.toArray(), ray.direction.toArray());
+    if (!hit) return;
+    // The part may have been removed or fixed in the meantime, in which case the grab is void.
+    const body = bodies.get(hit.body);
+    if (attempt.cancelled || !body || !isVisible(body)) return void (hit.held && physics.call.release());
+    if (!hit.held) return toast(`${body.name} is fixed`, "info");
+    if (body.fixed) return;
+    held = { body, target: ray.origin.addScaledVector(ray.direction, hit.distance), firm: false };
+    select([itemOf(body)]);
+    setHeld(body);
+    prompt("Shift+click: release · Wheel: distance · QE RF ZX: turn · G: grip");
+    if (picking.pointer) dragHeld(...picking.pointer);
+  } finally {
+    picking = null;
+  }
+}
+
+export function release(): void {
+  if (picking) picking.cancelled = true;
+  if (!held) return;
+  held = null;
+  void physics.call.release();
+  setHeld(null);
+  prompt(null);
+}
+
+bodyDisturbed.connect((body) => {
+  if (picking || held?.body === body) release();
+});
+
+/** Moves the held part to the given point of the window. */
+export function dragHeld(x: number, y: number): void {
+  if (picking) picking.pointer = [x, y];
+  const target = held && viewer.navigation.acrossView(x, y, held.target);
+  if (target) moveHeld(target);
+}
+
+function moveHeld(target: Vector3): void {
+  if (!held) return;
+  target.z = Math.max(target.z, 0);
+  held.target = target;
+  void physics.call.moveGrab(target.toArray());
+}
+
+/** Changes the distance from the camera. */
+export function pushHeld(factor: number): void {
+  if (!held) return;
+  const { position } = viewer.camera;
+  moveHeld(held.target.clone().sub(position).multiplyScalar(factor).add(position));
+}
+
+export function toggleGrip(): void {
+  if (!held) return;
+  held.firm = !held.firm;
+  void physics.call.grip(held.firm);
+}
+
+export function turnHeld(axis: Axis, angle: number): void {
+  if (held) held.firm = true;
+  const view = viewer.camera.getWorldDirection(new Vector3());
+  const right = view.clone().cross(new Vector3(0, 0, 1)).normalize();
+  const vector = { up: new Vector3(0, 0, 1), right, view }[axis];
+  // Exact turns are made about the nearest axis of the world, otherwise nothing would ever be aligned.
+  if (Math.abs(angle) > 1) vector.copy(nearestAxis(vector));
+  void physics.call.turnGrab(vector.multiplyScalar(angle).toArray());
+}
+
+function nearestAxis(v: Vector3): Vector3 {
+  const a = v.toArray().map(Math.abs);
+  const k = a.indexOf(Math.max(...a));
+  return new Vector3().setComponent(k, Math.sign(v.getComponent(k)));
+}

@@ -2287,3 +2287,75 @@ fn restored_scene_continues_in_the_same_way() {
     }
     assert!(worst < 1.0e-3, "{worst}");
 }
+
+/// The bodies made by splitting another one move just as their parts did, and the mates stay with their parts.
+#[test]
+fn split_body_keeps_moving() {
+    let parts = || {
+        vec![
+            cuboid(V3::new(-30.0, -5.0, 0.0), V3::new(0.0, 5.0, 10.0)),
+            cuboid(V3::new(0.0, -5.0, 0.0), V3::new(30.0, 5.0, 10.0)),
+            cuboid(V3::new(-3.0, -3.0, 10.0), V3::new(3.0, 3.0, 20.0)),
+        ]
+    };
+    let mut sim = Sim::default();
+    let whole = sim.add_body(parts(), Mass::Total(100.0), D3::Z * 200.0).unwrap();
+    let arm = sim.drop_body(block(5.0, 5.0, 5.0), PLASTIC, [100.0, 0.0], 0.0).unwrap();
+    let origin = sim.body(whole).unwrap().origin;
+    let end = axis(whole, origin + V3::new(30.0, 0.0, 5.0), V3::X);
+    let kept = sim.add_mate(MateKind::Coaxial, axis(arm, V3::ZERO, V3::X), end).unwrap();
+    let lost =
+        sim.add_mate(MateKind::Parallel, axis(arm, V3::ZERO, V3::Y), axis(whole, V3::ZERO, V3::Y)).unwrap();
+    run(&mut sim, 0.05);
+    let mut state = sim.state(whole).unwrap();
+    (state.velocity, state.spin) = (D3::new(10.0, 0.0, -50.0), D3::new(0.5, 1.0, 2.0));
+    sim.set_state(whole, state);
+    let old = sim.body(whole).unwrap();
+    // A point of every part, and where it is going to be soon.
+    let (com, dt) =
+        (old.position + old.rotation * Moments::of(&parts()).com + old.rotation * origin.as_dvec3(), 1.0e-3);
+    let move_on = |p: D3, v: D3, w: D3, com: D3| p + (v + w.cross(p - com)) * dt;
+    let corners = [V3::new(-30.0, 5.0, 10.0), V3::new(30.0, 5.0, 0.0), V3::new(3.0, 3.0, 20.0)];
+    let before = corners.map(|p| move_on(old.point(p + origin), state.velocity, state.spin, com));
+
+    let groups = parts().into_iter().map(|p| vec![p]).collect();
+    let ids = sim.split_body(whole, groups, &[(kept, 1)]).unwrap();
+    assert!(sim.body(whole).is_none() && sim.mate(lost).is_none());
+    let mass: f64 = ids.iter().map(|&id| sim.body(id).unwrap().mass).sum();
+    assert!((mass - 100.0).abs() < 1.0e-6, "{mass}");
+    for ((&id, corner), before) in ids.iter().zip(corners).zip(before) {
+        let body = sim.body(id).unwrap();
+        let state = sim.state(id).unwrap();
+        // They are symmetric.
+        let after = move_on(body.point(corner + body.origin), state.velocity, state.spin, body.position);
+        assert!(after.distance(before) < 1.0e-4, "{id}: {after}, {before}");
+    }
+    let mate = sim.mate(kept).unwrap();
+    assert_eq!(mate.bodies, [arm, ids[1]]);
+    let half = sim.body(ids[1]).unwrap();
+    assert!((mate.points[1] - half.origin).distance(V3::new(30.0, 0.0, 5.0)) < 1.0e-4);
+}
+
+/// Rays pass through what is hidden or cut away.
+#[test]
+fn rays_respect_cuts() {
+    let mut sim = Sim::default();
+    let parts =
+        vec![cuboid(V3::new(-10.0, -10.0, 0.0), V3::new(0.0, 10.0, 10.0)), cuboid(V3::ZERO, V3::splat(10.0))];
+    let id = sim.add_body(parts, PLASTIC, D3::ZERO).unwrap();
+    let cast = |sim: &Sim, x: f64, y: f64| {
+        let hit = sim.raycast(D3::new(x, y, 50.0), -D3::Z)?;
+        Some((hit.source[0], (50.0 - hit.distance).round(), hit.on_cut))
+    };
+    assert_eq!(cast(&sim, -5.0, 5.0), Some((0, 10.0, false)));
+    // Everything above 4 is cut from the first part.
+    sim.set_cuts(vec![(-D3::Z, 4.0), (D3::X, -5.0)]);
+    sim.set_masks(id, vec![1, 0]);
+    assert_eq!([cast(&sim, -5.0, 5.0), cast(&sim, 5.0, 5.0)], [Some((0, 4.0, true)), Some((1, 10.0, false))]);
+    // The second part is only left where x is above 5.
+    sim.set_masks(id, vec![HIDDEN, 2]);
+    assert_eq!([-5.0, 3.0, 7.0].map(|x| cast(&sim, x, 5.0)), [None, None, Some((1, 10.0, false))]);
+    // From the side, it is seen through the cut.
+    let hit = sim.raycast(D3::new(-50.0, 5.0, 5.0), D3::X).unwrap();
+    assert!((hit.distance - 55.0).abs() < 1.0e-4 && hit.on_cut, "{}", hit.distance);
+}

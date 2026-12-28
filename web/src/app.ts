@@ -1,0 +1,308 @@
+// What the application is working with: the view, the simulation, and the imported files that are divided into bodies.
+// The tools and the panels are built on top of this and get notified about the changes.
+
+import "./requirements.ts";
+import type { CutPlane } from "./materials.ts";
+import type { Vec3 } from "./model.ts";
+import { PhysicsClient } from "./physics.ts";
+import { HIDDEN, type RenderMesh, type SourceData } from "./protocol.ts";
+import { extractParts, rangesOf } from "./render.ts";
+import { byId } from "./ui.ts";
+import { type Solid, type Style, Viewer } from "./viewer.ts";
+import { Matrix4 } from "three/webgpu";
+
+/** An imported file. */
+export interface Source extends SourceData {
+  id: number;
+  /** Children of every node of the tree. */
+  children: number[][];
+  /** The body that every part belongs to, if it has not been removed. */
+  owners: (Body | undefined)[];
+  /** Opacity of every part; zero means that it is hidden. */
+  opacity: number[];
+}
+
+/** Several parts that move as a whole. */
+export interface Body {
+  id: number;
+  source: Source;
+  /** The node of the tree that this body consists of. */
+  node: number;
+  name: string;
+  parts: number[];
+  render: { mesh: RenderMesh; detail: boolean }[];
+  /** Position of the origin of the model in the frame of the body. */
+  origin: Vec3;
+  /** g */
+  mass: number;
+  fixed: boolean;
+}
+
+/** A node of the tree of an imported file. */
+export interface Item {
+  source: Source;
+  node: number;
+}
+
+/** Parts of several files. */
+export type PartSet = ReadonlyMap<Source, ReadonlySet<number>>;
+
+export const viewer = new Viewer(byId("view"));
+export const physics = new PhysicsClient();
+export const bodies = new Map<number, Body>();
+export const sources = new Set<Source>();
+
+type Listener<T extends unknown[]> = (...args: T) => void;
+
+/** A list of functions to be called when something happens. */
+class Signal<T extends unknown[] = []> {
+  private readonly listeners: Listener<T>[] = [];
+
+  connect(listener: Listener<T>): void {
+    this.listeners.push(listener);
+  }
+
+  emit(...args: T): void {
+    this.listeners.forEach((f) => f(...args));
+  }
+}
+
+/** Bodies have been added, removed, or divided. */
+export const structureChanged = new Signal();
+/** The look, the selection, or the properties of something have changed. */
+export const stateChanged = new Signal();
+/** The body is about to disappear, or to be fixed or hidden. */
+export const bodyDisturbed = new Signal<[Body]>();
+/** The body has been replaced with the others. */
+export const bodyDivided = new Signal<[Body, Body[]]>();
+
+// ------------------------------------------------------------------------------------------- structure
+
+let numSources = 0;
+
+export function addSource(data: SourceData, opacity?: number[]): Source {
+  const children: number[][] = data.tree.map(() => []);
+  data.tree.forEach(({ parent }, i) => parent !== null && children[parent]!.push(i));
+  const source = { ...data, id: numSources++, children, owners: [], opacity: opacity ?? data.parts.map(() => 1) };
+  sources.add(source);
+  return source;
+}
+
+/** The parts of a node, including the removed ones. */
+export function partsOf({ source, node }: Item): number[] {
+  const { part } = source.tree[node]!;
+  if (part !== null) return [part];
+  return source.children[node]!.flatMap((child) => partsOf({ source, node: child }));
+}
+
+/** The nodes from the root to the given part. */
+export function pathTo(source: Source, part: number): number[] {
+  const path: number[] = [];
+  for (let node: number | null = source.tree.findIndex((n) => n.part === part); node !== null; node = source.tree[node]!.parent) {
+    path.unshift(node);
+  }
+  return path;
+}
+
+/** The lowest node that contains all of the parts. */
+function commonNode(source: Source, parts: number[]): number {
+  const paths = [parts[0]!, parts.at(-1)!].map((part) => pathTo(source, part));
+  return paths[0]!.filter((node, i) => paths[1]![i] === node).at(-1)!;
+}
+
+export function addBody(data: Omit<Body, "node" | "name">): Body {
+  const { source, parts } = data;
+  const node = commonNode(source, parts);
+  const body: Body = { ...data, node, name: source.tree[node]!.name };
+  bodies.set(body.id, body);
+  for (const part of parts) source.owners[part] = body;
+  const solids = parts.flatMap((part): [number, Solid][] => {
+    const { item, matrix, surface } = source.parts[part]!;
+    return surface ? [] : [[part, { mesh: source.items.get(item)!, matrix: new Matrix4().fromArray(matrix) }]];
+  });
+  viewer.addBody(body.id, body.origin, new Map(solids));
+  body.render.forEach(({ mesh, detail }) => viewer.addMesh(body.id, mesh, detail));
+  restyle(body);
+  return body;
+}
+
+/** Adds something to be displayed to the bodies that have these parts now. */
+export function addDetails(source: Source, mesh: RenderMesh): void {
+  const owners = new Set(rangesOf(mesh).map(({ part }) => source.owners[part]));
+  for (const body of owners) {
+    const own = body && extractParts(mesh, new Set(body.parts));
+    if (!own) continue;
+    body.render.push({ mesh: own, detail: true });
+    viewer.addMesh(body.id, own, true);
+  }
+}
+
+export function removeBody(body: Body): void {
+  bodyDisturbed.emit(body);
+  void physics.call.removeBody(body.id);
+  forgetBody(body);
+  structureChanged.emit();
+}
+
+/** Removes the body from the page after it has been removed from the simulation. */
+export function forgetBody(body: Body): void {
+  const { source, parts, id } = body;
+  viewer.removeBody(id);
+  bodies.delete(id);
+  for (const part of parts) if (source.owners[part] === body) source.owners[part] = undefined;
+  if (![...bodies.values()].some((b) => b.source === source)) sources.delete(source);
+}
+
+/** How the body can be divided: the components that it consists of. */
+export function divisionOf({ source, node }: Body): Item[] {
+  return source.children[node]!.map((child) => ({ source, node: child }));
+}
+
+/** The mates have to stay with the parts that they are attached to. */
+export let mateOwners: (body: Body) => [mate: number, part: number][] = () => [];
+export function setMateOwners(f: typeof mateOwners): void {
+  mateOwners = f;
+}
+
+/** Replaces a body with its components; they continue its motion. */
+export async function divide(body: Body): Promise<Body[]> {
+  const { source, fixed } = body;
+  const groups = divisionOf(body).map((item) => partsOf(item).filter((p) => source.owners[p] === body)).filter((g) => g.length);
+  if (groups.length < 2) return [body];
+  bodyDisturbed.emit(body);
+  const used = new Set(body.parts.map((p) => source.parts[p]!.item));
+  const items = new Map([...source.items].filter(([item]) => used.has(item)));
+  const mates = mateOwners(body).map(([mate, part]): [number, number] => [mate, groups.findIndex((g) => g.includes(part))]);
+  const refs = groups.map((group) => group.map((p) => source.parts[p]!));
+  const created = await physics.call.splitBody(body.id, items, refs, source.tolerance, mates);
+  if (!bodies.has(body.id)) {
+    // It has been removed in the meantime.
+    created.forEach(({ id }) => void physics.call.removeBody(id));
+    return [];
+  }
+  const { render } = body;
+  forgetBody(body);
+  sources.add(source);
+  const added = created.map((c, i) => {
+    const parts = groups[i]!;
+    const set = new Set(parts);
+    const own = render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));
+    return addBody({ ...c, source, parts, fixed, render: own.filter((r) => r.mesh !== null) as Body["render"] });
+  });
+  bodyDivided.emit(body, added);
+  structureChanged.emit();
+  return added;
+}
+
+// ------------------------------------------------------------------------------------------- selection
+
+/** What the user has selected; the identifiers are made by `keyOf`. */
+export const selection = new Map<string, Item>();
+/** The body that is in the hand. */
+let heldBody: Body | null = null;
+
+export function keyOf({ source, node }: Item): string {
+  return `${source.id}/${node}`;
+}
+
+export function itemOf({ source, node }: Body): Item {
+  return { source, node };
+}
+
+/** Selects the items instead of everything that has been selected, or along with it. */
+export function select(items: Item[], add = false): void {
+  if (!add) selection.clear();
+  for (const item of items) selection.set(keyOf(item), item);
+  refresh();
+}
+
+/** The parts of the items that have not been removed. */
+export function partSet(items: Iterable<Item>): PartSet {
+  const out = new Map<Source, Set<number>>();
+  for (const item of items) {
+    const { source } = item;
+    const set = out.get(source) ?? new Set();
+    for (const part of partsOf(item)) if (source.owners[part]) set.add(part);
+    if (set.size) out.set(source, set);
+  }
+  return out;
+}
+
+/** The bodies that any of the parts belong to. */
+export function bodiesOf(parts: PartSet): Body[] {
+  return [...new Set([...parts].flatMap(([source, set]) => [...set].map((p) => source.owners[p]!)))].filter(Boolean);
+}
+
+export function selectedBodies(): Body[] {
+  return bodiesOf(partSet(selection.values()));
+}
+
+export function setHeld(body: Body | null): void {
+  heldBody = body;
+  refresh();
+}
+
+// ------------------------------------------------------------------------------------------------- look
+
+export function opacityOf(parts: PartSet): number {
+  return Math.max(0, ...[...parts].flatMap(([source, set]) => [...set].map((p) => source.opacity[p]!)));
+}
+
+/** Zero makes the parts invisible, and the user cannot pick them. */
+export function setOpacity(parts: PartSet, opacity: number): void {
+  for (const [source, set] of parts) for (const part of set) source.opacity[part] = opacity;
+  if (opacity === 0) for (const body of bodiesOf(parts)) if (!isVisible(body)) bodyDisturbed.emit(body);
+  refresh();
+}
+
+export function isVisible({ source, parts }: Body): boolean {
+  return parts.some((p) => source.opacity[p]! > 0);
+}
+
+export function allParts(): PartSet {
+  return new Map([...sources].map((s) => [s, new Set(s.parts.keys().filter((p) => s.owners[p]))]));
+}
+
+/** The planes that cut the part; the bits are their indices in the list given to the simulation. */
+export let cutsOf: (source: Source, part: number) => { planes: CutPlane[]; mask: number } = () => ({ planes: [], mask: 0 });
+export function setCutsOf(f: typeof cutsOf): void {
+  cutsOf = f;
+}
+
+const masks = new WeakMap<Body, string>();
+
+/** Updates the look of a body. */
+function restyle(body: Body): void {
+  const { source, parts, id } = body;
+  const selected = partSet(selection.values()).get(source);
+  const styles = new Map<number, Style>();
+  const mask = new Uint32Array(parts.length);
+  parts.forEach((part, i) => {
+    const opacity = source.opacity[part]!;
+    const { planes, mask: bits } = cutsOf(source, part);
+    const highlight = body === heldBody ? 0.09 : selected?.has(part) ? 0.05 : 0;
+    styles.set(part, { opacity, highlight, cuts: planes });
+    mask[i] = opacity > 0 ? bits : HIDDEN;
+  });
+  viewer.setStyles(id, styles);
+  const key = mask.join();
+  if (key === (masks.get(body) ?? parts.map(() => 0).join())) return;
+  masks.set(body, key);
+  void physics.call.setMasks(id, mask);
+}
+
+let scheduled = false;
+
+/** Updates everything after a change of the look or the selection. */
+export function refresh(): void {
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    scheduled = false;
+    for (const [key, item] of selection) if (!partSet([item]).size) selection.delete(key);
+    bodies.forEach(restyle);
+    stateChanged.emit();
+  });
+}
+
+structureChanged.connect(refresh);

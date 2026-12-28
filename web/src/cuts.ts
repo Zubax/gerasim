@@ -1,0 +1,283 @@
+// Planes that cut either everything or some of the parts. They stay where they are when the bodies move.
+
+import { TransformControls } from "three/addons/controls/TransformControls.js";
+import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
+import { type PartSet, type Source, partSet, physics, refresh, selection, setCutsOf, structureChanged, viewer } from "./app.ts";
+import type { CutPlane } from "./materials.ts";
+import type { Vec3 } from "./model.ts";
+import { MAX_CUTS } from "./protocol.ts";
+import { byId, el, iconButton, toast } from "./ui.ts";
+
+interface Cut {
+  name: string;
+  cut: CutPlane;
+  /** All of the parts, including the ones that are going to be added later, if not given. */
+  parts: PartSet | null;
+  enabled: boolean;
+  row: HTMLLIElement;
+  /** Where the handle is; its Z axis is the normal. */
+  handle: Object3D;
+}
+
+const cuts: Cut[] = [];
+let numCuts = 0;
+/** The one that can be moved in the view. */
+let active: Cut | null = null;
+
+const Z = new Vector3(0, 0, 1);
+const AXES: [string, Vector3][] = [["X", new Vector3(1, 0, 0)], ["Y", new Vector3(0, 1, 0)], ["Z", Z]];
+
+setCutsOf((source, part) => {
+  const planes: CutPlane[] = [];
+  let mask = 0;
+  cuts.forEach(({ enabled, parts, cut }, i) => {
+    if (!enabled || (parts && !parts.get(source)?.has(part))) return;
+    planes.push(cut);
+    mask += 2 ** i;
+  });
+  return { planes, mask };
+});
+
+// ---------------------------------------------------------------------------------------------- handle
+
+const frame = makeFrame();
+const controls = (["translate", "rotate"] as const).map((mode) => {
+  const c = new TransformControls(viewer.camera, viewer.canvas);
+  c.setMode(mode);
+  c.setSpace("local");
+  if (mode === "translate") c.showX = c.showY = false;
+  else c.showZ = false;
+  c.setSize(mode === "translate" ? 0.9 : 0.6);
+  c.addEventListener("change", () => viewer.invalidate());
+  c.addEventListener("objectChange", () => active && moved(active));
+  viewer.add(c.getHelper());
+  return c;
+});
+
+const [arrow, rings] = controls as [TransformControls, TransformControls];
+// They overlap, but only one of them can be used at a time.
+arrow.addEventListener("axis-changed", () => {
+  rings.enabled = arrow.axis === null;
+  rings.axis = null;
+});
+
+/** Whether the pointer is on the handle, so it must not do anything else. */
+export function isOnHandle(): boolean {
+  return controls.some((c) => c.object && (c.axis !== null || c.dragging));
+}
+
+function activate(cut: Cut | null): void {
+  active = cut;
+  frame.removeFromParent();
+  if (cut?.enabled) {
+    viewer.add(cut.handle);
+    cut.handle.add(frame);
+    // It has to be visible around the parts.
+    const size = sizeOf(boxesOf(cut));
+    frame.scale.setScalar(size * 0.4);
+    controls.forEach((c) => c.attach(cut.handle));
+  } else controls.forEach((c) => c.detach());
+  cuts.forEach((c) => c.row.classList.toggle("selected", c === active));
+  viewer.invalidate();
+}
+
+/** Hides the handle; returns false if there is none. */
+export function deactivateCut(): boolean {
+  if (!active) return false;
+  activate(null);
+  return true;
+}
+
+function boxesOf({ parts }: Pick<Cut, "parts">) {
+  if (!parts) return [...viewer.bodies.keys()].flatMap((id) => viewer.boxes(id));
+  return [...parts].flatMap(([source, set]) => {
+    const ids = new Set([...set].flatMap((p) => source.owners[p]?.id ?? []));
+    return [...ids].flatMap((id) => viewer.boxes(id, set));
+  });
+}
+
+function sizeOf(boxes: ReturnType<typeof boxesOf>): number {
+  const all = boxes.reduce((union, b) => union.union(b), new Box3());
+  return all.isEmpty() ? 100 : all.getSize(new Vector3()).length();
+}
+
+/** Applies the position of the handle to the plane. */
+function moved(cut: Cut): void {
+  const { plane } = cut.cut;
+  plane.setFromNormalAndCoplanarPoint(Z.clone().applyQuaternion(cut.handle.quaternion), cut.handle.position);
+  cut.cut.version++;
+  updateRow(cut);
+  sendCuts();
+  viewer.cutsMoved();
+}
+
+let sending = false;
+
+function sendCuts(): void {
+  if (sending) return;
+  sending = true;
+  requestAnimationFrame(() => {
+    sending = false;
+    const planes = cuts.flatMap(({ cut: { plane } }) => [...plane.normal.toArray(), plane.constant]);
+    void physics.call.setCuts(new Float64Array(planes));
+  });
+}
+
+// ------------------------------------------------------------------------------------------------ list
+
+/** Cuts the selected parts if there are any, otherwise everything. */
+export function addCut(parts: PartSet | null = selection.size ? partSet(selection.values()) : null): void {
+  if (cuts.length >= MAX_CUTS) return toast(`No more than ${MAX_CUTS} cuts are possible`, "info");
+  const boxes = boxesOf({ parts });
+  if (!boxes.length) return toast("Nothing to cut", "info");
+  const center = boxes.reduce((union, b) => union.union(b), new Box3()).getCenter(new Vector3());
+  // Remove the half that is in front.
+  const view = viewer.camera.getWorldDirection(new Vector3());
+  const strength = AXES.map(([, axis]) => Math.abs(axis.dot(view)));
+  // The top is usually less interesting.
+  strength[2]! *= 0.7;
+  const axis = AXES[strength.indexOf(Math.max(...strength))]![1];
+  const normal = axis.clone().multiplyScalar(axis.dot(view) < 0 ? -1 : 1);
+  activate(create(`Cut ${++numCuts}`, normal, center, parts));
+}
+
+function create(name: string, normal: Vector3, point: Vector3, parts: PartSet | null, enabled = true): Cut {
+  const handle = new Object3D();
+  handle.position.copy(point);
+  handle.quaternion.copy(new Quaternion().setFromUnitVectors(Z, normal));
+  const row = el("li");
+  const plane = new Plane().setFromNormalAndCoplanarPoint(normal, point);
+  const cut: Cut = { name, cut: { plane, version: 0 }, parts, enabled, row, handle };
+  cuts.push(cut);
+  byId("cuts").append(row);
+  row.onclick = () => activate(active === cut ? null : cut);
+  buildRow(cut);
+  changed();
+  return cut;
+}
+
+/** The set of the planes or what they cut has changed. */
+function changed(): void {
+  sendCuts();
+  refresh();
+  byId("cut-section").hidden = cuts.length === 0;
+  viewer.cutsMoved();
+}
+
+function remove(cut: Cut): void {
+  if (active === cut) activate(null);
+  cut.handle.removeFromParent();
+  cut.row.remove();
+  cuts.splice(cuts.indexOf(cut), 1);
+  changed();
+}
+
+export function removeCuts(): void {
+  [...cuts].forEach(remove);
+}
+
+function buildRow(cut: Cut): void {
+  const { row, name } = cut;
+  const turnTo = (axis: Vector3) => {
+    const sign = cut.cut.plane.normal.dot(axis) < 0 ? -1 : 1;
+    cut.handle.quaternion.setFromUnitVectors(Z, axis.clone().multiplyScalar(sign));
+    moved(cut);
+    activate(cut);
+  };
+  const flip = () => {
+    cut.handle.quaternion.setFromUnitVectors(Z, cut.cut.plane.normal.clone().negate());
+    moved(cut);
+  };
+  const toggle = iconButton("hide", "", "Turn on or off", () => {
+    cut.enabled = !cut.enabled;
+    toggle.ariaPressed = String(!cut.enabled);
+    changed();
+    activate(cut.enabled ? cut : null);
+  });
+  toggle.ariaPressed = String(!cut.enabled);
+  const target = el("button", { type: "button", className: "target" });
+  target.onclick = (e) => {
+    e.stopPropagation();
+    cut.parts = selection.size ? partSet(selection.values()) : null;
+    updateRow(cut);
+    changed();
+  };
+  const position = el("input", { type: "number", step: "any" });
+  position.onchange = () => {
+    if (!Number.isFinite(position.valueAsNumber)) return updateRow(cut);
+    const { normal } = cut.cut.plane;
+    const [direction, value] = [signless(normal), position.valueAsNumber];
+    cut.handle.position.addScaledVector(direction, value - cut.handle.position.dot(direction));
+    moved(cut);
+  };
+  const axes = AXES.map(([label, axis]) => {
+    const b = el("button", { type: "button", title: `Across the axis ${label}` }, label);
+    b.onclick = (e) => {
+      e.stopPropagation();
+      turnTo(axis);
+    };
+    return b;
+  });
+  const edit = el("div", { className: "edit" }, ...axes, iconButton("flip", "", "Flip", flip), position, " mm");
+  // Clicks here must not hide the handle.
+  edit.onclick = (e) => e.stopPropagation();
+  row.append(el("span", { className: "name" }, name), target, toggle, iconButton("remove", "", "Remove", () => remove(cut)), edit);
+  updateRow(cut);
+}
+
+/** The direction along which the position is measured: that of the nearest axis. */
+function signless(normal: Vector3): Vector3 {
+  const a = normal.toArray();
+  const k = a.map(Math.abs).indexOf(Math.max(...a.map(Math.abs)));
+  return normal.clone().multiplyScalar(Math.sign(a[k]!));
+}
+
+function updateRow({ row, cut: { plane }, handle, parts }: Cut): void {
+  const target = row.querySelector<HTMLElement>(".target")!;
+  const count = parts ? [...parts].reduce((n, [, set]) => n + set.size, 0) : 0;
+  target.textContent = parts ? `${count} part${count === 1 ? "" : "s"}` : "All";
+  target.title = "Cut what is selected, or everything if nothing is";
+  const direction = signless(plane.normal);
+  row.querySelector("input")!.valueAsNumber = Number(handle.position.dot(direction).toFixed(3));
+}
+
+structureChanged.connect(() => {
+  // Forget the parts that have been removed.
+  for (const cut of [...cuts]) {
+    if (!cut.parts) continue;
+    const left = [...cut.parts].map(([s, set]) => [s, new Set([...set].filter((p) => s.owners[p]))] as const);
+    cut.parts = new Map(left.filter(([, set]) => set.size > 0));
+    if (cut.parts.size) updateRow(cut);
+    else remove(cut);
+  }
+});
+
+export function saveCuts(indexOf: (source: Source) => number) {
+  return cuts.map(({ name, cut: { plane }, handle, parts, enabled }) => ({
+    name,
+    normal: plane.normal.toArray() as Vec3,
+    point: handle.position.toArray() as Vec3,
+    parts: parts && [...parts].map(([source, set]): [number, number[]] => [indexOf(source), [...set]]),
+    enabled,
+  }));
+}
+
+export type SavedCuts = ReturnType<typeof saveCuts>;
+
+export function restoreCuts(saved: SavedCuts, sources: Source[]): void {
+  for (const { name, normal, point, parts, enabled } of saved) {
+    const set = parts && new Map(parts.map(([i, list]) => [sources[i]!, new Set(list)]));
+    create(name, new Vector3(...normal), new Vector3(...point), set, enabled);
+    numCuts++;
+  }
+}
+
+/** A square of a unit size in the plane XY. */
+function makeFrame(): Group {
+  const group = new Group();
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => new Vector3(x, y, 0));
+  const sides = corners.flatMap((p, i) => [p, corners[(i + 1) % 4]!]);
+  const line = new LineSegments(new BufferGeometry().setFromPoints(sides), new LineBasicMaterial({ color: 0x2f6fed }));
+  group.add(line);
+  return group;
+}

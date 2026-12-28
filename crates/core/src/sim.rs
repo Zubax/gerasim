@@ -73,8 +73,9 @@ pub struct Body {
     /// g
     pub mass: f64,
     pub fixed: bool,
-    /// Whether rays can hit it.
-    pub pickable: bool,
+    /// What rays do not hit, for every part: `HIDDEN` or the cuts that apply to it, one bit for each. The missing
+    /// ones are entirely visible.
+    masks: Vec<u32>,
     pub asleep: bool,
     /// Placement of the frame of the body in the world.
     pub position: D3,
@@ -213,10 +214,17 @@ pub struct Hit {
     pub point: V3,
     /// The part and the triangle of that part.
     pub source: [u32; 2],
+    /// It is not on the surface of the part but where the part is cut; the triangle is behind this point.
+    pub on_cut: bool,
 }
+
+/// See `Body::masks`. There may be fewer cuts than there are other bits.
+pub const HIDDEN: u32 = 1 << 31;
 
 #[derive(Default)]
 pub struct Sim {
+    /// See `set_cuts`.
+    cuts: Vec<(D3, f64)>,
     /// Duration of the current step, s.
     dt: f64,
     bodies: Vec<Option<Body>>,
@@ -283,7 +291,7 @@ impl Sim {
             moments,
             origin: -center,
             fixed: false,
-            pickable: true,
+            masks: vec![],
             asleep: false,
             position,
             rotation: DQuat::IDENTITY,
@@ -391,10 +399,67 @@ impl Sim {
         }
     }
 
-    pub fn set_pickable(&mut self, id: BodyId, pickable: bool) {
+    /// Makes the parts of a body transparent to rays, see `Body::masks`.
+    pub fn set_masks(&mut self, id: BodyId, masks: Vec<u32>) {
         if let Some(body) = self.body_mut(id) {
-            body.pickable = pickable;
+            body.masks = masks;
         }
+    }
+
+    /// Replaces a body with several ones that are made of its parts, given in the coordinates of the same model. They
+    /// keep the density and the motion. The mates of the body go to the ones with the given indices; the others are
+    /// removed.
+    pub fn split_body(
+        &mut self,
+        id: BodyId,
+        groups: Vec<Vec<Part>>,
+        mates: &[(MateId, usize)],
+    ) -> Result<Vec<BodyId>, &'static str> {
+        let old = self.body(id).ok_or("no such body")?;
+        let (density, fixed) = (old.mass / old.moments.volume * 1.0e6, old.fixed);
+        let (state, origin, com) = (self.state(id).unwrap(), old.origin, old.moments.com);
+        let slots = self.bodies.len();
+        for group in groups {
+            if self.add_body(group, Mass::Density(density), D3::ZERO).is_none() {
+                self.bodies.truncate(slots);
+                return Err("some of the parts have no volume");
+            }
+        }
+        let ids: Vec<BodyId> = (slots..self.bodies.len()).map(|i| i as BodyId).collect();
+        for &new in &ids {
+            let body = self.body(new).unwrap();
+            let shift = (origin - body.origin).as_dvec3();
+            let arm = state.pose.1 * (shift + body.moments.com - com);
+            let place = |(position, rotation): (D3, DQuat)| (position + rotation * shift, rotation);
+            let velocity = |v: D3, w: D3| v + w.cross(arm);
+            let state = State {
+                pose: place(state.pose),
+                past: place(state.past),
+                velocity: velocity(state.velocity, state.spin),
+                spin: state.spin,
+                last: (velocity(state.last.0, state.last.1), state.last.1),
+            };
+            self.set_state(new, state);
+            if fixed {
+                self.set_fixed(new, true);
+            }
+        }
+        for &(mate, group) in mates {
+            let Some(&new) = ids.get(group) else { continue };
+            let shift = self.body(new).unwrap().origin - origin;
+            let Some(mate) = self.mates.get_mut(mate as usize).and_then(Option::as_mut) else { continue };
+            for k in 0..2 {
+                if mate.bodies[k] == id {
+                    mate.bodies[k] = new;
+                    mate.points[k] += shift;
+                }
+            }
+        }
+        for mate in self.mates.iter_mut().flatten().filter(|m| m.obstacles.contains(&id)) {
+            mate.obstacles.extend(&ids);
+        }
+        self.remove_body(id);
+        Ok(ids)
     }
 
     /// Moves the body to the given place, at rest.
@@ -434,22 +499,77 @@ impl Sim {
         }
     }
 
+    /// The parts of the space that are cut away from the bodies, see `Body::masks`. Every cut keeps the points where
+    /// `normal . point + offset` is positive.
+    pub fn set_cuts(&mut self, cuts: Vec<(D3, f64)>) {
+        self.cuts = cuts;
+    }
+
+    /// The range of distances along the ray that the given cuts leave.
+    fn visible_range(&self, mask: u32, origin: D3, direction: D3) -> (f64, f64) {
+        let (mut from, mut to) = (0.0_f64, f64::INFINITY);
+        for (i, (normal, offset)) in self.cuts.iter().enumerate() {
+            if mask & 1 << i == 0 {
+                continue;
+            }
+            let (distance, speed) = (normal.dot(origin) + offset, normal.dot(direction));
+            match speed {
+                _ if speed > 1.0e-12 => from = from.max(-distance / speed),
+                _ if speed < -1.0e-12 => to = to.min(-distance / speed),
+                _ if distance < 0.0 => to = f64::NEG_INFINITY,
+                _ => {}
+            }
+        }
+        (from, to)
+    }
+
+    /// The first visible point along the ray, whose direction is a unit vector.
     pub fn raycast(&self, origin: D3, direction: D3) -> Option<Hit> {
         let mut best: Option<Hit> = None;
         for (id, body) in self.bodies.iter().enumerate() {
-            let Some(body) = body.as_ref().filter(|b| b.pickable) else { continue };
+            let Some(body) = body.as_ref() else { continue };
             let inverse = body.rotation.conjugate();
             let o = (inverse * (origin - body.position)).as_vec3();
             let d = (inverse * direction).as_vec3();
             let limit = best.as_ref().map_or(f32::MAX, |b| b.distance as f32);
-            if let Some((distance, tri)) = body.mesh.raycast(o, d, limit) {
-                let t = &body.mesh.tris[tri as usize];
-                best = Some(Hit {
-                    body: id as BodyId,
-                    distance: distance as f64,
-                    point: o + d * distance,
-                    source: t.source,
-                });
+            let mut found = |distance: f32, tri: u32, on_cut: bool| {
+                if best.as_ref().is_none_or(|b| (distance as f64) < b.distance) {
+                    best = Some(Hit {
+                        body: id as BodyId,
+                        distance: distance as f64,
+                        point: o + d * distance,
+                        source: body.mesh.tris[tri as usize].source,
+                        on_cut,
+                    });
+                }
+            };
+            if body.masks.iter().all(|&m| m == 0) {
+                if let Some((distance, tri)) = body.mesh.raycast(o, d, limit) {
+                    found(distance, tri, false);
+                }
+                continue;
+            }
+            // The nearest intersection with every part within what is left of it.
+            let ranges: Vec<_> =
+                body.masks.iter().map(|&m| self.visible_range(m, origin, direction)).collect();
+            let mut nearest: BTreeMap<u32, (f32, u32)> = BTreeMap::new();
+            body.mesh.cast(o, d, f32::MAX, |distance, tri| {
+                let part = body.mesh.tris[tri as usize].source[0];
+                let hidden = body.masks.get(part as usize).is_some_and(|m| m & HIDDEN != 0);
+                let (from, to) = ranges.get(part as usize).copied().unwrap_or((0.0, f64::INFINITY));
+                if !hidden && (from..=to).contains(&(distance as f64)) {
+                    let best = nearest.entry(part).or_insert((distance, tri));
+                    if distance < best.0 {
+                        *best = (distance, tri);
+                    }
+                }
+                f32::MAX
+            });
+            for (part, (distance, tri)) in nearest {
+                let from = ranges.get(part as usize).map_or(0.0, |r| r.0) as f32;
+                // If the ray leaves the part without entering it, it has got in through the cut.
+                let on_cut = from > 0.0 && body.mesh.tris[tri as usize].n.dot(d) > 0.0;
+                found(if on_cut { from } else { distance }, tri, on_cut);
             }
         }
         best

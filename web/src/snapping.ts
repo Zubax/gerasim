@@ -1,0 +1,246 @@
+// Finds the feature under the cursor: a corner, a center, an edge, an axis, or a flat face, but never an arbitrary point.
+
+import { Matrix4, Vector3 } from "three/webgpu";
+import { type Body, type Source, bodies, cutsOf, physics, viewer } from "./app.ts";
+import { type Edge, featuresOf, surfaceOf } from "./features.ts";
+import { type Shape, nearest } from "./measure.ts";
+import { type Vec3, cross, distance, faceOfTriangle, normalize, subtract } from "./model.ts";
+import type { PickHit } from "./protocol.ts";
+
+/** A feature of a part, in the coordinates of the file that it came from. */
+export interface Anchor {
+  source: Source;
+  part: number;
+  name: string;
+  shape: Shape;
+  /** What has to be displayed besides the shape itself. */
+  lines: Vec3[][];
+  /** The face, if this is one. */
+  face?: number;
+}
+
+/** How far the cursor may be from a feature, pixels. */
+const REACH = 10;
+/** The same for the edges whose extensions meet under the cursor. */
+const NEIGHBORHOOD = 90;
+/** Points are preferred to the edges that they are on. */
+const POINT_BONUS = 5;
+/** Features of the parts that were under the cursor recently are found as well, because a center may be in the air. */
+const NUM_RECENT = 4;
+
+const recent: { source: Source; part: number }[] = [];
+
+/** From the coordinates of the file to the world. */
+export function sourceMatrix({ id, origin }: Body): Matrix4 {
+  const { group } = viewer.bodies.get(id)!;
+  group.updateWorldMatrix(true, false);
+  return group.matrixWorld.clone().multiply(new Matrix4().makeTranslation(...origin));
+}
+
+const apply = (m: Matrix4, p: Vec3): Vec3 => new Vector3(...p).applyMatrix4(m).toArray();
+const turn = (m: Matrix4, d: Vec3): Vec3 => new Vector3(...d).transformDirection(m).toArray();
+
+export function moveShape(shape: Shape, m: Matrix4): Shape {
+  const moved = { ...shape, point: apply(m, shape.point) };
+  if ("direction" in moved) moved.direction = turn(m, moved.direction);
+  if (moved.kind === "line" && moved.ends) moved.ends = moved.ends.map((p) => apply(m, p)) as [Vec3, Vec3];
+  // The items may be scaled.
+  const factor = Math.cbrt(Math.abs(m.determinant()));
+  if ("radius" in moved && moved.radius !== undefined) moved.radius *= factor;
+  if ("length" in moved) moved.length *= factor;
+  return moved;
+}
+
+interface Candidate {
+  source: Source;
+  part: number;
+  name: string;
+  /** In the coordinates of the item. */
+  shape: Shape;
+  lines: Vec3[][];
+  /** Position in the world. */
+  at: Vec3;
+  /** Distance from the cursor, pixels; smaller is better. */
+  score: number;
+}
+
+/** Points in the window along with the distances from the camera. */
+class Projection {
+  private readonly matrix: Matrix4;
+  private readonly box = viewer.canvas.getBoundingClientRect();
+  private readonly eye = viewer.camera.position.clone();
+
+  constructor() {
+    const { camera } = viewer;
+    camera.updateMatrixWorld();
+    this.matrix = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
+  }
+
+  /** Null if it is behind the camera. */
+  project(p: Vec3): [number, number] | null {
+    const e = this.matrix.elements;
+    const [x, y, , w] = [0, 1, 2, 3].map((k) => e[k]! * p[0] + e[k + 4]! * p[1] + e[k + 8]! * p[2] + e[k + 12]!);
+    if (w! <= 0) return null;
+    const { left, top, width, height } = this.box;
+    return [left + ((x! / w! + 1) / 2) * width, top + ((1 - y! / w!) / 2) * height];
+  }
+
+  depth(p: Vec3): number {
+    return this.eye.distanceTo(new Vector3(...p));
+  }
+}
+
+export async function snap(x: number, y: number): Promise<Anchor | null> {
+  // The edges are at the very border of the part, so look around the cursor as well.
+  const around = Array.from({ length: 8 }, (_, k) => [Math.cos((k * Math.PI) / 4), Math.sin((k * Math.PI) / 4)] as const);
+  const points = [[x, y] as const, ...around.map(([c, s]) => [x + c * REACH * 0.8, y + s * REACH * 0.8] as const)];
+  const rays = points.map(([px, py]) => viewer.navigation.ray(px, py));
+  const hits = await physics.call.probe(rays.map((r) => [r.origin.toArray(), r.direction.toArray()]));
+  const view = new Projection();
+  const found = hits.map((hit) => hit && locate(hit));
+  const parts = new Map<string, { source: Source; part: number }>();
+  for (const f of [...found, ...recent]) if (f && f.source.owners[f.part]) parts.set(`${f.source.id}/${f.part}`, f);
+
+  /** Whether nothing is in front of the point, judging by the nearest of the rays. */
+  const isVisible = (source: Source, part: number, p: Vec3): boolean => {
+    if (source.opacity[part] === 0) return false;
+    if (cutsOf(source, part).planes.some(({ plane }) => plane.distanceToPoint(new Vector3(...p)) < -1e-3)) return false;
+    const at = view.project(p);
+    if (!at) return false;
+    const offsets = points.map(([px, py]) => Math.hypot(px - at[0], py - at[1]));
+    const { distance: limit } = hits[offsets.indexOf(Math.min(...offsets))] ?? { distance: Infinity };
+    const depth = view.depth(p);
+    return depth < limit + viewer.pixelSize(new Vector3(...p)) * REACH + 1e-3 * depth;
+  };
+
+  const candidates: Candidate[] = [];
+  const offer = (c: Omit<Candidate, "score">, bonus: number, reach = REACH) => {
+    const at = view.project(c.at);
+    const off = at ? Math.hypot(at[0] - x, at[1] - y) : Infinity;
+    if (off < reach && isVisible(c.source, c.part, c.at)) candidates.push({ ...c, score: off - bonus });
+  };
+  /** Straight edges near the cursor, in the world. */
+  const straight: { source: Source; part: number; ends: [Vec3, Vec3]; matrix: Matrix4 }[] = [];
+  const corners: Vec3[] = [];
+  for (const { source, part } of parts.values()) {
+    const ref = source.parts[part]!;
+    const mesh = source.items.get(ref.item)!;
+    const matrix = sourceMatrix(source.owners[part]!).multiply(new Matrix4().fromArray(ref.matrix));
+    const world = (p: Vec3) => apply(matrix, p);
+    const features = featuresOf(mesh);
+    const base = { source, part, lines: [] };
+    for (const p of features.corners) {
+      const at = world(p);
+      corners.push(at);
+      offer({ ...base, name: "Corner", shape: { kind: "point", point: p }, at }, POINT_BONUS);
+    }
+    for (const edge of features.edges) {
+      const near = nearestOnPath(edge.points.map(world), view, x, y);
+      if (!near) continue;
+      const lines = [edge.points];
+      if (edge.kind === "arc") {
+        const shape: Shape = { kind: "point", point: edge.center };
+        offer({ ...base, lines, name: "Center", shape, at: world(edge.center) }, POINT_BONUS);
+      }
+      if (near.off < NEIGHBORHOOD && edge.kind === "line") {
+        const ends = edge.points.map(world) as [Vec3, Vec3];
+        if (isVisible(source, part, near.point) || near.off > REACH) straight.push({ source, part, ends, matrix });
+        const middle = edge.points[0]!.map((a, k) => (a + edge.points[1]![k]!) / 2) as Vec3;
+        offer({ ...base, lines, name: "Midpoint", shape: { kind: "point", point: middle }, at: world(middle) }, POINT_BONUS - 2);
+      }
+      offer({ ...base, lines, name: EDGE_NAMES[edge.kind], shape: edgeShape(edge), at: near.point }, 0);
+    }
+  }
+  for (const c of virtualCorners(straight, corners)) offer(c, POINT_BONUS);
+
+  const [center] = found;
+  if (center) {
+    recent.splice(0, recent.length, center, ...recent.filter((r) => r.source !== center.source || r.part !== center.part).slice(0, NUM_RECENT - 1));
+  }
+  const best = candidates.reduce<Candidate | null>((a, b) => (a && a.score <= b.score ? a : b), null);
+  if (best) return toAnchor(best);
+  return center && !center.hit.onCut ? faceAnchor(center) : null;
+}
+
+const EDGE_NAMES = { line: "Edge", arc: "Circle", curve: "Curve" };
+
+function locate(hit: PickHit): { source: Source; part: number; hit: PickHit } | null {
+  const body = bodies.get(hit.body);
+  return body ? { source: body.source, part: body.parts[hit.part]!, hit } : null;
+}
+
+function edgeShape({ kind, points, center, axis, radius, length }: Edge): Shape {
+  const ends: [Vec3, Vec3] = [points[0]!, points.at(-1)!];
+  if (kind === "line") return { kind, point: ends[0], direction: normalize(subtract(ends[1], ends[0])), ends };
+  if (kind === "arc") return { kind: "circle", point: center, direction: axis, radius, length };
+  return { kind, point: points[points.length >> 1]!, length };
+}
+
+/** The point of a polyline that is the nearest to the cursor. */
+function nearestOnPath(points: Vec3[], view: Projection, x: number, y: number): { off: number; point: Vec3 } | null {
+  let best: { off: number; point: Vec3 } | null = null;
+  let previous = view.project(points[0]!);
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [previous, view.project(points[i]!)];
+    previous = b;
+    if (!a || !b) continue;
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const t = Math.min(Math.max(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1), 0), 1);
+    const off = Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y);
+    if (best && best.off <= off) continue;
+    // The perspective makes the closer half of the segment look longer.
+    const [u, v] = [view.depth(points[i - 1]!), view.depth(points[i]!)];
+    const s = (t * u) / (t * u + (1 - t) * v);
+    best = { off, point: points[i - 1]!.map((p, k) => p + (points[i]![k]! - p) * s) as Vec3 };
+  }
+  return best;
+}
+
+/** Where the extensions of straight edges meet, such as the corners that have been rounded or beveled. */
+function* virtualCorners(
+  edges: { source: Source; part: number; ends: [Vec3, Vec3]; matrix: Matrix4 }[],
+  corners: Vec3[],
+): Generator<Omit<Candidate, "score">> {
+  const lines = edges.map((e) => ({ ...e, point: e.ends[0], direction: normalize(subtract(e.ends[1], e.ends[0])) }));
+  for (const [i, a] of lines.entries()) {
+    for (const b of lines.slice(i + 1)) {
+      if (Math.hypot(...cross(a.direction, b.direction)) < 0.05) continue;
+      const [p, q] = nearest(a, b);
+      if (distance(p, q) > 2e-3 + 1e-5 * (distance(...a.ends) + distance(...b.ends))) continue;
+      if (corners.some((c) => distance(c, p) < 1e-2)) continue;
+      const inverse = a.matrix.clone().invert();
+      const extension = ({ ends }: typeof a): Vec3[] => {
+        const [from, to] = [...ends].sort((u, v) => distance(u, p) - distance(v, p)) as [Vec3, Vec3];
+        return [to, from, p].map((u) => apply(inverse, u));
+      };
+      const shape: Shape = { kind: "point", point: apply(inverse, p) };
+      yield { source: a.source, part: a.part, name: "Intersection", shape, lines: [extension(a), extension(b)], at: p };
+    }
+  }
+}
+
+function toAnchor({ source, part, name, shape, lines }: Candidate): Anchor {
+  const matrix = new Matrix4().fromArray(source.parts[part]!.matrix);
+  return { source, part, name, shape: moveShape(shape, matrix), lines: lines.map((l) => l.map((p) => apply(matrix, p))) };
+}
+
+function faceAnchor({ source, part, hit }: { source: Source; part: number; hit: PickHit }): Anchor | null {
+  const ref = source.parts[part]!;
+  const mesh = source.items.get(ref.item)!;
+  const face = faceOfTriangle(mesh, hit.triangle);
+  const { kind, point, direction, radius } = surfaceOf(mesh, face);
+  if (kind === "other") return null;
+  const matrix = new Matrix4().fromArray(ref.matrix);
+  if (kind === "plane") {
+    return { source, part, name: "Face", face, lines: [], shape: moveShape({ kind, point, direction }, matrix) };
+  }
+  const shape = moveShape({ kind: "line", point, direction, ...(radius !== undefined && { radius }) }, matrix) as Shape & { kind: "line" };
+  // Show it along the whole part.
+  const size = 0.7 * Math.max(...boxSize(source, part));
+  const line = [-size, size].map((s) => shape.point.map((c, k) => c + shape.direction[k]! * s) as Vec3);
+  return { source, part, name: "Axis", face, lines: [line], shape };
+}
+
+function boxSize(source: Source, part: number): Vec3 {
+  return viewer.bodies.get(source.owners[part]!.id)!.boxes.get(part)!.getSize(new Vector3()).toArray();
+}

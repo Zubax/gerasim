@@ -1,0 +1,265 @@
+// Tests how the models are inspected in the built application: the tree, opacity, division, cuts, and measurements.
+// Usage: npm run inspect
+
+import { readFileSync } from "node:fs";
+import { decode } from "../src/scene.ts";
+import { BODY, type Exposed, box, check, kernel, openApplication, run, saveText, shot } from "./browser.ts";
+
+type Point = [number, number, number];
+
+/** Two stations on a base; each of them is a block with a beveled corner and a pin that stands next to it. */
+function makeRig(): string {
+  const document = kernel.createXCAFDocument();
+  const assembly = (name: string) => document.addShape(kernel.makeCompound([]), { name, assembly: true });
+  const station = assembly("station");
+  const block = box([20, 20, 10], [0, 0, 0]);
+  const corner = kernel.getSubShapes(block, "edge").filter((e) => {
+    const { xmin, xmax, ymin, ymax } = kernel.getBoundingBox(e);
+    return xmax - xmin < 0.1 && ymax - ymin < 0.1 && xmin > 10 && ymax < 10;
+  });
+  document.addChild(station, kernel.chamfer(block, corner, 4), { name: "block" });
+  document.addChild(station, kernel.translate(kernel.makeCylinder(3, 12), 30, 10, 0), { name: "pin" });
+  const rig = assembly("rig");
+  document.addChild(rig, box([60, 70, 4], [0, 0, 0]), { name: "base" });
+  document.addReference(rig, station, { name: "front", matrix: [1, 0, 0, 10, 0, 1, 0, 5, 0, 0, 1, 4] });
+  document.addReference(rig, station, { name: "back", matrix: [1, 0, 0, 10, 0, 1, 0, 40, 0, 0, 1, 4] });
+  return saveText("rig.step", document.exportSTEP());
+}
+
+await run(4183, async (page, url) => {
+  const rows = () =>
+    page.locator("#parts li").evaluateAll((all) =>
+      all.map((row) => {
+        const kind = ["body", "inner", "group"].find((c) => row.classList.contains(c));
+        const marks = ["selected", "off", "fixed"].filter((c) => row.classList.contains(c));
+        return [kind, row.querySelector(".name")!.textContent!.split(" · ")[0], ...marks].join(" ");
+      }),
+    );
+  const expectRows = async (what: string, ...expected: string[]) => {
+    await page.waitForTimeout(150);
+    const found = await rows();
+    check(String(found) === String(expected), `${what}: ${found.join(", ")}`);
+  };
+  const row = (name: string, k = 0) => page.locator("#parts li", { has: page.locator(".name", { hasText: name }) }).nth(k);
+  /** Where the point of the model is in the window. All of the bodies are where they have been in the model. */
+  const place = (p: Point) =>
+    page.evaluate((p) => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      const { group, origin } = viewer.bodies.values().next().value!;
+      const at = group.localToWorld(group.position.clone().set(...p).add(group.position.clone().set(...origin)));
+      at.project(viewer.camera);
+      const box = viewer.canvas.getBoundingClientRect();
+      return { x: box.x + ((at.x + 1) / 2) * box.width, y: box.y + ((1 - at.y) / 2) * box.height };
+    }, p);
+  const click = async (p: Point, button: "left" | "right" = "left") => {
+    const { x, y } = await place(p);
+    await page.mouse.click(x, y, { button });
+    await page.waitForTimeout(150);
+  };
+  /** Color of the pixel at the given point of the model. */
+  const color = async (p: Point) => {
+    const { x, y } = await place(p);
+    await page.waitForTimeout(150);
+    const image = (await page.screenshot({ clip: { x: Math.round(x) - 3, y: Math.round(y) - 3, width: 7, height: 7 } })).toString("base64");
+    return page.evaluate(async (image) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
+      const context = new OffscreenCanvas(7, 7).getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const { data } = context.getImageData(0, 0, 7, 7);
+      return [0, 1, 2].map((k) => data.reduce((sum, x, i) => (i % 4 === k ? sum + x : sum), 0) / 49);
+    }, image);
+  };
+  const differ = (a: number[], b: number[]) => Math.max(...a.map((x, k) => Math.abs(x - b[k]!)));
+  const save = async () => {
+    await page.evaluate(() => delete window.showSaveFilePicker);
+    const [download] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), page.keyboard.press("Control+s")]);
+    return readFileSync(await download.path());
+  };
+  const measurements = () => page.locator("#measurements li .name").allTextContents();
+
+  await page.keyboard.press("Space");
+  await page.setInputFiles("#files", makeRig());
+  await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
+  await page.waitForSelector(BODY, { timeout: 20000 });
+  await expectRows("the tree of the model", "body rig", "inner base", "inner front", "inner back");
+  await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    const box = viewer.boxes(viewer.bodies.keys().next().value!)[0]!;
+    const center = box.getCenter(viewer.camera.position.clone());
+    viewer.navigation.look(center.clone().add(center.clone().set(60, -110, 90)), center);
+  });
+  await shot(page, "rig");
+
+  // Every click goes one level deeper.
+  const top: Point = [20, 15, 14];
+  await click(top);
+  await expectRows("the body is selected first", "body rig selected", "inner base", "inner front", "inner back");
+  await click(top);
+  await expectRows("then the component", "body rig", "inner base", "inner front selected", "inner back");
+  await click(top);
+  await expectRows("then the part", "body rig", "inner base", "inner front", "inner block selected", "inner pin", "inner back");
+
+  // Opacity.
+  const edge: Point = [20, 5, 14];
+  const selected = await color(edge);
+  await page.keyboard.press("Escape");
+  const plain = await color(top);
+  const edges = await color(edge);
+  check(differ(selected, edges) > 10, `the selection is visible: ${selected.map(Math.round)}, ${edges.map(Math.round)}`);
+  await click(top, "right");
+  check(await page.locator("#menu").isVisible(), "a right click opens the menu");
+  await shot(page, "menu");
+  await page.locator("#menu").getByText("Hide").click();
+  await expectRows("the menu hides the body", "body rig selected off", "inner base off", "inner front off", "inner block off", "inner pin off", "inner back off");
+  const empty = await color(top);
+  await page.keyboard.press("h");
+  await page.keyboard.press("Escape");
+  await row("rig").click();
+  await page.locator("#properties input[type=range]").fill("50");
+  const translucent = await color(top);
+  const isBetween = differ(translucent, plain) > 5 && differ(translucent, empty) > 5;
+  check(isBetween, `translucent: ${[plain, translucent, empty].map((c) => c.map(Math.round)).join(" / ")}`);
+  await page.keyboard.press("t");
+  await row("front").click();
+  await page.keyboard.press("h");
+  await page.keyboard.press("Escape");
+  await expectRows("a component can be hidden", "body rig", "inner base", "inner front off", "inner block off", "inner pin off", "inner back");
+  await click(top);
+  await click(top);
+  await expectRows("what is behind can be selected", "body rig", "inner base selected", "inner front off", "inner block off", "inner pin off", "inner back");
+  await page.keyboard.press("i");
+  await expectRows("isolated", "body rig", "inner base selected", "inner front off", "inner block off", "inner pin off", "inner back off");
+  await page.keyboard.press("Shift+H");
+  await expectRows("everything is shown", "body rig", "inner base selected", "inner front", "inner block", "inner pin", "inner back");
+  await page.keyboard.press("Escape");
+
+  // The edges.
+  const withEdges = await color(edge);
+  await page.keyboard.press("e");
+  const withoutEdges = await color(edge);
+  await page.keyboard.press("e");
+  check(withEdges[0]! < withoutEdges[0]! - 10, `the edges are visible: ${withEdges.map(Math.round)}, ${withoutEdges.map(Math.round)}`);
+
+  // Measurements snap to the features, including the corner that has been cut off.
+  await page.keyboard.press("5");
+  await click([10, 5, 14]);
+  await click([30, 5, 14]);
+  check(String(await measurements()) === "20 mm", `the beveled corner is found: ${await measurements()}`);
+  await click([15, 5, 14]);
+  await click([10, 20, 14]);
+  check((await measurements()).at(-1) === "90°", `angle between the edges: ${await measurements()}`);
+  const rim: Point = [40, 12, 16];
+  await click(rim);
+  await click(rim);
+  check((await measurements()).at(-1) === "⌀ 6 mm", `size of a circle: ${await measurements()}`);
+  await click([40, 15, 16]);
+  await click([40, 50, 16]);
+  check((await measurements()).at(-1) === "35 mm", `distance between the centers: ${await measurements()}`);
+  await page.keyboard.press("5");
+  await shot(page, "measurements");
+
+  // Cut only one of the components.
+  await row("front").click();
+  await page.click("#cut");
+  await page.locator("#cuts li").getByText("X", { exact: true }).click();
+  await page.locator("#cuts input").fill("-5");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(150);
+  check((await page.locator("#cuts .target").textContent()) === "2 parts", "the cut is for the selected component");
+  // Pull it by the arrow, which is somewhere along the normal.
+  const position = () => page.locator("#cuts input").evaluate((e) => (e as HTMLInputElement).valueAsNumber);
+  const view = () => page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.camera.position.toArray().join());
+  const camera = await view();
+  const [from, to] = [await place([20, 15, 10]), await place([30, 15, 10])];
+  let pulled = -5;
+  for (let k = -4; k < 6 && pulled === -5; k += 0.15) {
+    const [x, y] = [from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k];
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(30);
+    const isOnArrow = await page.evaluate(() => {
+      let found = false;
+      (window as unknown as Exposed).gerasim.viewer["scene"].traverse((o) => {
+        found ||= (o as unknown as { controls?: { axis: string | null } }).controls?.axis === "Z";
+      });
+      return found;
+    });
+    if (!isOnArrow) continue;
+    await page.mouse.down();
+    await page.mouse.move(x + (to.x - from.x) * 0.3, y + (to.y - from.y) * 0.3, { steps: 4 });
+    await page.mouse.up();
+    pulled = await position();
+  }
+  check(Math.abs(pulled + 2) < 1, `the cut can be pulled: ${pulled}`);
+  check((await view()) === camera, "the camera does not move in the meantime");
+  await page.locator("#cuts input").fill("-5");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(150);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await shot(page, "cut");
+  const sections = () =>
+    page.evaluate(() =>
+      [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].flatMap(({ sections }) =>
+        sections.map(({ surface }) => surface.geometry.index?.count ?? 0),
+      ),
+    );
+  check((await sections()).some((n) => n > 0), `the inside is visible: ${await sections()}`);
+
+  // Divide it step by step. Everything stays with the parts that it is attached to.
+  await page.keyboard.press("Shift+H");
+  await row("rig").click();
+  await page.keyboard.press("p");
+  await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "3", null, { timeout: 10000 });
+  await expectRows("components", "group rig", "body base selected", "body front selected", "inner block", "inner pin", "body back selected");
+  await row("front").click();
+  await page.locator("#properties").getByText("Split").click();
+  await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "4", null, { timeout: 10000 });
+  await expectRows("one of them is divided further", "group rig", "body base", "group front", "body block selected", "body pin selected", "body back");
+  check((await measurements()).length === 4, "the measurements are kept");
+  await page.keyboard.press("Escape");
+  await row("base").click();
+  await page.keyboard.press("l");
+  await page.keyboard.press("Escape");
+  await expectRows("fixed", "group rig", "body base fixed", "group front", "body block", "body pin", "body back");
+  await row("back").click();
+  await page.keyboard.press("t");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(150);
+
+  // All of this can be saved.
+  const state = async () => ({
+    measurements: await page.locator("#measurements li").allTextContents(),
+    cuts: await page.locator("#cuts li").allTextContents(),
+    bodies: await page.locator(BODY).allTextContents(),
+    fixed: await page.locator(`${BODY}.fixed`).count(),
+    sections: await sections(),
+    opacity: await page.evaluate(() =>
+      [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].map(({ styles }) => [...styles.values()].map((s) => s.opacity)),
+    ),
+  });
+  const before = JSON.stringify(await state());
+  const saved = await save();
+  await openApplication(page, url);
+  await page.setInputFiles("#scene-file", saveText("rig.gerasim", saved));
+  await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "4", null, { timeout: 10000 });
+  await page.waitForTimeout(500);
+  await row("front").locator(".twisty").click();
+  const after = JSON.stringify(await state());
+  check(before === after, `the scene is the same after opening${before === after ? "" : `:\n${before}\n${after}`}`);
+  const scene = await decode(new Blob([saved]));
+  check(scene.sources.length === 1 && scene.bodies.length === 4, "the file is stored once");
+  await shot(page, "reopened");
+
+  // The parts fall apart, and the measurements follow them.
+  await page.keyboard.press("Space");
+  await row("pin").click();
+  await page.keyboard.press("Delete");
+  await expectRows("removed", "group rig", "body base fixed", "group front", "body block", "body back");
+  check((await measurements()).length === 2, `the measurements disappear with the part: ${await measurements()}`);
+  await page.locator("#cuts .target").click();
+  await page.waitForTimeout(100);
+  check((await page.locator("#cuts .target").textContent()) === "All", "the cut can be applied to everything");
+  await page.locator("#cuts").getByTitle("Remove").click();
+  check(!(await page.locator("#cut-section").isVisible()) && !(await sections()).length, "the cut is removed");
+  check((await page.locator(".toast.error").count()) === 0, "no error messages");
+});

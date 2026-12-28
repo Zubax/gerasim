@@ -41,6 +41,7 @@ export function progressToast(message: string): HTMLElement {
 /** A button with an icon, which does not affect whatever contains it. */
 export function iconButton(name: IconName, label: string, title: string, action: () => void): HTMLButtonElement {
   const node = el("button", { type: "button", title }, icon(name), label);
+  if (!label) node.ariaLabel = title;
   node.onclick = (e) => {
     e.stopPropagation();
     action();
@@ -224,15 +225,21 @@ export function helpDialog(): void {
     ["Wheel", "Zoom"],
     ["WASD, arrows", "Move"],
     ["F", "Fit"],
-    ["Click", "Select"],
+    ["Click", "Select; again to select a component inside"],
+    ["Ctrl or Shift+click in the tree", "Select several"],
+    ["Right click", "Menu"],
+    ["H, Shift+H", "Hide or show, show all"],
+    ["T, I", "Translucent, isolate"],
+    ["P, L", "Split into components, fix"],
     ["Delete", "Remove"],
     ["Shift+click", "Pick up, release"],
     ["Wheel while holding", "Distance"],
     ["QE, RF, ZX while holding", "Turn; with Shift, by 90°"],
     ["G while holding", "Grip or hang"],
     ["1, 2, 3, 4", "Coaxial, coplanar, parallel, lock"],
+    ["5, 6", "Measure, cut"],
     ["Space", "Pause"],
-    ["C", "Contacts"],
+    ["C, E", "Contacts, edges"],
     ["Ctrl+S, Ctrl+O", "Save, open"],
     ["Escape", "Cancel"],
   ];

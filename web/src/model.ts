@@ -34,6 +34,8 @@ export interface NodeInfo {
 
 /** A solid or a surface model in the coordinate system of its product. */
 export interface ItemInfo {
+  /** It is often empty. */
+  name: string;
   solid: boolean;
   /** Number of solids or shells that the kernel is expected to produce. */
   shapes: number;
@@ -54,6 +56,8 @@ export interface Surface {
   kind: "plane" | "axis" | "other";
   point: Vec3;
   direction: Vec3;
+  /** This is a cylinder rather than a cone. */
+  radius?: number;
 }
 
 export interface ItemMesh {
@@ -107,7 +111,11 @@ export function fitSurface(mesh: ItemMesh, face: number): Surface {
     const slope = dot(n0, direction);
     if (vertices.some((i) => Math.abs(dot(normal(i), direction) - slope) > 1e-3)) continue;
     const origin = fitAxis(vertices.map(point), vertices.map(normal), direction);
-    if (origin) return { kind: "axis", point: origin, direction };
+    if (!origin) continue;
+    const radii = vertices.map((i) => Math.hypot(...cross(subtract(point(i), origin), direction)));
+    const radius = radii.reduce((sum, r) => sum + r, 0) / radii.length;
+    const isCylinder = radii.every((r) => Math.abs(r - radius) < 1e-3 + 1e-5 * radius);
+    return { kind: "axis", point: origin, direction, ...(isCylinder && { radius }) };
   }
   return other;
 }
@@ -202,22 +210,30 @@ function sumAligned(vectors: Vec3[]): Vec3 {
   return sum;
 }
 
-function scale(v: Vec3, factor: number): Vec3 {
+export function scale(v: Vec3, factor: number): Vec3 {
   return [v[0] * factor, v[1] * factor, v[2] * factor];
 }
 
-function subtract(a: ArrayLike<number>, b: ArrayLike<number>): Vec3 {
+export function subtract(a: ArrayLike<number>, b: ArrayLike<number>): Vec3 {
   return [a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!];
 }
 
-function dot(a: ArrayLike<number>, b: ArrayLike<number>): number {
+export function dot(a: ArrayLike<number>, b: ArrayLike<number>): number {
   return a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
 }
 
-function cross(a: ArrayLike<number>, b: ArrayLike<number>): Vec3 {
+export function cross(a: ArrayLike<number>, b: ArrayLike<number>): Vec3 {
   return [
     a[1]! * b[2]! - a[2]! * b[1]!,
     a[2]! * b[0]! - a[0]! * b[2]!,
     a[0]! * b[1]! - a[1]! * b[0]!,
   ];
+}
+
+export function distance(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  return Math.hypot(...subtract(a, b));
+}
+
+export function normalize(v: Vec3): Vec3 {
+  return scale(v, 1 / (Math.hypot(...v) || 1));
 }

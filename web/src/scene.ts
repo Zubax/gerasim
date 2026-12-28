@@ -4,49 +4,61 @@
 // This is a gzip stream with the length of the header (32 bits, little endian), the header, which is a JSON
 // where the typed arrays are replaced with references, and the contents of the arrays.
 
+import type { SavedCuts } from "./cuts.ts";
+import type { SavedMeasurements } from "./measuring.ts";
 import type { ItemMesh, Vec3 } from "./model.ts";
-import type { MateKind, PartRef, RenderMesh } from "./protocol.ts";
+import type { MateKind, RenderMesh, SourceData } from "./protocol.ts";
 
 export const EXTENSION = ".gerasim";
 /** To be incremented with every change of the format; the older files are not supported. */
-const VERSION = 2;
+const VERSION = 3;
 
 export interface Scene {
-  /** Meshes are shared between the bodies that come from the same file. */
-  files: { items: [number, ItemMesh][] }[];
+  sources: SavedSource[];
   bodies: SavedBody[];
   mates: SavedMate[];
   /** See `World.contact_history`; the bodies are identified by their indices. */
   contacts: Float32Array;
+  cuts: SavedCuts;
+  measurements: SavedMeasurements;
   view: { position: Vec3; rotation: number[]; center: Vec3 };
   paused: boolean;
 }
 
+/** An imported file. */
+export interface SavedSource extends Omit<SourceData, "items"> {
+  items: [number, ItemMesh][];
+  /** Of every part. */
+  opacity: number[];
+}
+
 export interface SavedBody {
-  file: number;
-  name: string;
-  parts: PartRef[];
+  /** Index of the file. */
+  source: number;
+  parts: number[];
   render: { mesh: RenderMesh; detail: boolean }[];
-  tolerance: number;
-  detailThickness: number;
   /** g */
   mass: number;
   fixed: boolean;
-  visible: boolean;
   /** Position and motion, see `World.state`. */
   state: number[];
 }
 
-/** The rest of the fields are only known to the simulation core. */
-export interface SavedMate {
+/** State of a mate in the simulation; it has other fields, which are of no interest here. */
+export interface MateState {
   kind: MateKind;
   /** Indices of the bodies. */
   bodies: [number, number];
   /** What was in the way when the mate gave up; indices of the bodies too. */
-  obstacles?: number[];
+  obstacles: number[];
   distance: number;
+}
+
+export interface SavedMate extends MateState {
+  /** The parts of the bodies that are mated. */
+  parts: [number, number];
   /** It is marked as conflicting. */
-  conflict?: boolean;
+  conflict: boolean;
 }
 
 const ARRAYS = { Float32Array, Uint32Array, Uint16Array, Int8Array };

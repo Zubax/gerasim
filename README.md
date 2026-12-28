@@ -2,7 +2,7 @@
 
 A playground for solid parts that runs in the browser: drop STEP models into the page, and they become
 rigid bodies that fall, collide, and can be picked up, moved, and mated. It is meant for quick questions
-like "does this part fit into that one" and "how does this assembly move".
+like "does this part fit into that one", "how does this assembly move", and "how thick is this wall".
 
 ## Running
 
@@ -41,13 +41,26 @@ that moves:
 
 If one of the parts would end up under the ground, both of them are raised to make room, unless they are fixed.
 
+The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue), which
+consist of parts. Click a part in the view to select its body, and click again to select the component inside of it, one
+level deeper each time. *Split* divides a body into the components of the next level, which can be divided further; they
+keep their motion, mates, and measurements. The context menu changes the opacity, hides, isolates, fixes, and removes
+what is selected.
+
+*Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle or by entering its
+position; it stays in the world when the parts move. The button in the list applies it to another selection.
+
+*Measure* gives distances and angles between two features, or the size of one if it is clicked twice. It snaps to
+corners, edges, their middles, centers of arcs, axes, flat faces, and the points where the extensions of nearby edges
+meet, such as corners that have been rounded or beveled. The measurements follow the parts.
+
 The import dialog defines the mass (by density or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
 displayed but do not collide and are not counted in the mass. The former is suggested based on the size of the
 model, and both of them are larger for complex ones.
 
 *Save* writes the whole scene into a `.gerasim` file: the parts with their meshes, positions, and masses, the
-mates, and the view. *Open* restores it without the original STEP files. The format changes along with the
+mates, the cuts, the measurements, and the view. *Open* restores it without the original STEP files. The format changes along with the
 application, and files saved by incompatible versions are rejected.
 
 ## How it works
@@ -66,9 +79,16 @@ application, and files saved by incompatible versions are rejected.
 | `web/src/workers/kernel.ts`, `web/src/kernel.ts` | One of these kernels: its worker and the tessellation as such. |
 | `web/src/workers/physics.ts`, `web/src/physics.ts` | Real-time loop, which publishes the poses through shared memory, and its client. |
 | `web/src/model.ts`, `protocol.ts` | Imported models with the recognition of faces; messages between the threads. |
-| `web/src/viewer.ts`, `navigation.ts` | Rendering and the camera. |
+| `web/src/viewer.ts`, `materials.ts`, `navigation.ts` | Rendering and the camera. |
+| `web/src/render.ts`, `section.ts` | Meshes to be displayed, which consist of many parts; surfaces of the cuts. |
+| `web/src/features.ts`, `measure.ts` | Edges and corners recovered from the meshes; distances and angles between them. |
+| `web/src/app.ts` | Sources, bodies, selection, and what everything looks like. The rest is built on top of it. |
+| `web/src/importing.ts`, `saving.ts`, `playback.ts` | Files and the state of the simulation. |
+| `web/src/tree.ts`, `menu.ts`, `actions.ts` | The panel, the context menu, and what they do. |
+| `web/src/tools.ts`, `mating.ts`, `measuring.ts`, `snapping.ts`, `faces.ts` | The tools that take over the clicks. |
+| `web/src/cuts.ts`, `holding.ts`, `marks.ts` | The planes, the hand, and the lines and points on top of the view. |
 | `web/src/scene.ts`, `web/src/workers/scene.ts` | The format of the saved scenes. |
-| `web/src/ui.ts`, `icons.ts`, `main.ts` | Dialogs and the application logic. |
+| `web/src/ui.ts`, `icons.ts`, `main.ts` | Dialogs, and the handling of the input. |
 
 **Import.** OpenCASCADE cannot tessellate a complex 200 MB model within the 4 GB available to WebAssembly,
 and it takes a minute to try. The core splits the file into pieces of about a megabyte, which are processed
@@ -86,6 +106,9 @@ curves are moved behind them, so a pin enters a hole of the same nominal diamete
 Cholesky factorization. Unlike the iterative solvers used in games, it is not sensitive to mass ratios or to
 redundant contacts: a kilogram resting on a 0.1 g shim sinks by less than a micrometer.
 
+**Rendering.** WebGPU is used if the browser has it, otherwise WebGL 2; the status line tells which. The simulation
+runs on the CPU in either case.
+
 Units are millimeters, grams, and seconds; Z is up.
 
 ## Limitations
@@ -99,6 +122,7 @@ Units are millimeters, grams, and seconds; Z is up.
   simple parts, or tens of detailed ones with many round surfaces that fit each other, such as pins and bearings.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
+- Edges of thin layers, which do not collide, are not displayed, and these layers cannot be measured.
 - Nothing is saved automatically.
 
 ## Tests
@@ -110,6 +134,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run shapes                                        # simple shapes made by the CAD kernel, in Node
     npm run models -- a.step b.step                       # import and physics on real models, in Node
     npm run e2e -- [a.step b.step]                        # the built application in Chrome
+    npm run inspect                                       # the same for the tree, cuts, and measurements
     npm run split -- a.step                               # one body per component
 
 ## Deployment

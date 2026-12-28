@@ -581,7 +581,7 @@ impl CollisionMesh {
 
     /// Reports the intersections of a ray with the triangles. `hit` returns the distance beyond which they
     /// are not needed anymore.
-    fn cast(&self, origin: V3, dir: V3, mut limit: f32, mut hit: impl FnMut(f32, u32) -> f32) {
+    pub(crate) fn cast(&self, origin: V3, dir: V3, mut limit: f32, mut hit: impl FnMut(f32, u32) -> f32) {
         let inv = V3::ONE / dir;
         let mut stack = vec![0_u32];
         while let Some(i) = stack.pop() {

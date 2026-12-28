@@ -471,6 +471,8 @@ pub type Color = [f32; 4];
 #[derive(Clone, Debug)]
 pub struct Item {
     id: Id,
+    /// It is often empty.
+    pub name: String,
     context: Id,
     /// Millimeters per length unit.
     scale: f64,
@@ -1190,6 +1192,7 @@ fn new_item(f: &File, id: Id, context: Id, scale: f64) -> Item {
     let shapes = if solid { 1 } else { e.first().get(1).map_or(1, |a| a.list().len() as u32) };
     Item {
         id,
+        name: e.first().first().map(Arg::text).unwrap_or_default().trim().to_string(),
         context,
         scale,
         solid,

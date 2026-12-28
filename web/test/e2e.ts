@@ -2,30 +2,13 @@
 // Without arguments, it imports models that it makes on its own. Set SHOTS to a directory to save screenshots,
 // and SOFTWARE to do without a GPU.
 
-import { spawn } from "node:child_process";
-import { createReadStream, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { OcctKernel, type ShapeHandle } from "occt-wasm";
-import { chromium } from "playwright-core";
-import type { Viewer } from "../src/viewer.ts";
-
-/** What the application exposes for experiments. */
-type Exposed = { gerasim: { viewer: Viewer } };
-
-const kernel = await OcctKernel.init();
-const box = (size: [number, number, number], at: [number, number, number]) =>
-  kernel.translate(kernel.makeBox(...size), ...at);
-
-/** Saves the shapes in STEP files named after them. */
-function save(shapes: Record<string, ShapeHandle>): string[] {
-  const directory = mkdtempSync(`${tmpdir()}/gerasim-`);
-  return Object.entries(shapes).map(([name, shape]) => {
-    const path = `${directory}/${name}.step`;
-    writeFileSync(path, kernel.exportStep(shape));
-    return path;
-  });
-}
+import type { ShapeHandle } from "occt-wasm";
+import { BODY, type Exposed, box, check, kernel, openApplication, run, save, saveText, shot as takeShot } from "./browser.ts";
 
 /** Makes a 6 mm thick plate with a hole of 1 mm, and a square pin of 0.64 mm pointing up from its head. */
 function makePinAndSocket(): string[] {
@@ -78,49 +61,28 @@ const ASSEMBLY = `ISO-10303-21;HEADER;ENDSEC;DATA;
   #90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#93))REPRESENTATION_CONTEXT('',''));
   #93=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));ENDSEC;END-ISO-10303-21;`;
 
-const PORT = 4179;
 const files = process.argv.length > 2 ? process.argv.slice(2) : makePanelAndKnob();
-const shots = process.env["SHOTS"];
-const server = spawn("node_modules/.bin/vite", ["preview", "--port", String(PORT), "--strictPort", "--bypass-lock"], { stdio: "ignore" });
-const browser = await chromium.launch({
-  channel: "chrome",
-  args: process.env["SOFTWARE"]
-    ? ["--disable-gpu", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
-    : ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--ignore-gpu-blocklist"],
-});
-let failed = false;
-const check = (ok: boolean, what: string) => {
-  console.log(`${ok ? "ok" : "FAILED"}: ${what}`);
-  failed ||= !ok;
-};
-
-try {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 850 } });
-  page.on("console", (m) => ["error", "warning"].includes(m.type()) && console.log(`  [${m.type()}] ${m.text()}`));
-  page.on("pageerror", (e) => check(false, `no exceptions: ${e.message}`));
-  const url = `http://localhost:${PORT}/`;
-  for (let k = 0; k < 50 && !(await fetch(url).catch(() => null)); k++) await page.waitForTimeout(100);
-  await page.goto(url);
-  await page.waitForSelector("body[data-ready]", { state: "attached", timeout: 15000 });
-  const shot = (name: string) => shots && page.screenshot({ path: `${shots}/${name}.png` });
+await run(4179, async (page, url) => {
+  const shot = (name: string) => takeShot(page, name);
   const status = () => page.textContent("#status").then((s) => s ?? "");
-  const parts = () => page.locator("#parts li").count();
+  const parts = () => page.locator(BODY).count();
   const atRest = () => page.waitForFunction(() => document.querySelector("#status")!.textContent!.startsWith("At rest"), null, { timeout: 20000 });
   await shot("empty");
 
   /** Everything that has to survive saving; the poses are rounded to what is allowed to change. */
   const describe = async () => ({
-    parts: await page.locator("#parts li").allTextContents(),
+    parts: await page.locator(BODY).allTextContents(),
     mates: await page.locator("#mates li").allTextContents(),
     conflicts: await page.locator("#mates li").evaluateAll((all) => all.map((m) => m.classList.contains("conflict"))),
     // Whether the parts are fixed or hidden, and whether everything is paused.
     toggles: await page.locator("#parts li [aria-pressed], #pause").evaluateAll((all) => all.map((b) => b.ariaPressed)),
+    fixed: await page.locator("#parts li").evaluateAll((all) => all.map((row) => row.classList.contains("fixed"))),
     ...(await page.evaluate(() => {
       const { viewer } = (window as unknown as Exposed).gerasim;
       const bodies = [...viewer["bodies"].values()];
       return {
         poses: bodies.map(({ group }) => [...group.position.toArray(), ...group.quaternion.toArray()]),
-        meshes: bodies.map(({ group }) => group.children.length),
+        meshes: bodies.map(({ meshes, outlines }) => [meshes.length, outlines.length]),
         camera: [...viewer.camera.position.toArray(), ...viewer.camera.quaternion.toArray(), ...viewer.navigation.center.toArray()],
       };
     })),
@@ -135,18 +97,18 @@ try {
     const [download] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), page.keyboard.press("Control+s")]);
     await download.saveAs(path);
     const saving = Date.now() - t;
-    await page.reload();
-    await page.waitForSelector("body[data-ready]", { state: "attached", timeout: 15000 });
+    await openApplication(page, url);
     check((await parts()) === 0, `${what}: the page is empty after reloading`);
     t = Date.now();
     await page.setInputFiles("#scene-file", path);
-    await page.waitForFunction((n) => document.querySelectorAll("#parts li").length === n, before.parts.length, { timeout: 30000 });
+    await page.waitForFunction((n) => document.querySelectorAll("#parts li.body").length === n, before.parts.length, { timeout: 30000 });
     const opening = Date.now() - t;
     await page.waitForTimeout(1000);
     const after = await describe();
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     check(same(before.parts, after.parts) && same(before.mates, after.mates), `${what}: the same parts and mates: ${after.parts.length}, ${after.mates.length}`);
     check(same(before.conflicts, after.conflicts), `${what}: the same conflicts: ${after.conflicts}`);
+    check(same(before.fixed, after.fixed), `${what}: the same parts are fixed: ${after.fixed}`);
     check(same(before.toggles, after.toggles), `${what}: the same switches: ${after.toggles}`);
     check(same(before.meshes, after.meshes), `${what}: the same meshes: ${after.meshes}`);
     const error = (a: number[], b: number[]) => Math.max(...a.map((x, k) => Math.abs(x - b[k]!)));
@@ -179,7 +141,7 @@ try {
       check((await count()) === before, "the summary is restored");
     }
     await page.click("dialog.import button.primary");
-    await page.waitForFunction((n) => document.querySelectorAll("#parts li").length > n, i, { timeout: 60000 });
+    await page.waitForFunction((n) => document.querySelectorAll("#parts li.body").length > n, i, { timeout: 60000 });
     const body = Date.now() - t;
     await page.waitForTimeout(250);
     console.log(`  falling: ${await status()}`);
@@ -202,11 +164,12 @@ try {
     // Lock the parts together by whatever faces are found in the view.
     await page.keyboard.press("4");
     await page.waitForSelector("#prompt:not([hidden])");
-    const view = page.viewportSize()!;
+    const view = (await page.locator("#view canvas").boundingBox())!;
+    const middle = { x: view.x + view.width / 2, y: view.y + view.height / 2 };
     let picks = 0;
     await page.keyboard.down("Shift");
     for (let k = 0; k < 10; k++) {
-      await page.mouse.click(view.width / 2 + 20 * k * Math.cos(k), view.height / 2 + 10 * k * Math.sin(k));
+      await page.mouse.click(middle.x + 20 * k * Math.cos(k), middle.y + 10 * k * Math.sin(k));
       await page.waitForTimeout(25);
     }
     await page.keyboard.up("Shift");
@@ -214,7 +177,7 @@ try {
     check(hint!.includes("stationary"), "a modified click does nothing while mating");
     for (let k = 0; k < 400 && picks < 2; k++) {
       const [r, a] = [5 * Math.sqrt(k), k * 2.4];
-      await page.mouse.click(view.width / 2 + 3.5 * r * Math.cos(a), view.height / 2 + 1.5 * r * Math.sin(a));
+      await page.mouse.click(middle.x + 3.5 * r * Math.cos(a), middle.y + 1.5 * r * Math.sin(a));
       await page.waitForTimeout(25);
       if (await page.locator("#mates li").count()) picks = 2;
       else if ((await page.textContent("#prompt"))!.includes("moving")) picks = 1;
@@ -222,20 +185,20 @@ try {
     check(picks === 2, "two parts can be locked");
     await atRest();
     await shot("locked");
-    await page.locator("#mates li").getByText("Remove").click();
+    await page.locator("#mates li").getByTitle("Remove").click();
     check((await page.locator("#mates li").count()) === 0, "the mate is removed");
     await page.keyboard.press("f");
     await page.waitForTimeout(300);
   }
 
   // Pick up the last part, move it, and let it go.
-  const box = (await page.locator("#view canvas").boundingBox())!;
+  const area = (await page.locator("#view canvas").boundingBox())!;
   let [cx, cy] = [0, 0];
   await page.keyboard.down("Shift");
   for (let k = 0; k < 60 && !(await page.isVisible("#prompt")); k++) {
     // Search in a spiral from the center because the part may be not convex.
-    cx = box.x + box.width / 2 + 4 * k * Math.cos(k);
-    cy = box.y + box.height / 2 + 4 * k * Math.sin(k);
+    cx = area.x + area.width / 2 + 4 * k * Math.cos(k);
+    cy = area.y + area.height / 2 + 4 * k * Math.sin(k);
     await page.mouse.click(cx, cy);
     await page.waitForTimeout(40);
   }
@@ -260,16 +223,16 @@ try {
   await shot("released");
   check((await page.locator("#prompt:not([hidden])").count()) === 0, "the part is released");
 
-  const row = page.locator("#parts li.selected");
+  const row = page.locator(`${BODY}.selected`);
   const name = (await row.locator(".name").textContent())!;
   const click = async () => {
     await page.mouse.click(cx, cy);
     await page.waitForTimeout(100);
-    return page.locator("#parts li.selected .name").allTextContents();
+    return page.locator(`${BODY}.selected .name`).allTextContents();
   };
 
   // Clearing the mass must not remove the part.
-  await row.locator(".edit input").click();
+  await page.locator("#properties .mass-field input").click();
   await page.keyboard.press("End");
   for (let k = 0; k < 8; k++) await page.keyboard.press("Backspace");
   await page.keyboard.type("5");
@@ -278,22 +241,22 @@ try {
   check((await row.locator(".mass").textContent()) === "5 g", "the mass can be edited");
 
   // Hidden parts are not in the way.
-  await row.getByText("Hide").click();
+  await page.keyboard.press("h");
   const behind = new Set<string>();
   for (let k = 0; k < 12; k++) {
-    [cx, cy] = [box.x + box.width / 2 + 12 * k * Math.cos(k), box.y + box.height / 2 + 12 * k * Math.sin(k)];
+    [cx, cy] = [area.x + area.width / 2 + 12 * k * Math.cos(k), area.y + area.height / 2 + 12 * k * Math.sin(k)];
     (await click()).forEach((n) => behind.add(n));
   }
   check(!behind.has(name), "a hidden part does not intercept clicks");
-  await page.locator("#parts li", { hasText: name }).first().click();
-  await page.locator("#parts li.selected").getByText("Hide").click();
+  await page.locator(BODY, { hasText: name }).first().click();
+  await page.keyboard.press("h");
 
   // Remove it while it is being held.
   await page.keyboard.press("f");
   await page.waitForTimeout(100);
   await page.keyboard.down("Shift");
   for (let k = 0; k < 60 && !(await page.isVisible("#prompt")); k++) {
-    await page.mouse.click(box.x + box.width / 2 + 4 * k * Math.cos(k), box.y + box.height / 2 + 4 * k * Math.sin(k));
+    await page.mouse.click(area.x + area.width / 2 + 4 * k * Math.cos(k), area.y + area.height / 2 + 4 * k * Math.sin(k));
     await page.waitForTimeout(40);
   }
   await page.keyboard.up("Shift");
@@ -310,14 +273,14 @@ try {
     await page.click("dialog.import button.primary");
     await page.waitForTimeout(100);
   }
-  await page.waitForFunction((n) => document.querySelectorAll("#parts li").length === n, before + 2, { timeout: 30000 });
+  await page.waitForFunction((n) => document.querySelectorAll("#parts li.body").length === n, before + 2, { timeout: 30000 });
   check(true, "two files are imported at once");
   await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 60000 });
   check((await page.locator(".toast.error").count()) === 0, "still no error messages");
 
   // A rectangular pin and a round hole.
   while (await parts()) {
-    await page.locator("#parts li").first().click();
+    await page.locator(BODY).first().click();
     await page.keyboard.press("Delete");
     await page.waitForTimeout(50);
   }
@@ -335,7 +298,7 @@ try {
     await page.setInputFiles("#files", file);
     await page.waitForSelector("dialog.import button.primary:enabled", { timeout: 20000 });
     await page.click("dialog.import button.primary");
-    await page.waitForFunction((n) => document.querySelectorAll("#parts li").length === n, k + 1, { timeout: 30000 });
+    await page.waitForFunction((n) => document.querySelectorAll("#parts li.body").length === n, k + 1, { timeout: 30000 });
     await atRest();
   }
   await page.keyboard.press("Escape"); // Nothing is selected.
@@ -488,38 +451,20 @@ try {
   const offset = await page.evaluate((id) => {
     const { viewer } = (window as unknown as Exposed).gerasim;
     const { position } = viewer.bodies.get(id)!.group;
-    viewer.fit([id]);
+    viewer.fit(viewer.boxes(id));
     const before = viewer.navigation.center.x;
     position.x += 100;
-    viewer.fit([id]);
+    viewer.fit(viewer.boxes(id));
     position.x -= 100;
     return viewer.navigation.center.x - before;
   }, socket!);
   check(Math.abs(offset - 100) < 1e-3, `the camera finds a part that has just moved: ${offset.toFixed(3)}`);
-  // The list of parts must not cover it. The outline is estimated by the vertices.
-  const [rightmost, panel] = await page.evaluate(() => {
-    const { viewer } = (window as unknown as Exposed).gerasim;
-    viewer.fit();
-    viewer.camera.updateMatrixWorld();
-    const box = viewer.canvas.getBoundingClientRect();
-    const xs = [...viewer.bodies.values()].flatMap(({ meshes }) =>
-      meshes.flatMap((mesh) => {
-        const { position } = mesh.geometry.attributes;
-        return Array.from({ length: position!.count }, (_, k) => {
-          const p = viewer.camera.position.clone().fromBufferAttribute(position as never, k);
-          return box.x + ((mesh.localToWorld(p).project(viewer.camera).x + 1) / 2) * box.width;
-        });
-      }),
-    );
-    return [Math.max(...xs), document.querySelector("#side")!.getBoundingClientRect().left] as const;
-  });
-  check(rightmost < panel, `the panel does not cover the parts: ${rightmost.toFixed(0)}, ${panel.toFixed(0)}`);
   await look(0);
   // The marks of the features are not a part of the body.
   const fitted = (id: number) =>
     page.evaluate((id) => {
       const { viewer } = (window as unknown as Exposed).gerasim;
-      viewer.fit([id]);
+      viewer.fit(viewer.boxes(id));
       return [viewer.bodies.get(id)!.group.children.length, viewer.camera.position.distanceTo(viewer.navigation.center)] as const;
     }, id);
   const unmarked = await fitted(socket!);
@@ -565,8 +510,8 @@ try {
   };
   const without = await red();
   await page.click("#contacts");
-  await page.locator("#parts li .name").first().click(); // Something has to wake it up.
-  await page.locator("#parts li .edit input").fill("0.6");
+  await page.locator(`${BODY} .name`).first().click(); // Something has to wake it up.
+  await page.locator("#properties .mass-field input").fill("0.6");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(400);
   await shot("contacts");
@@ -581,8 +526,8 @@ try {
   // A mate that cannot hold is marked even if nothing moves.
   const toggleFixed = async () => {
     for (const k of [0, 1]) {
-      await page.locator("#parts li .name").nth(k).click();
-      await page.locator("#parts li").nth(k).locator("button").first().click();
+      await page.locator(`${BODY} .name`).nth(k).click();
+      await page.keyboard.press("l");
     }
     await page.keyboard.press("Escape");
   };
@@ -600,12 +545,12 @@ try {
 
   // Saved scenes, now with mates.
   const saved = await roundTrip("mated parts");
-  const item = (k: number) => page.locator("#parts li").nth(k);
+  const item = (k: number) => page.locator(BODY).nth(k);
   await item(0).locator(".name").click();
   // Fixing a part makes the hand let it go even if it is only being picked up.
   await page.evaluate(() => {
     const { viewer } = (window as unknown as Exposed).gerasim;
-    viewer.fit([...viewer.bodies.keys()].slice(0, 1));
+    viewer.fit(viewer.boxes([...viewer.bodies.keys()][0]!));
   });
   await page.waitForTimeout(100);
   const promptHidden = () => page.evaluate(() => document.querySelector<HTMLElement>("#prompt")!.hidden === true);
@@ -616,7 +561,7 @@ try {
       const { x, y } = viewer.bodies.values().next().value!.group.position.clone().project(viewer.camera);
       const [clientX, clientY] = [box.x + ((x + 1) / 2) * box.width, box.y + ((1 - y) / 2) * box.height];
       viewer.canvas.dispatchEvent(new PointerEvent("pointerdown", { button: 0, buttons: 1, shiftKey: true, clientX, clientY }));
-      for (let k = 0; k < toggles; k++) document.querySelector<HTMLElement>("#parts li.selected button")!.click();
+      for (let k = 0; k < toggles; k++) document.querySelector<HTMLElement>("#properties .actions button")!.click();
     }, toggles);
   await pickUpFirst(2);
   await page.waitForTimeout(300);
@@ -626,10 +571,10 @@ try {
   check(!(await promptHidden()), "it can be picked up again");
   await page.keyboard.press("Escape");
   await item(0).locator(".name").click();
-  await item(0).locator("button").nth(0).click(); // Fix.
+  await page.keyboard.press("l"); // Fix.
   await item(1).locator(".name").click();
-  await item(1).locator("button").nth(0).click(); // Fix.
-  await item(1).locator("button").nth(1).click(); // Hide.
+  await page.keyboard.press("l"); // Fix.
+  await item(1).locator(".eye").click();
   await page.keyboard.press("f");
   const fittedToSelected = await camera2();
   await page.keyboard.press("Escape");
@@ -664,19 +609,19 @@ try {
   const states = await page.evaluate(() => (window as unknown as { states: boolean[] }).states);
   check(String(states) === "true,false", `the page is inert in the meantime: ${states}`);
   // A value that is still being typed is saved too.
-  await page.locator("#parts li .name").first().click();
-  await page.locator("#parts li .edit input").fill("7");
+  await page.locator(`${BODY} .name`).first().click();
+  await page.locator("#properties .mass-field input").fill("7");
   await page.evaluate(() => delete window.showSaveFilePicker);
   const [draft] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), page.keyboard.press("Control+s")]);
   const { decode, encode } = await import("../src/scene.ts");
   const draftScene = await decode(new Blob([readFileSync(await draft.path())]));
   // Selecting the number with a double click must not affect the view.
   const steady = await camera2();
-  await page.locator("#parts li .name").first().click();
-  await page.locator("#parts li .edit input").dblclick();
+  await page.locator(`${BODY} .name`).first().click();
+  await page.locator("#properties .mass-field input").dblclick();
   check(String(await camera2()) === String(steady), "a double click on the mass does not move the camera");
   // The keys work after a number has been entered.
-  await page.locator("#parts li .edit input").press("Enter");
+  await page.locator("#properties .mass-field input").press("Enter");
   await page.keyboard.press("c");
   check((await page.getAttribute("#contacts", "aria-pressed")) === "true", "the shortcuts work after entering a mass");
   await page.keyboard.press("c");
@@ -697,15 +642,14 @@ try {
   );
   await page.click("dialog.confirm button.primary", { timeout: 10000 });
   await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
-  await page.waitForFunction(() => document.querySelectorAll("#parts li").length === 3, null, { timeout: 20000 });
+  await page.waitForFunction(() => document.querySelectorAll("#parts li.body").length === 3, null, { timeout: 20000 });
   check((await page.locator("#mates li").count()) === 1, "a scene and a model can be dropped together");
   await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 20000 });
-  await page.locator("#parts li .name").getByText("extra").click();
+  await page.locator(`${BODY} .name`).getByText("extra").click();
   await page.keyboard.press("Delete");
 
   // The solids that belong to the assembly itself are separate from its components.
-  const assembly = `${mkdtempSync(`${tmpdir()}/gerasim-`)}/assembly.step`;
-  writeFileSync(assembly, ASSEMBLY);
+  const assembly = saveText("assembly.step", ASSEMBLY);
   await page.setInputFiles("#files", assembly);
   await page.waitForSelector("dialog.import button.primary:enabled", { timeout: 20000 });
   const options = await page.locator("dialog.import .option").allTextContents();
@@ -718,10 +662,10 @@ try {
     const count = await parts();
     await page.setInputFiles("#files", file);
     await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
-    await page.waitForFunction((n) => document.querySelectorAll("#parts li").length > n, count, { timeout: 20000 });
+    await page.waitForFunction((n) => document.querySelectorAll("#parts li.body").length > n, count, { timeout: 20000 });
     await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 20000 });
-    await page.locator("#parts li .name").last().click();
-    masses.push(await page.locator("#parts li .edit input").evaluate((e) => (e as HTMLInputElement).valueAsNumber));
+    await page.locator(`${BODY} .name`).last().click();
+    masses.push(await page.locator("#properties .mass-field input").evaluate((e) => (e as HTMLInputElement).valueAsNumber));
     await page.keyboard.press("Delete");
   }
   const difference = 1000 * (masses[0]! - masses[1]!);
@@ -730,8 +674,7 @@ try {
   // A scene that cannot be restored leaves the current one alone.
   const damaged = await decode(new Blob([readFileSync(saved)]));
   damaged.mates[0]!.bodies[1] = 100;
-  const damagedPath = `${mkdtempSync(`${tmpdir()}/gerasim-`)}/damaged.gerasim`;
-  writeFileSync(damagedPath, Buffer.from(await (await encode(damaged)).arrayBuffer()));
+  const damagedPath = saveText("damaged.gerasim", Buffer.from(await (await encode(damaged)).arrayBuffer()));
   await page.setInputFiles("#scene-file", damagedPath);
   await page.click("dialog.confirm button.primary", { timeout: 10000 });
   await page.waitForSelector(".toast.error", { timeout: 5000 });
@@ -743,8 +686,7 @@ try {
   await page.locator(".toast.error").click();
   await page.waitForFunction(() => !document.querySelector(".toast.error"), null, { timeout: 15000 });
   // So do wrong files.
-  const wrong = `${mkdtempSync(`${tmpdir()}/gerasim-`)}/wrong.gerasim`;
-  writeFileSync(wrong, "ISO-10303-21;");
+  const wrong = saveText("wrong.gerasim", "ISO-10303-21;");
   await page.setInputFiles("#scene-file", wrong);
   const complaint = await page.textContent(".toast.error", { timeout: 5000 });
   check(complaint!.includes("not a valid scene") && (await parts()) === 2, `a wrong file is rejected: ${complaint}`);
@@ -755,16 +697,11 @@ try {
     const types: Record<string, string> = { html: "text/html", js: "text/javascript", css: "text/css" };
     response.setHeader("Content-Type", types[path.split(".").at(-1)!] ?? "application/octet-stream");
     createReadStream(path).on("error", () => response.destroy()).pipe(response);
-  }).listen(PORT + 1);
-  const other = await browser.newPage();
-  await other.goto(`http://localhost:${PORT + 1}/`);
+  }).listen(0);
+  await once(plain, "listening");
+  const other = await page.context().browser()!.newPage();
+  await other.goto(`http://localhost:${(plain.address() as AddressInfo).port}/`);
   const message = await other.textContent(".toast.fatal", { timeout: 5000 });
   check(message!.startsWith("Cannot start"), "missing headers are reported");
   plain.close();
-} catch (error) {
-  check(false, String(error));
-} finally {
-  await browser.close();
-  server.kill();
-}
-process.exit(failed ? 1 : 0);
+});

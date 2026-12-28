@@ -10,7 +10,7 @@ import {
   POSE_SIZE,
   sharedPoses,
 } from "../protocol.ts";
-import type { SavedMate } from "../scene.ts";
+import type { MateState } from "../scene.ts";
 import init, { World } from "../wasm/gerasim_wasm.js";
 
 /** Longest uninterrupted work, ms; the simulation slows down if it takes more than that. */
@@ -100,6 +100,13 @@ function reserve(count: number): void {
   if (numBodies + count > MAX_BODIES) throw new Error("too many bodies, reload the page");
 }
 
+function addParts(items: Map<number, ItemMesh>, parts: PartRef[], tolerance: number): void {
+  for (const { item, matrix, surface } of parts) {
+    const { positions, indices, faceStarts } = items.get(item)!;
+    world.add_part(positions, indices, faceStarts, new Float64Array(matrix), tolerance, surface);
+  }
+}
+
 function addBody(
   items: Map<number, ItemMesh>,
   parts: PartRef[],
@@ -107,17 +114,14 @@ function addBody(
   mass: MassSpec,
   offset: Float64Array,
 ): number | null {
-  for (const { item, matrix, surface } of parts) {
-    const mesh = items.get(item);
-    if (!mesh) continue;
-    const { positions, indices, faceStarts } = mesh;
-    world.add_part(positions, indices, faceStarts, new Float64Array(matrix), tolerance, surface);
-  }
+  addParts(items, parts, tolerance);
   const id = world.add_body(mass.value, mass.total, offset);
   if (id === undefined) return null;
   numBodies = id + 1;
   return id;
 }
+
+const describe = (id: number) => ({ id, origin: [...world.origin(id)] as Vec3, mass: world.mass(id) });
 
 const api: PhysicsApi = {
   addBodies(items, bodies, extent, tolerance, at) {
@@ -128,30 +132,41 @@ const api: PhysicsApi = {
     const offset = world.place(lo, hi, at[0], at[1], 10 + 0.1 * size);
     return bodies.map(({ parts, mass }) => {
       const id = addBody(items, parts, tolerance, mass, offset);
-      return id === null ? null : { id, origin: [...world.origin(id)] as Vec3, mass: world.mass(id) };
+      return id === null ? null : describe(id);
     });
   },
   removeBody: (id) => world.remove_body(id),
+  splitBody(id, items, groups, tolerance, mates) {
+    reserve(groups.length);
+    for (const parts of groups) {
+      addParts(items, parts, tolerance);
+      world.end_group();
+    }
+    const ids = [...world.split_body(id, new Uint32Array(mates.flat()))];
+    numBodies = Math.max(...ids) + 1;
+    return ids.map(describe);
+  },
   snapshot() {
     const bodies = new Map([...world.bodies()].map((id) => [id, { state: [...world.state(id)], mass: world.mass(id) }]));
-    const mates = new Map([...world.mates()].map((id): [number, SavedMate] => [id, JSON.parse(world.mate(id)!)]));
+    const mates = new Map([...world.mates()].map((id): [number, MateState] => [id, JSON.parse(world.mate(id)!)]));
     return { bodies, mates, contacts: world.contact_history() };
   },
-  restore({ files, bodies, mates, contacts }, replaced) {
+  restore({ sources, bodies, mates, contacts }, replaced) {
     reserve(bodies.length);
-    const items = files.map((f) => new Map(f.items));
+    const items = sources.map((s) => new Map(s.items));
     const ids: number[] = [];
     try {
-      for (const { name, file, parts, tolerance, mass, state, fixed, visible } of bodies) {
-        const id = addBody(items[file]!, parts, tolerance, { value: mass, total: true }, new Float64Array(3));
-        if (id === null) throw new Error(`${name} has no volume`);
+      for (const { source, parts, mass, state, fixed } of bodies) {
+        const { parts: all, tolerance } = sources[source]!;
+        const refs = parts.map((p) => all[p]!);
+        const id = addBody(items[source]!, refs, tolerance, { value: mass, total: true }, new Float64Array(3));
+        if (id === null) throw new Error("a part has no volume");
         ids.push(id);
         world.set_state(id, new Float64Array(state));
         world.set_fixed(id, fixed);
-        world.set_pickable(id, visible);
       }
       const mateIds = mates.map((m) => {
-        const [mated, obstacles] = [m.bodies, m.obstacles ?? []].map((list) => list.map((i) => ids[i]));
+        const [mated, obstacles] = [m.bodies, m.obstacles].map((list) => list.map((i) => ids[i]));
         return world.restore_mate(JSON.stringify({ ...m, bodies: mated, obstacles }));
       });
       for (let i = 0; i < contacts.length; ) {
@@ -168,7 +183,8 @@ const api: PhysicsApi = {
     }
   },
   setFixed: (id, fixed) => world.set_fixed(id, fixed),
-  setPickable: (id, pickable) => world.set_pickable(id, pickable),
+  setMasks: (id, masks) => world.set_masks(id, masks),
+  setCuts: (planes) => world.set_cuts(planes),
   setMass(id, mass) {
     world.set_mass(id, mass.value, mass.total);
     return world.mass(id);
@@ -176,11 +192,12 @@ const api: PhysicsApi = {
   raycast(origin, direction) {
     const hit = world.raycast(new Float64Array(origin), new Float64Array(direction));
     if (!hit) return null;
-    const { body, part, triangle, distance } = hit;
+    const { body, part, triangle, distance, on_cut: onCut } = hit;
     const point = [...hit.point] as Vec3;
     hit.free();
-    return { body, part, triangle, distance, point };
+    return { body, part, triangle, distance, point, onCut };
   },
+  probe: (rays) => rays.map(([origin, direction]) => api.raycast(origin, direction)),
   pickUp(origin, direction) {
     const hit = api.raycast(origin, direction);
     return hit && { ...hit, held: world.grab(hit.body, new Float32Array(hit.point)) };
@@ -209,6 +226,9 @@ const api: PhysicsApi = {
   },
 };
 
+/** Looking does not change anything, everything else does. */
+const isPassive = (method: keyof PhysicsApi) => ["raycast", "probe", "setMasks", "setCuts"].includes(method);
+
 type Call = { id: number; method: keyof PhysicsApi; args: unknown[] };
 
 addEventListener("message", async ({ data }: MessageEvent<{ shared: SharedArrayBuffer } | Call>) => {
@@ -228,7 +248,7 @@ addEventListener("message", async ({ data }: MessageEvent<{ shared: SharedArrayB
   try {
     const result = (api[method] as (...args: unknown[]) => unknown)(...args);
     // The change has to be visible by the time of the reply, even if the simulation is paused.
-    if (method !== "raycast") {
+    if (!isPassive(method)) {
       publish();
       if (showContacts) postMessage({ contacts: world.contacts() });
     }
@@ -237,5 +257,5 @@ addEventListener("message", async ({ data }: MessageEvent<{ shared: SharedArrayB
     postMessage({ id, error: error instanceof Error ? error.message : String(error) });
   }
   // Looking does not change anything, everything else does.
-  if (method !== "raycast") wake();
+  if (!isPassive(method)) wake();
 });

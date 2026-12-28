@@ -8,15 +8,18 @@ import {
   BufferGeometry,
   Color,
   DirectionalLight,
-  DoubleSide,
   Group,
+  ClippingGroup,
   LineBasicMaterial,
   LineSegments,
+  type LineBasicNodeMaterial,
   InstancedBufferAttribute,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
+  type MeshStandardNodeMaterial,
+  Object3D,
   PerspectiveCamera,
   PlaneGeometry,
   PointsNodeMaterial,
@@ -27,15 +30,63 @@ import {
   WebGPURenderer,
 } from "three/webgpu";
 import { instancedBufferAttribute, shapeCircle } from "three/tsl";
+import { type CutPlane, type Look, edgeMaterial, hatchOf, partMaterial, sectionMaterial, setHighlight } from "./materials.ts";
 import type { ItemMesh, Vec3 } from "./model.ts";
 import { Navigation } from "./navigation.ts";
 import { POSE_SIZE, type RenderMesh } from "./protocol.ts";
+import { type Range, gather, rangesOf } from "./render.ts";
+import { slice } from "./section.ts";
+
+/** How a part is displayed. */
+export interface Style {
+  /** The part is not displayed at all if this is zero. */
+  opacity: number;
+  highlight: number;
+  cuts: CutPlane[];
+}
+
+const DEFAULT_STYLE: Style = { opacity: 1, highlight: 0, cuts: [] };
+
+interface Layer {
+  mesh: RenderMesh;
+  detail: boolean;
+  ranges: Range[];
+  /** All of the triangles and all of the edges. */
+  geometry: BufferGeometry;
+  edges: BufferGeometry;
+}
+
+/** Where several parts are cut by a plane. */
+interface SectionView {
+  cut: CutPlane;
+  parts: Set<number>;
+  surface: Mesh<BufferGeometry, MeshStandardNodeMaterial>;
+  outline: LineSegments<BufferGeometry, LineBasicNodeMaterial>;
+  /** The positions of the plane and of the body that it was made for. */
+  state: string;
+}
+
+/** A part as it is known to the simulation. */
+export interface Solid {
+  mesh: ItemMesh;
+  /** To the coordinates of the file. */
+  matrix: Matrix4;
+}
 
 export interface BodyView {
   group: Group;
-  /** What the body consists of; the group also contains the marks that are shown on it. */
-  meshes: Mesh[];
-  materials: MeshStandardMaterial[];
+  /** The parts that have an inside. */
+  solids: ReadonlyMap<number, Solid>;
+  sections: SectionView[];
+  layers: Layer[];
+  /** The visible parts; the group also contains the marks that are shown on it. */
+  meshes: Mesh<BufferGeometry, MeshStandardNodeMaterial>[];
+  outlines: LineSegments<BufferGeometry, LineBasicNodeMaterial>[];
+  /** What contains the above. */
+  content: Object3D;
+  styles: ReadonlyMap<number, Style>;
+  /** Bounding boxes of the parts in the frame of the body. */
+  boxes: Map<number, Box3>;
   /** Radius of the bounding sphere about the origin of the group. */
   radius: number;
   origin: Vec3;
@@ -43,7 +94,6 @@ export interface BodyView {
 
 /** Number of contacts that can be displayed. */
 const MAX_CONTACTS = 4096;
-const HIGHLIGHT = new Color(0x2f7dff);
 
 export class Viewer {
   readonly navigation: Navigation;
@@ -51,14 +101,15 @@ export class Viewer {
   readonly bodies = new Map<number, BodyView>();
   readonly camera = new PerspectiveCamera(40, 1, 0.1, 20000);
   onFrame: (dt: number) => void = () => {};
-  /** Width of the area on the right that is covered with something, pixels. */
-  obscured: () => number = () => 0;
+  /** Functions to be called right before drawing. */
+  readonly beforeRender: (() => void)[] = [];
   private readonly scene = new Scene();
   private readonly renderer: WebGPURenderer;
   private readonly sun = new DirectionalLight(0xffffff, 2.6);
   private readonly contacts: Sprite;
   private readonly contactPoints = new InstancedBufferAttribute(new Float32Array(3 * MAX_CONTACTS), 3);
   private readonly centerMark = makeCenterMark();
+  private showEdges = true;
   private needsRender = true;
   private needsShadows = true;
   private lastFrame = 0;
@@ -120,6 +171,9 @@ export class Viewer {
       if (this.needsShadows) this.updateShadows();
       this.centerMark.position.copy(this.navigation.center);
       this.centerMark.scale.setScalar(this.pixelSize(this.navigation.center));
+      this.camera.updateMatrixWorld();
+      this.bodies.forEach((b) => b.sections.forEach((s) => updateSection(b, s)));
+      this.beforeRender.forEach((f) => f());
       this.renderer.render(this.scene, this.camera);
     });
   }
@@ -129,48 +183,185 @@ export class Viewer {
     this.needsRender = true;
   }
 
-  addBody(id: number, origin: Vec3): void {
-    const group = new Group();
+  /** The planes that cut the bodies have changed. */
+  cutsMoved(): void {
+    this.needsShadows = true;
+    this.invalidate();
+  }
+
+  /** For whatever does not belong to any body. */
+  add(object: Object3D): void {
+    this.scene.add(object);
+    this.invalidate();
+  }
+
+  addBody(id: number, origin: Vec3, solids: ReadonlyMap<number, Solid>): void {
+    const [group, content] = [new Group(), new Group()];
+    group.add(content);
     this.scene.add(group);
-    this.bodies.set(id, { group, meshes: [], materials: [], radius: 0, origin });
+    const lists = { layers: [], meshes: [], outlines: [], sections: [], styles: new Map<number, Style>(), boxes: new Map<number, Box3>() };
+    this.bodies.set(id, { group, content, radius: 0, origin, solids, ...lists });
   }
 
   addMesh(id: number, mesh: RenderMesh, detail: boolean): void {
     const body = this.bodies.get(id);
     if (!body) return;
-    const geometry = new BufferGeometry();
+    const [geometry, edges] = [new BufferGeometry(), new BufferGeometry()];
     geometry.setAttribute("position", new BufferAttribute(mesh.positions, 3));
     geometry.setAttribute("normal", new BufferAttribute(mesh.normals, 4, true));
     geometry.setAttribute("color", new BufferAttribute(mesh.colors, 4, true));
     geometry.setIndex(new BufferAttribute(mesh.indices, 1));
-    const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.05 });
-    if (mesh.surface) material.side = DoubleSide;
-    if (mesh.transparent) Object.assign(material, { transparent: true, depthWrite: false });
-    const object = new Mesh(geometry, material);
-    object.position.set(...body.origin);
-    object.castShadow = !detail;
-    object.receiveShadow = !detail;
     geometry.computeBoundingSphere();
+    edges.setAttribute("position", geometry.getAttribute("position"));
+    edges.setIndex(new BufferAttribute(mesh.edges, 1));
+    edges.boundingSphere = geometry.boundingSphere;
     const { center, radius } = geometry.boundingSphere!;
-    body.radius = Math.max(body.radius, center.clone().add(object.position).length() + radius);
-    material.emissive.copy(body.materials[0]?.emissive ?? new Color(0));
-    body.materials.push(material);
-    body.group.add(object);
-    body.meshes.push(object);
+    const offset = new Vector3(...body.origin);
+    body.radius = Math.max(body.radius, center.clone().add(offset).length() + radius);
+    const layer: Layer = { mesh, detail, ranges: rangesOf(mesh), geometry, edges };
+    const p = new Vector3();
+    for (const { part, vertices } of layer.ranges) {
+      let box = body.boxes.get(part);
+      if (!box) body.boxes.set(part, (box = new Box3()));
+      for (let i = vertices[0]; i < vertices[1]; i++) box.expandByPoint(p.fromArray(mesh.positions, i * 3).add(offset));
+    }
+    body.layers.push(layer);
+    this.display(body, [layer]);
+  }
+
+  /** Changes the look of the parts of a body; the ones that are not given are opaque. */
+  setStyles(id: number, styles: ReadonlyMap<number, Style>): void {
+    const body = this.bodies.get(id);
+    if (!body) return;
+    // Highlighting everything is frequent and does not need new geometry.
+    const parts = [...body.boxes.keys()];
+    const rest = (map: ReadonlyMap<number, Style>, part: number) => {
+      const { opacity, cuts } = map.get(part) ?? DEFAULT_STYLE;
+      return { opacity, cuts };
+    };
+    const same = (a: ReturnType<typeof rest>, b: typeof a) =>
+      a.opacity === b.opacity && a.cuts.length === b.cuts.length && a.cuts.every((c, i) => c === b.cuts[i]);
+    const levels = new Set(parts.flatMap((p) => [body.styles, styles].map((s, i) => `${i}:${s.get(p)?.highlight ?? 0}`)));
+    const isUniform = levels.size === 2 && parts.every((p) => same(rest(body.styles, p), rest(styles, p)));
+    body.styles = styles;
+    if (isUniform) {
+      const level = styles.get(parts[0]!)?.highlight ?? 0;
+      const sections = body.sections.flatMap((s) => [s.surface, s.outline]);
+      for (const { material } of [...body.meshes, ...body.outlines, ...sections]) setHighlight(material, level);
+      return this.invalidate();
+    }
+    this.clear(body);
+    this.display(body, body.layers);
+  }
+
+  private readonly cutNumbers = new Map<CutPlane, number>();
+
+  private numberOf(cut: CutPlane): number {
+    let number = this.cutNumbers.get(cut);
+    if (number === undefined) this.cutNumbers.set(cut, (number = this.cutNumbers.size));
+    return number;
+  }
+
+  /** Makes the objects for the parts that look the same. */
+  private display(body: BodyView, layers: Layer[]): void {
+    const looks = new Map<string, { look: Look; parts: Set<number> }>();
+    for (const part of body.boxes.keys()) {
+      const look = body.styles.get(part) ?? DEFAULT_STYLE;
+      if (look.opacity <= 0) continue;
+      const key = [look.opacity, look.highlight, ...look.cuts.map((c) => this.numberOf(c))].join();
+      const entry = looks.get(key);
+      if (entry) entry.parts.add(part);
+      else looks.set(key, { look, parts: new Set([part]) });
+    }
+    for (const { look, parts } of looks.values()) {
+      const container = new ClippingGroup();
+      container.clippingPlanes = look.cuts.map((c) => c.plane);
+      container.clipShadows = true;
+      container.position.set(...body.origin);
+      for (const layer of layers) {
+        const chosen = layer.ranges.filter((r) => parts.has(r.part));
+        if (chosen.length === 0) continue;
+        const all = chosen.length === layer.ranges.length;
+        const { mesh, detail } = layer;
+        const select = (geometry: BufferGeometry, indices: Uint32Array, key: "indices" | "edges") => {
+          if (all) return geometry;
+          const part = new BufferGeometry();
+          for (const [name, attribute] of Object.entries(geometry.attributes)) part.setAttribute(name, attribute);
+          part.setIndex(new BufferAttribute(gather(indices, chosen.map((r) => r[key])), 1));
+          part.boundingSphere = geometry.boundingSphere;
+          return part;
+        };
+        const object = new Mesh(select(layer.geometry, mesh.indices, "indices"), partMaterial(mesh.transparent, mesh.surface, look));
+        object.castShadow = !detail && look.opacity === 1;
+        object.receiveShadow = !detail;
+        container.add(object);
+        body.meshes.push(object);
+        if (mesh.edges.length === 0) continue;
+        const outline = new LineSegments(select(layer.edges, mesh.edges, "edges"), edgeMaterial(look));
+        outline.visible = this.showEdges;
+        outline.renderOrder = 1;
+        container.add(outline);
+        body.outlines.push(outline);
+      }
+      if (container.children.length) body.content.add(container);
+    }
+    // The sections do not depend on the layers.
+    for (const { look, parts } of layers === body.layers ? looks.values() : []) {
+      const solid = new Set([...parts].filter((p) => body.solids.has(p)));
+      for (const cut of solid.size ? look.cuts : []) {
+        const surface = new Mesh(new BufferGeometry(), sectionMaterial(look));
+        const outline = new LineSegments(new BufferGeometry(), edgeMaterial(look));
+        outline.material.visible = this.showEdges;
+        surface.receiveShadow = true;
+        surface.frustumCulled = outline.frustumCulled = false;
+        outline.renderOrder = 1;
+        // The other planes cut these too.
+        const container = new ClippingGroup();
+        container.clippingPlanes = look.cuts.filter((c) => c !== cut).map((c) => c.plane);
+        container.add(surface, outline);
+        body.content.add(container);
+        body.sections.push({ cut, parts: solid, surface, outline, state: "" });
+      }
+    }
     this.needsShadows = true;
+    this.invalidate();
+  }
+
+  /** Removes everything that `display` has made. */
+  private clear(body: BodyView): void {
+    const own = new Set(body.layers.flatMap((l) => [l.geometry, l.edges]));
+    for (const { geometry, material } of [...body.meshes, ...body.outlines]) {
+      material.dispose();
+      if (!own.has(geometry)) disposeIndex(geometry);
+    }
+    for (const { geometry, material } of body.sections.flatMap((s) => [s.surface, s.outline])) {
+      material.dispose();
+      geometry.dispose();
+    }
+    body.meshes = [];
+    body.outlines = [];
+    body.sections = [];
+    body.content.clear();
+  }
+
+  setShowEdges(show: boolean): void {
+    this.showEdges = show;
+    for (const { outlines, sections } of this.bodies.values()) {
+      for (const o of outlines) o.visible = show;
+      for (const s of sections) s.outline.material.visible = show;
+    }
     this.invalidate();
   }
 
   removeBody(id: number): void {
     const body = this.bodies.get(id);
     if (!body) return;
-    body.group.removeFromParent();
-    body.group.traverse((o) => {
-      if (o instanceof Mesh) {
-        o.geometry.dispose();
-        (o.material as MeshStandardMaterial).dispose();
-      }
+    this.clear(body);
+    body.layers.forEach(({ geometry, edges }) => {
+      disposeIndex(edges);
+      geometry.dispose();
     });
+    body.group.removeFromParent();
     this.bodies.delete(id);
     this.needsShadows = true;
     this.invalidate();
@@ -182,19 +373,6 @@ export class Viewer {
       group.position.set(p[0]!, p[1]!, p[2]!);
       group.quaternion.set(p[3]!, p[4]!, p[5]!, p[6]!);
     }
-    this.needsShadows = true;
-    this.invalidate();
-  }
-
-  setHighlight(id: number, level: number): void {
-    const emissive = HIGHLIGHT.clone().multiplyScalar(level);
-    this.bodies.get(id)?.materials.forEach((m) => m.emissive.copy(emissive));
-    this.invalidate();
-  }
-
-  setVisible(id: number, visible: boolean): void {
-    const body = this.bodies.get(id);
-    if (body) body.group.visible = visible;
     this.needsShadows = true;
     this.invalidate();
   }
@@ -267,50 +445,40 @@ export class Viewer {
     return height / this.canvas.clientHeight;
   }
 
-  private visible(): number[] {
-    return [...this.bodies].filter(([, { group }]) => group.visible).map(([id]) => id);
-  }
-
   toWorld(body: number, point: Vec3): Vector3 {
     return this.bodies.get(body)!.group.localToWorld(new Vector3(...point));
   }
 
-  /** Points the camera at the given bodies, or at all visible ones. If they are falling, at where they land. */
-  fit(ids: Iterable<number> = this.visible(), falling = false): void {
-    const box = new Box3();
-    const boxes: Box3[] = [];
-    for (const id of ids) {
-      const body = this.bodies.get(id);
-      if (!body) continue;
-      // The pose may be newer than what has been drawn.
-      body.group.updateWorldMatrix(true, true);
-      const own = new Box3();
-      body.meshes.forEach((m) => own.expandByObject(m));
-      if (own.isEmpty()) continue;
-      boxes.push(own);
-      box.union(own);
-    }
+  /** Bounding boxes in the world of the given parts of a body, or of all of them, except for the invisible ones. */
+  boxes(id: number, parts?: ReadonlySet<number>): Box3[] {
+    const body = this.bodies.get(id);
+    if (!body) return [];
+    // The pose may be newer than what has been drawn.
+    body.group.updateWorldMatrix(true, true);
+    const isShown = (part: number) => (parts?.has(part) ?? true) && (body.styles.get(part) ?? DEFAULT_STYLE).opacity > 0;
+    return [...body.boxes].filter(([part]) => isShown(part)).map(([, box]) => box.clone().applyMatrix4(body.group.matrixWorld));
+  }
+
+  /** Points the camera at the given boxes, or at everything visible. If it is falling, at where it lands. */
+  fit(boxes = [...this.bodies.keys()].flatMap((id) => this.boxes(id)), falling = false): void {
+    const box = boxes.reduce((union, b) => union.union(b), new Box3());
     if (box.isEmpty()) return;
     const drop = falling ? Math.max(box.min.z, 0) : 0;
     const center = box.getCenter(new Vector3());
     // Find how far the camera has to be to see every corner.
     const vertical = Math.tan(((this.camera.fov / 2) * Math.PI) / 180);
-    const horizontal = vertical * this.camera.aspect;
     const inverse = this.camera.quaternion.clone().invert();
-    // The camera is going to be moved aside such that the center is in the middle of what is left of the view.
-    const covered = Math.min(this.obscured() / this.canvas.clientWidth, 0.5);
     const distances = boxes.flatMap(({ min, max }) =>
       Array.from({ length: 8 }, (_, k) => {
         const corner = new Vector3(k & 1 ? max.x : min.x, k & 2 ? max.y : min.y, k & 4 ? max.z : min.z);
         const p = corner.sub(center).applyQuaternion(inverse);
-        const [left, right] = [p.z - p.x / horizontal, p.z * (1 - 2 * covered) + p.x / horizontal];
-        return Math.max(p.z + Math.abs(p.y) / vertical, left / (1 - covered), right / (1 - covered));
+        return p.z + Math.max(Math.abs(p.y), Math.abs(p.x) / this.camera.aspect) / vertical;
       }),
     );
     center.z -= drop;
     const direction = this.camera.getWorldDirection(new Vector3());
-    const distance = 1.1 * Math.max(...distances);
-    this.navigation.look(center.clone().addScaledVector(direction, -distance), center, distance * horizontal * covered);
+    const distance = 1.1 * distances.reduce((a, b) => Math.max(a, b), 0);
+    this.navigation.look(center.clone().addScaledVector(direction, -distance), center);
   }
 
   private resize(): void {
@@ -326,7 +494,7 @@ export class Viewer {
   /** Fits the shadow map around the bodies. */
   private updateShadows(): void {
     this.needsShadows = false;
-    const views = [...this.bodies.values()].filter((b) => b.group.visible);
+    const views = [...this.bodies.values()].filter((b) => b.meshes.length > 0);
     const center = new Vector3();
     views.forEach((b) => center.addScaledVector(b.group.position, 1 / views.length));
     const radius = Math.max(50, ...views.map((b) => b.group.position.distanceTo(center) + b.radius));
@@ -339,6 +507,68 @@ export class Viewer {
     this.sun.position.copy(center).add(new Vector3(0.35, -0.45, 0.85).normalize().multiplyScalar(size * 2));
     this.sun.shadow.needsUpdate = true;
   }
+}
+
+/** The attributes are shared with other geometries, so they have to be left alone. */
+function disposeIndex(geometry: BufferGeometry): void {
+  for (const name of Object.keys(geometry.attributes)) geometry.deleteAttribute(name);
+  geometry.dispose();
+}
+
+/** Cuts the parts again if the body or the plane has moved. */
+function updateSection(body: BodyView, section: SectionView): void {
+  const { cut, parts, surface, outline } = section;
+  body.group.updateWorldMatrix(true, false);
+  const state = `${cut.version} ${body.group.matrixWorld.elements.join()}`;
+  if (state === section.state) return;
+  section.state = state;
+  const place = new Matrix4().makeTranslation(...body.origin);
+  const local = cut.plane.clone().applyMatrix4(body.group.matrixWorld.clone().invert());
+  const lists = { positions: [] as number[], colors: [] as number[], hatches: [] as number[], indices: [] as number[], edges: [] as number[] };
+  for (const part of parts) {
+    if (!body.boxes.get(part)?.intersectsPlane(local)) continue;
+    const { mesh, matrix } = body.solids.get(part)!;
+    const toBody = place.clone().multiply(matrix);
+    // The items may be scaled.
+    const plane = local.clone().applyMatrix4(toBody.clone().invert());
+    const result = slice(mesh, plane.normal.toArray(), plane.constant);
+    const first = lists.positions.length / 3;
+    const [color, hatch, p] = [colorOf(body, part), hatchOf(part), new Vector3()];
+    for (let i = 0; i < result.positions.length; i += 3) {
+      lists.positions.push(...p.fromArray(result.positions, i).applyMatrix4(toBody).toArray());
+      lists.colors.push(...color);
+      lists.hatches.push(...hatch);
+    }
+    for (const i of result.indices) lists.indices.push(first + i);
+    for (const i of result.edges) lists.edges.push(first + i);
+  }
+  surface.geometry.dispose();
+  outline.geometry.dispose();
+  const [geometry, edges] = [new BufferGeometry(), new BufferGeometry()];
+  surface.visible = outline.visible = lists.positions.length > 0;
+  if (surface.visible) {
+    const count = lists.positions.length / 3;
+    // It faces what has been removed.
+    const normal = local.normal.toArray().map((x) => -x);
+    geometry.setAttribute("position", new BufferAttribute(new Float32Array(lists.positions), 3));
+    geometry.setAttribute("normal", new BufferAttribute(new Float32Array(count * 3).map((_, i) => normal[i % 3]!), 3));
+    geometry.setAttribute("color", new BufferAttribute(new Uint16Array(lists.colors), 4, true));
+    geometry.setAttribute("hatch", new BufferAttribute(new Uint8Array(lists.hatches), 4, true));
+    geometry.setIndex(lists.indices);
+    edges.setAttribute("position", new BufferAttribute(new Float32Array(lists.positions), 3));
+    edges.setIndex(lists.edges);
+  }
+  surface.geometry = geometry;
+  outline.geometry = edges;
+}
+
+/** Color of the first vertex of the part. */
+function colorOf({ layers }: BodyView, part: number): Iterable<number> {
+  for (const { mesh, ranges, detail } of layers) {
+    const range = detail ? undefined : ranges.find((r) => r.part === part);
+    if (range) return mesh.colors.subarray(range.vertices[0] * 4, range.vertices[0] * 4 + 4);
+  }
+  return [40000, 40000, 40000, 65535];
 }
 
 /** Marks the center of rotation: three axes and a ball, sized in pixels, visible through everything. */

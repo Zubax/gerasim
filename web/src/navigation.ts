@@ -45,6 +45,10 @@ export class Navigation {
   probe: (x: number, y: number) => Promise<Vector3 | null> = async () => null;
   /** The left button has been pressed and released at the same place. */
   onClick: (x: number, y: number) => void = () => {};
+  /** Whether something else is going to be dragged with the left button. */
+  isOccupied = (): boolean => false;
+  /** Same for the right button. */
+  onMenu: (x: number, y: number) => void = () => {};
   private readonly raycaster = new Raycaster();
   private drag: Drag | null = null;
   /** Wheel rotation that has not been processed yet. */
@@ -68,12 +72,11 @@ export class Navigation {
     canvas.addEventListener("mousedown", (e) => e.button === 1 && e.preventDefault());
   }
 
-  /** Places the camera and the center of rotation, which gets to the middle of the view or to the left of it. */
-  look(position: Vector3, center: Vector3, aside = 0): void {
+  /** Places the camera and the center of rotation, which gets to the middle of the view. */
+  look(position: Vector3, center: Vector3): void {
     if (this.drag) this.drag.point = null; // It would bring the camera back.
     this.camera.position.copy(position);
     this.camera.lookAt(center);
-    this.camera.translateX(aside);
     this.setCenter(center);
   }
 
@@ -160,6 +163,7 @@ export class Navigation {
   }
 
   private onDown(e: PointerEvent): void {
+    if (e.button === 0 && this.isOccupied()) return;
     if (this.drag) return;
     const at = new Vector2(e.clientX, e.clientY);
     const drag: Drag = { button: e.button, start: at, last: at.clone(), moved: false, point: null, moves: this.moves };
@@ -191,6 +195,7 @@ export class Navigation {
     this.drag = null;
     if (!drag || drag.moved) return;
     if (drag.button === 0) this.onClick(e.clientX, e.clientY);
+    if (drag.button === 2) this.onMenu(e.clientX, e.clientY);
     if (drag.button === 1) void this.locateNow(e.clientX, e.clientY).then((p) => p && this.setCenter(p));
   }
 
