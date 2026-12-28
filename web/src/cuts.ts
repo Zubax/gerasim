@@ -66,10 +66,13 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   c.addEventListener("change", () => viewer.invalidate());
   c.addEventListener("mouseDown", () => {
     faces = active ? findFaces(active.parts ?? allParts()) : [];
-    const [cancel, cut, version] = [checkpoint("look", { lasting: true }), active, active?.cut.version];
+    const [cancel, cut, before] = [checkpoint("look", { lasting: true }), active, active?.cut.plane.clone()];
     const finish = () => {
       c.removeEventListener("mouseUp", finish);
-      if (cut?.cut.version === version) cancel();
+      if (!cut || !before) return cancel();
+      // It may have returned to where it was.
+      const { normal, constant } = cut.cut.plane;
+      if (normal.distanceTo(before.normal) < 1e-9 && Math.abs(constant - before.constant) < 1e-9) cancel();
     };
     c.addEventListener("mouseUp", finish);
   });

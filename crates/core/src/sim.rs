@@ -169,8 +169,7 @@ impl Body {
     /// Finds the free motion and guesses the actual one by extrapolation.
     fn begin(&mut self, gravity: f64, dt: f64) {
         let gyroscopic = gyroscopic(&self.inertia(), self.spin, dt);
-        let speed = self.velocity.length() + self.spin.length() * self.radius;
-        let damping = RESISTANCE_DAMPING.min(RESISTANCE * GRAVITY / speed.max(f64::MIN_POSITIVE));
+        let damping = RESISTANCE_DAMPING.min(RESISTANCE * GRAVITY / self.speed().max(f64::MIN_POSITIVE));
         let rest = 1.0 / (1.0 + damping * dt);
         self.free =
             Self::limited(self.velocity * rest - D3::Z * (gravity * dt), (self.spin + gyroscopic) * rest);

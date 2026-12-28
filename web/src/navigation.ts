@@ -238,8 +238,10 @@ export class Navigation {
     const { origin, direction } = this.ray(x, y);
     // It is only visible from above.
     if (direction.z >= 0 || (origin.z < 0 && !this.orthographic)) return null;
-    const t = -origin.z / direction.z;
-    return Math.abs(t) < MAX_DISTANCE ? origin.addScaledVector(direction, t) : null;
+    const point = origin.addScaledVector(direction, -origin.z / direction.z);
+    // In the orthographic projection, there is no horizon, so the ground may be visible above what is being looked at.
+    const limit = this.orthographic ? 2 * HEIGHT * this.distance : MAX_DISTANCE;
+    return Math.abs(this.depth(point) - (this.orthographic ? this.depth(this.center) : 0)) < limit ? point : null;
   }
 
   /** Intersection of the ray with the plane that passes through the point and faces the camera. */

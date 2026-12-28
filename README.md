@@ -86,7 +86,7 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/workers/import.ts` | Import of one file, distributed over a pool of CAD kernels. |
 | `web/src/workers/kernel.ts`, `web/src/kernel.ts` | One of these kernels: its worker and the tessellation as such. |
 | `web/src/workers/physics.ts`, `web/src/physics.ts` | Real-time loop, which publishes the poses through shared memory, and its client. |
-| `web/src/workers/helper.ts` | Additional threads of the simulation. |
+| `web/src/workers/helper.ts`, `web/src/loading.ts` | Additional threads of the simulation; loading of WebAssembly. |
 | `web/src/model.ts`, `protocol.ts` | Imported models with the recognition of faces; messages between the threads. |
 | `web/src/viewer.ts`, `materials.ts`, `navigation.ts` | Rendering and the camera. |
 | `web/src/render.ts`, `section.ts` | Meshes to be displayed, which consist of many parts; surfaces of the cuts. |

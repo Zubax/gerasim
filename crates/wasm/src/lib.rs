@@ -413,7 +413,7 @@ impl World {
         out
     }
 
-    /// Restores the contacts of a pair of bodies, the first of which has the lower identifier.
+    /// Restores the contacts of a pair of bodies, which are given in the frame of the first one.
     pub fn restore_contacts(&mut self, a: u32, b: u32, contacts: &[f32]) {
         let contacts = contacts.as_chunks::<7>().0.iter();
         self.sim.restore_contacts([a, b], contacts.map(|c| (v3(&c[..3]), v3(&c[3..6]), c[6])));
