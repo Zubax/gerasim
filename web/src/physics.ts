@@ -1,10 +1,18 @@
 // Main-thread side of the physics worker.
 
-import type { PhysicsApi, PhysicsStats } from "./protocol.ts";
+import type { PhysicsApi, PhysicsModule, PhysicsStats } from "./protocol.ts";
 import { POSE_SIZE, SHARED_SIZE, sharedPoses } from "./protocol.ts";
 
 type Reply = { id: number; result?: unknown; error?: string };
-type Event = { ready: true } | { failure: string } | { stats: PhysicsStats } | { contacts: Float32Array } | Reply;
+type Event =
+  | { ready: PhysicsModule }
+  | { failure: string }
+  | { stats: PhysicsStats }
+  | { contacts: Float32Array }
+  | Reply;
+
+/** There are few computations that could be divided among more threads than that. */
+const MAX_HELPERS = 3;
 
 export type Physics = {
   [K in keyof PhysicsApi]: (...args: Parameters<PhysicsApi[K]>) => Promise<ReturnType<PhysicsApi[K]>>;
@@ -31,8 +39,10 @@ export class PhysicsClient {
     const { promise, resolve: markReady, reject: markFailed } = Promise.withResolvers<void>();
     this.ready = promise;
     worker.onmessage = ({ data }: MessageEvent<Event>) => {
-      if ("ready" in data) markReady();
-      else if ("failure" in data) markFailed(new Error(data.failure));
+      if ("ready" in data) {
+        this.addHelpers(data.ready);
+        markReady();
+      } else if ("failure" in data) markFailed(new Error(data.failure));
       else if ("stats" in data) this.onStats(data.stats);
       else if ("contacts" in data) this.onContacts(data.contacts);
       else {
@@ -52,6 +62,16 @@ export class PhysicsClient {
           worker.postMessage({ id, method, args });
         }),
     });
+  }
+
+  /** Some of the cores are left for the rest of the application. */
+  private addHelpers(module: PhysicsModule): void {
+    const count = Math.min(MAX_HELPERS, Math.floor(navigator.hardwareConcurrency / 2) - 1);
+    for (let i = 0; i < count; i++) {
+      const helper = new Worker(new URL("./workers/helper.ts", import.meta.url), { type: "module" });
+      helper.onerror = (e) => this.onFailure(e.message);
+      helper.postMessage(module);
+    }
   }
 
   /** A consistent copy of the poses, or `undefined` if nothing has changed since the last call. */

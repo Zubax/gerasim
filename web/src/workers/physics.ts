@@ -6,12 +6,14 @@ import {
   MAX_BODIES,
   type PartRef,
   type PhysicsApi,
+  type PhysicsModule,
   type PhysicsStats,
   POSE_SIZE,
   sharedPoses,
 } from "../protocol.ts";
 import type { MateState } from "../scene.ts";
 import init, { World } from "../wasm/gerasim_wasm.js";
+import moduleUrl from "../wasm/gerasim_wasm_bg.wasm?url";
 
 /** Longest uninterrupted work, ms; the simulation slows down if it takes more than that. */
 const TIME_SLICE = 14;
@@ -238,10 +240,12 @@ addEventListener("message", async ({ data }: MessageEvent<{ shared: SharedArrayB
   if ("shared" in data) {
     shared = sharedPoses(data.shared);
     try {
-      await init();
+      const module = await WebAssembly.compileStreaming(fetch(moduleUrl));
+      const { memory } = await init({ module_or_path: module });
       world = new World();
       stepTime = 1000 / world.rate;
-      postMessage({ ready: true });
+      const ready: PhysicsModule = { module, memory };
+      postMessage({ ready });
     } catch (error) {
       postMessage({ failure: String(error) });
     }

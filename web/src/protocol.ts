@@ -212,6 +212,12 @@ export interface PhysicsApi {
   setShowContacts(show: boolean): void;
 }
 
+/** The simulation core and its memory, which are shared between the threads. */
+export interface PhysicsModule {
+  module: WebAssembly.Module;
+  memory: WebAssembly.Memory;
+}
+
 export interface PhysicsStats {
   /** Simulated time over the real time; 1 means real-time. */
   speed: number;

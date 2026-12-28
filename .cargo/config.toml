@@ -1,2 +1,12 @@
 [target.wasm32-unknown-unknown]
-rustflags = ["-C", "target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals"]
+# The memory is shared between threads. The standard library has to be built with the same features, see web/build-wasm.sh.
+rustflags = [
+    "-C", "target-feature=+atomics,+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals",
+    "-C", "link-arg=--shared-memory",
+    "-C", "link-arg=--import-memory",
+    "-C", "link-arg=--max-memory=4294967296",
+    "-C", "link-arg=--export=__wasm_init_tls",
+    "-C", "link-arg=--export=__tls_size",
+    "-C", "link-arg=--export=__tls_align",
+    "-C", "link-arg=--export=__tls_base",
+]

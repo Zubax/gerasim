@@ -1,5 +1,7 @@
 //! JavaScript bindings of the simulation core.
 
+mod heap;
+
 use gerasim_core::geom::{CollisionMesh, D3, Part, V3};
 use gerasim_core::sim::{Feature, Mass, MateKind, RATE, Sim, State};
 use gerasim_core::step::Model;
@@ -7,6 +9,9 @@ use glam::{DMat4, DQuat};
 use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
+
+#[global_allocator]
+static HEAP: heap::Heap = heap::Heap;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +173,12 @@ fn v3(v: &[f32]) -> V3 {
 
 fn d3(v: &[f64]) -> D3 {
     D3::from_slice(v)
+}
+
+/// Makes the calling web worker execute parts of the computations of the others that share its memory. This never returns.
+#[wasm_bindgen]
+pub fn help() {
+    gerasim_core::pool::help();
 }
 
 /// The simulated world. Lengths are in millimeters, masses in grams, and Z is up.
