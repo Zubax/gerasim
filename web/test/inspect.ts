@@ -81,6 +81,11 @@ await run(4183, async (page, url) => {
     return readFileSync(await download.path());
   };
   const measurements = () => page.locator("#measurements li .name").allTextContents();
+  const expectCount = async (selector: string, count: number, what: string) => {
+    const isReady = ([selector, n]: readonly [string, number]) => document.querySelectorAll(selector).length === n;
+    await page.waitForFunction(isReady, [selector, count] as const, { timeout: 5000 }).catch(() => {});
+    check((await page.locator(selector).count()) === count, what);
+  };
   /** Checks the last one of the given number of measurements. */
   const expectMeasured = async (count: number, expected: string, what: string) => {
     const isReady = (n: number) => document.querySelectorAll("#measurements li").length === n;
@@ -231,8 +236,10 @@ await run(4183, async (page, url) => {
     await expectMeasured(3, "35 mm", "it is replaced by the distance to something else");
     await page.locator("#measurements").getByTitle("Remove").last().click();
     await click(rim);
+    // The simulation may not have answered yet.
     await page.keyboard.press("m");
     await page.keyboard.press("m");
+    await expectMeasured(3, "⌀ 6 mm", "the size is not lost if the tool is stopped right after the click");
     await click([15, 45, 14]);
     await expectMeasured(4, "392 mm²", "the size remains if the tool is restarted");
     await page.keyboard.press("Escape");
@@ -538,7 +545,6 @@ await run(4183, async (page, url) => {
   // Everything can be undone, one step at a time.
   check(await page.isDisabled("#undo"), "there is nothing to undo after a scene has been opened");
   const everything = async () => {
-    await page.waitForTimeout(400);
     const poses = await page.evaluate(() =>
       [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].map(({ group: { position, quaternion } }) =>
         [...position.toArray(), ...quaternion.toArray()].map((x) => Number(x.toFixed(3)) + 0).join(),
@@ -577,25 +583,39 @@ await run(4183, async (page, url) => {
       await page.keyboard.press("Delete");
     }],
   ];
-  const states = [await everything()];
+  /** Waits until this is so, or until nothing changes anymore if the state is not known. */
+  const settle = async (expected?: string) => {
+    let found = await everything();
+    for (let k = 0; k < 50 && found !== expected; k++) {
+      await page.waitForTimeout(200);
+      const next = await everything();
+      if (expected === undefined && next === found && k > 2) break;
+      found = next;
+    }
+    return found;
+  };
+  const compare = (found: string, expected: string, what: string) =>
+    check(found === expected, `${what}${found === expected ? "" : `:\n${expected}\n${found}`}`);
+  const states = [await settle()];
   for (const [name, act] of steps) {
     await act();
-    states.push(await everything());
+    states.push(await settle());
     check(states.at(-1) !== states.at(-2), `${name} changes something`);
   }
   for (const [i, [name]] of [...steps.entries()].reverse()) {
     await page.keyboard.press("Control+z");
-    const found = await everything();
-    check(found === states[i], `${name} is undone${found === states[i] ? "" : `:\n${states[i]}\n${found}`}`);
+    compare(await settle(states[i]), states[i]!, `${name} is undone`);
   }
   check(await page.isDisabled("#undo"), "everything has been undone");
   for (const [i, [name]] of steps.entries()) {
     await page.keyboard.press("Control+y");
-    const found = await everything();
-    check(found === states[i + 1], `${name} is done again${found === states[i + 1] ? "" : `:\n${states[i + 1]}\n${found}`}`);
+    compare(await settle(states[i + 1]), states[i + 1]!, `${name} is done again`);
   }
-  for (const _ of steps) await page.click("#undo");
-  check((await everything()) === states[0], "it can be undone again");
+  for (const i of [...steps.keys()].reverse()) {
+    await page.click("#undo");
+    await settle(states[i]);
+  }
+  compare(await settle(states[0]), states[0]!, "it can be undone again");
   await page.keyboard.press("Escape");
 
   // Something that turns out to change nothing does not affect what can be done again.
@@ -603,14 +623,14 @@ await run(4183, async (page, url) => {
   await page.keyboard.down("Shift");
   await page.mouse.click(base.x, base.y);
   await page.keyboard.up("Shift");
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => document.querySelector("#toasts")!.textContent!.includes("is fixed"), null, { timeout: 5000 });
   check((await page.isEnabled("#redo")) && (await page.isDisabled("#undo")), "a fixed part cannot be picked up, which is not a step");
   const handles = () => page.locator("#cuts li.selected").count();
   await page.locator("#cuts input").fill("-6");
   await page.keyboard.press("Enter");
   check((await handles()) === 1, "the cut can be moved further");
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(200);
+  await settle(states[0]);
   check((await handles()) === 1, "it still can after undoing the movement");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Shift+H");
@@ -620,26 +640,25 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("m");
   const points = (await measurements()).length;
   await click([60, 0, 4]);
-  await page.waitForTimeout(100);
+  await page.waitForFunction(() => document.querySelector("#prompt")!.textContent!.includes("another feature"), null, { timeout: 5000 });
   await page.keyboard.press("Control+z");
   await click([60, 20, 4]);
   await expectMeasured(points + 1, "70 mm", "the corner has been forgotten");
   await page.keyboard.press("m");
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(200);
+  await expectCount("#measurements li", points, "this is undone too");
   // The size of the first feature is undone together with its selection.
   const count = (await measurements()).length;
   await page.keyboard.press("m");
   await click([20, 0, 4]);
   await expectMeasured(count + 1, "60 mm", "an edge");
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(200);
-  check((await measurements()).length === count, "the measurement is undone");
+  await expectCount("#measurements li", count, "the measurement is undone");
   await click([60, 20, 4]);
   await expectMeasured(count + 1, "70 mm", "the next click begins another measurement");
   await page.keyboard.press("m");
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(200);
+  await expectCount("#measurements li", count, "everything is as it was");
 
   // The parts fall apart, and the measurements follow them.
   await page.keyboard.press("Space");

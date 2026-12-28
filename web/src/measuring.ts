@@ -118,8 +118,16 @@ function makeTool() {
       show(anchor);
     }),
     async click(x: number, y: number) {
+      const isSecond = first !== null;
       const anchor = await snap(x, y);
-      if (!isActive(self) || !anchor || !isShown(anchor)) return;
+      if (!anchor || !isShown(anchor)) return;
+      if (!isActive(self)) {
+        // The size remains when the tool is stopped, even if this happens before the feature is found.
+        if (isSecond || !compute([anchor])) return;
+        checkpoint("look");
+        addMeasurement([anchor]);
+        return;
+      }
       if (!first || isFirstLost()) {
         first?.clear();
         checkpoint("look");
