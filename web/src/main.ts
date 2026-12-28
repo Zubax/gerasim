@@ -334,6 +334,9 @@ physics.onStats = (stats) => {
 };
 physics.onFailure = (message) => toast(`Simulation crashed, reload the page: ${message}`, "fatal");
 
+// Nothing is saved automatically.
+window.addEventListener("beforeunload", (e) => bodies.size > 0 && e.preventDefault());
+
 async function start(): Promise<void> {
   await Promise.all([viewer.start(), physics.ready]);
   setUpPointer();

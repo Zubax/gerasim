@@ -409,7 +409,9 @@ await run(4183, async (page, url) => {
   });
   const before = JSON.stringify(await state());
   const saved = await save();
+  const asked = page.waitForEvent("dialog", { timeout: 5000 }).then((d) => d.type(), () => "none");
   await openApplication(page, url);
+  check((await asked) === "beforeunload", `the page does not close without asking: ${await asked}`);
   await page.setInputFiles("#scene-file", saveText("rig.gerasim", saved));
   await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "4", null, { timeout: 10000 });
   await page.waitForTimeout(500);

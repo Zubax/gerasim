@@ -129,7 +129,7 @@ Units are millimeters, grams, and seconds; Z is up.
 - Thin layers, which do not collide, are not listed; they look the same as the part that they are on. Their edges are
   not displayed, and they cannot be measured.
 - A body that has been split cannot be joined again.
-- Nothing is saved automatically.
+- Nothing is saved automatically; the page only asks before it is closed.
 
 ## Tests
 

@@ -56,6 +56,8 @@ export async function run(port: number, test: (page: Page, url: string) => Promi
   try {
     const page = await browser.newPage({ viewport: { width: 1400, height: 850 } });
     page.on("console", (m) => ["error", "warning"].includes(m.type()) && console.log(`  [${m.type()}] ${m.text()}`));
+    // The page asks for a confirmation when it is about to be closed.
+    page.on("dialog", (d) => d.accept());
     page.on("pageerror", (e) => check(false, `no exceptions: ${e.message}`));
     const url = `http://localhost:${port}/`;
     for (let k = 0; k < 50 && !(await fetch(url).catch(() => null)); k++) await page.waitForTimeout(100);
