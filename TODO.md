@@ -8,3 +8,4 @@
   turns this into a distance or an angle between the two. To keep the own dimension, stop the tool and start it again.
 - Shortcuts should be mnemonic, like M or Ctrl+M for the measuring tool instead of 5, and likewise for the other tools that
   are on digits now (cut, mates).
+- An orthographic projection next to the present perspective one, which stays the default.

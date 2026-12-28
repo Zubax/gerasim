@@ -48,7 +48,7 @@ const MAX_DEPTH: f32 = 2.0;
 const MAX_LOST_DEPTH: f32 = 0.5;
 /// The nearby features are looked for within the distance that the shapes may cover relative to each other over this many
 /// steps, but not less and not more than given, mm.
-const FORESIGHT: f32 = 6.0;
+const FORESIGHT: f32 = 3.0;
 const MIN_FORESIGHT: f32 = 0.1;
 const MAX_FORESIGHT: f32 = 0.8;
 /// How much the shapes may turn relative to each other before the features are looked for again, rad.
