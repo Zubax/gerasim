@@ -168,6 +168,10 @@ function setUpPointer(): void {
     dragHeld(e.clientX, e.clientY);
     activeTool()?.hover(e.clientX, e.clientY);
   });
+  // The camera has moved, so there may be something else under the pointer.
+  for (const type of ["pointerup", "wheel"] as const) {
+    canvas.addEventListener(type, (e) => requestAnimationFrame(() => activeTool()?.hover(e.clientX, e.clientY)), { passive: true });
+  }
   canvas.addEventListener("wheel", (e) => {
     if (!isBusy()) return;
     e.preventDefault();

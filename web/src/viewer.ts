@@ -55,6 +55,8 @@ interface Layer {
 /** Where several parts are cut by a plane. */
 interface SectionView {
   cut: CutPlane;
+  /** The other planes that cut the same parts. */
+  others: CutPlane[];
   parts: Set<number>;
   surface: Mesh<BufferGeometry, MeshStandardNodeMaterial>;
   outline: LineSegments<BufferGeometry, LineBasicNodeMaterial>;
@@ -350,8 +352,9 @@ export class Viewer {
         // The other planes cut these too.
         const container = new Group();
         container.add(surface, outline);
-        this.place(body, container, look.cuts.filter((c) => c !== cut));
-        body.sections.push({ cut, parts: solid, surface, outline, state: "" });
+        const others = look.cuts.filter((c) => c !== cut);
+        this.place(body, container, others);
+        body.sections.push({ cut, others, parts: solid, surface, outline, state: "" });
       }
     }
     this.needsShadows = true;
@@ -558,9 +561,9 @@ function disposeIndex(geometry: BufferGeometry): void {
 
 /** Cuts the parts again if the body or the plane has moved. */
 function updateSection(body: BodyView, section: SectionView): void {
-  const { cut, parts, surface, outline } = section;
+  const { cut, others, parts, surface, outline } = section;
   body.group.updateWorldMatrix(true, false);
-  const state = `${cut.version} ${body.group.matrixWorld.elements.join()}`;
+  const state = `${[cut, ...others].map((c) => c.version)} ${body.group.matrixWorld.elements.join()}`;
   if (state === section.state) return;
   section.state = state;
   const place = new Matrix4().makeTranslation(...body.origin);
@@ -597,11 +600,36 @@ function updateSection(body: BodyView, section: SectionView): void {
     geometry.setAttribute("color", new BufferAttribute(new Uint16Array(lists.colors), 4, true));
     geometry.setAttribute("hatch", new BufferAttribute(new Uint8Array(lists.hatches), 4, true));
     geometry.setIndex(lists.indices);
+    // The sections meet there. The lines are slightly inside, otherwise the other planes would cut them away.
+    const toLocal = body.group.matrixWorld.clone().invert();
+    for (const { plane } of others) {
+      const across = plane.clone().applyMatrix4(toLocal);
+      across.constant -= RIDGE_DEPTH;
+      addRidge(lists, across);
+    }
     edges.setAttribute("position", new BufferAttribute(new Float32Array(lists.positions), 3));
     edges.setIndex(lists.edges);
   }
   surface.geometry = geometry;
   outline.geometry = edges;
+}
+
+/** mm */
+const RIDGE_DEPTH = 1e-3;
+
+/** Adds the edges where the plane crosses the triangles. */
+function addRidge({ positions, indices, edges }: { positions: number[]; indices: number[]; edges: number[] }, plane: Plane): void {
+  const corners = [new Vector3(), new Vector3(), new Vector3()];
+  for (let i = 0; i < indices.length; i += 3) {
+    corners.forEach((c, k) => c.fromArray(positions, indices[i + k]! * 3));
+    const heights = corners.map((c) => plane.distanceToPoint(c));
+    const ends = corners.flatMap((c, k) => {
+      const [a, b] = [heights[k]!, heights[(k + 1) % 3]!];
+      return a < 0 !== b < 0 ? [c.clone().lerp(corners[(k + 1) % 3]!, a / (a - b))] : [];
+    });
+    if (ends.length !== 2) continue;
+    for (const end of ends) edges.push(positions.push(...end.toArray()) / 3 - 1);
+  }
 }
 
 /** Color of the first triangle of the part. */

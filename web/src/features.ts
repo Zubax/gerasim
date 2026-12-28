@@ -119,7 +119,9 @@ function classify(points: Vec3[]): Edge {
   if (size > tolerance) {
     const direction = scale(chord, 1 / size);
     const off = (p: Vec3) => Math.hypot(...cross(subtract(p, first), direction));
-    if (points.every((p) => off(p) < tolerance)) return { ...curve, kind: "line", points: [first, last], length: size };
+    // Some of the straight edges are divided, and their points are only as exact as the numbers in the file.
+    const allowed = Math.max(tolerance, Math.min(1e-3 * length, 1e-3));
+    if (points.every((p) => off(p) < allowed)) return { ...curve, kind: "line", points: [first, last], length: size };
   }
   // Three points that are far from each other define the circle.
   const [a, b, c] = [first, points[Math.floor(points.length / 3)]!, points[Math.floor((points.length * 2) / 3)]!];

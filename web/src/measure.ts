@@ -127,12 +127,8 @@ function axes(a: Vec3, b: Vec3): string[] {
 
 /** The nearest points of a sequence of segments and something else. */
 function approach(points: Vec3[], other: Shape): [Vec3, Vec3] {
-  const target = (p: Vec3): Vec3 => {
-    if (other.kind === "line" || other.kind === "plane") return project(p, other);
-    if (other.kind !== "curve") return other.point;
-    const on = other.points.slice(1).map((q, i) => projectOnSegment(p, other.points[i]!, q));
-    return on.reduce((x, y) => (distance(p, x) <= distance(p, y) ? x : y));
-  };
+  if (other.kind === "curve") return approachCurve(points, other.points);
+  const target = (p: Vec3) => (other.kind === "line" || other.kind === "plane" ? project(p, other) : other.point);
   const gap = (p: Vec3) => distance(p, target(p));
   const gaps = points.map(gap);
   let best = points[gaps.indexOf(Math.min(...gaps))]!;
@@ -141,6 +137,7 @@ function approach(points: Vec3[], other: Shape): [Vec3, Vec3] {
     let [from, to] = [points[i]!, end];
     // The distance changes by no more than the length of the way.
     if ((gaps[i]! + gaps[i + 1]! - distance(from, to)) / 2 >= least) return;
+    // There is only one minimum.
     for (let k = 0; k < 40; k++) {
       const [p, q] = [add(from, subtract(to, from), 1 / 3), add(from, subtract(to, from), 2 / 3)];
       if (gap(p) <= gap(q)) to = q;
@@ -151,9 +148,44 @@ function approach(points: Vec3[], other: Shape): [Vec3, Vec3] {
   return [best, target(best)];
 }
 
-function projectOnSegment(p: Vec3, a: Vec3, b: Vec3): Vec3 {
-  const side = subtract(b, a);
-  return add(a, side, Math.min(Math.max(dot(subtract(p, a), side) / (dot(side, side) || 1), 0), 1));
+/** Segments in a group. */
+const GROUP = 16;
+
+/** The same for two sequences. They may be long, so the segments are examined in groups that are near each other. */
+function approachCurve(a: Vec3[], b: Vec3[]): [Vec3, Vec3] {
+  const groups = (points: Vec3[]) =>
+    Array.from({ length: Math.ceil((points.length - 1) / GROUP) }, (_, i) => {
+      const own = points.slice(i * GROUP, (i + 1) * GROUP + 1);
+      const center = own[own.length >> 1]!;
+      return { own, center, radius: Math.max(...own.map((p) => distance(p, center))) };
+    });
+  const others = groups(b);
+  const pairs = groups(a).flatMap((u) => others.map((v) => ({ u, v, bound: distance(u.center, v.center) - u.radius - v.radius })));
+  let best: [Vec3, Vec3] = [a[0]!, b[0]!];
+  let least = distance(...best);
+  for (const { u, v, bound } of pairs.sort((x, y) => x.bound - y.bound)) {
+    if (bound >= least) break;
+    for (let i = 1; i < u.own.length; i++) {
+      for (let k = 1; k < v.own.length; k++) {
+        const found = approachSegment(u.own[i - 1]!, u.own[i]!, v.own[k - 1]!, v.own[k]!);
+        const gap = distance(...found);
+        if (gap < least) [best, least] = [found, gap];
+      }
+    }
+  }
+  return best;
+}
+
+/** The nearest points of two segments. */
+function approachSegment(a: Vec3, b: Vec3, c: Vec3, d: Vec3): [Vec3, Vec3] {
+  const [u, v, w] = [subtract(b, a), subtract(d, c), subtract(a, c)];
+  const [uu, vv, uv, uw, vw] = [dot(u, u), dot(v, v), dot(u, v), dot(u, w), dot(v, w)];
+  const clamp = (x: number) => Math.min(Math.max(x, 0), 1);
+  const square = uu * vv - uv * uv;
+  let s = square > 1e-12 * uu * vv ? clamp((uv * vw - uw * vv) / square) : 0;
+  const t = clamp((uv * s + vw) / (vv || 1));
+  s = clamp((uv * t - uw) / (uu || 1));
+  return [add(a, u, s), add(c, v, t)];
 }
 
 /** The nearest point of the line or the plane. */

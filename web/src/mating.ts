@@ -66,7 +66,7 @@ function makeTool(kind: MateKind): Tool {
   const choose = async (ray: Ray) => {
     if (!isActive(self)) return;
     const pick = await pickFace(ray);
-    if (!pick || !isActive(self) || !pick.body.source.owners[pick.part]) return;
+    if (!pick || !isActive(self) || !pick.body.source.owners[pick.part] || !opacityAt(pick.body.source, pick.part)) return;
     if (!accepts.includes(pick.surface)) return toast(`Click ${hint}`, "info");
     if (!first) {
       first = { pick, clear: show(pick, FIRST) };

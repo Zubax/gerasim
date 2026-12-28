@@ -222,6 +222,15 @@ await run(4183, async (page, url) => {
     );
   };
 
+  // Ranges of the tree, and exceptions from them.
+  await row("base").click();
+  await row("block").click({ modifiers: ["Shift"] });
+  await expectRows("a group is not selected in part", "body rig", "inner base selected", "inner front", "inner block selected", "inner pin", "inner back");
+  await row("back").click({ modifiers: ["Shift"] });
+  await row("block").click({ modifiers: ["Control"] });
+  await expectRows("a part of a group is deselected", "body rig", "inner base selected", "inner front", "inner block", "inner pin selected", "inner back selected");
+  await page.keyboard.press("Escape");
+
   // Cut only one of the components.
   await row("front").click();
   await page.click("#cut");

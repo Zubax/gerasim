@@ -144,7 +144,7 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   const straight: Straight[] = [];
   const corners: Vec3[] = [];
   for (const { source, part } of parts.values()) {
-    if (isRemoved(source, part)) continue;
+    if (opacityAt(source, part) === 0 || isRemoved(source, part)) continue;
     const ref = source.parts[part]!;
     const mesh = source.items.get(ref.item)!;
     const matrix = sourceMatrix(source.owners[part]!).multiply(new Matrix4().fromArray(ref.matrix));

@@ -106,13 +106,13 @@ function makeTool() {
     hover: latest(async (x, y) => {
       const anchor = await snap(x, y);
       leave();
-      if (!isActive(self) || (anchor && !isPresent(anchor))) return;
+      if (!isActive(self) || (anchor && !isShown(anchor))) return;
       if (anchor) hovered = pick(anchor, HOVER);
       show(anchor);
     }),
     async click(x: number, y: number) {
       const anchor = await snap(x, y);
-      if (!isActive(self) || !anchor || !isPresent(anchor)) return;
+      if (!isActive(self) || !anchor || !isShown(anchor)) return;
       if (!first || !isPresent(first.anchor)) {
         first?.clear();
         first = pick(anchor, PICKED);
@@ -132,10 +132,11 @@ function makeTool() {
     },
     check() {
       const isLost = ({ anchor, body }: Picked) => !isShown(anchor) || anchor.source.owners[anchor.part] !== body;
+      const wasHovered = hovered !== null;
       if (hovered && isLost(hovered)) leave();
-      if (!first || !isLost(first)) return;
-      self.stop();
-      prompt(HINT);
+      if (first && isLost(first)) self.stop();
+      else if (hovered || !wasHovered) return;
+      show(null);
     },
   };
   return self;

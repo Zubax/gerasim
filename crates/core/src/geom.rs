@@ -117,7 +117,7 @@ pub(crate) const CORNER: f32 = 0.05;
 /// Solids of the same body that are closer than this to each other are considered to be fused, mm.
 const SEAM: f32 = 0.005;
 /// Thickness given to the surfaces that do not enclose any volume, mm.
-const SHEET: f32 = 0.1;
+pub(crate) const SHEET: f32 = 0.1;
 
 /// Several points around the given one in the plane with the given normal. The directions are arbitrary, so that they
 /// are unlikely to be along any edges.

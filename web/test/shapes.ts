@@ -97,6 +97,13 @@ for (const [name, shape, expected] of [
   const { mesh } = await load(shape);
   check(counts(mesh) === expected, `${name} has these corners, lines, arcs, and curves: ${counts(mesh)}`);
 }
+// A straight edge that is divided with small errors, as in some of the models of connectors.
+const strip = (() => {
+  const top = [0, 0.13, 0.27, 0.4].map((x, i): Vec3 => [x, i % 3 ? 0.36e-3 : 0, 0]);
+  const positions = new Float32Array([...top.flat(), 0.4, -1, 0, 0, -1, 0]);
+  return { positions, indices: new Uint32Array([5, 1, 0, 5, 2, 1, 5, 3, 2, 5, 4, 3]), faceStarts: new Uint32Array([0, 4]), faceIds: new Uint32Array(1) };
+})() as unknown as ItemMesh;
+check(counts(strip) === "4,4,0,0", `a divided edge is straight: ${counts(strip)}`);
 const drilled = (await load(hollow)).mesh;
 const [circle] = featuresOf(drilled).edges.filter((e) => e.kind === "arc");
 const isExact = Math.abs(circle!.radius - 4) < 1e-3 && Math.hypot(circle!.center[0] - 10, circle!.center[1] - 10) < 1e-3;
@@ -144,6 +151,20 @@ for (const [name, other, expected] of [
   const found = [measure(curve, other), measure(other, curve)].map((m) => m.distance!);
   check(found.every((d) => Math.abs(d - expected) < 1e-3), `an ellipse and ${name}: ${found}`);
 }
+// The nearest points are not near the vertices, and the order does not matter.
+const track: Shape = { kind: "curve", point: [0, 0, 0], length: 40, points: [[-20, 0, 0], [20, 0, 0]] };
+const rim = Array.from({ length: 33 }, (_, i): Vec3 => [10 * Math.cos((i * Math.PI) / 16), 0, 1 + 0.4 * Math.cos((i * Math.PI) / 16)]);
+const tilted: Shape = { kind: "curve", point: rim[0]!, length: 40, points: rim };
+const both = [measure(track, tilted), measure(tilted, track)].map((m) => m.distance!);
+check(both.every((d) => Math.abs(d - 0.6) < 1e-6), `a tilted rim above a straight curve: ${both}`);
+const helix = (phase: number): Shape => {
+  const points = Array.from({ length: 605 }, (_, i): Vec3 => [3 * Math.cos(i / 10 + phase), 3 * Math.sin(i / 10 + phase), i / 100]);
+  return { kind: "curve", point: points[0]!, length: 200, points };
+};
+const started = performance.now();
+const apart = measure(helix(0), helix(Math.PI)).distance!;
+const elapsed = performance.now() - started;
+check(Math.abs(apart - 0.314) < 0.01 && elapsed < 500, `threads: ${apart.toFixed(3)} mm in ${elapsed.toFixed(0)} ms`);
 const loop: Vec3[] = Array.from({ length: 65 }, (_, i) => [10 * Math.cos((i * Math.PI) / 32), 6 * Math.sin((i * Math.PI) / 32), 0]);
 const near = loop[64]!.map((x, k) => x + 0.4 * (loop[63]![k]! - x) + (k === 2 ? 0.1 : 0)) as Vec3;
 const closing = measure({ kind: "curve", point: loop[0]!, length: 51, points: loop }, point(...near)).distance!;

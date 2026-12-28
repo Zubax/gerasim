@@ -98,21 +98,45 @@ function click(key: string, e: MouseEvent): void {
   if (e.shiftKey && anchor !== null && rows.has(anchor)) {
     const keys = [...rows.keys()];
     const [from, to] = [keys.indexOf(anchor), keys.indexOf(key)].sort((a, b) => a - b) as [number, number];
-    return select(keys.slice(from, to + 1).map((k) => rows.get(k)!.item), e.ctrlKey || e.metaKey);
+    const range = new Set(keys.slice(from, to + 1));
+    // A group is not selected unless all of its rows are.
+    const isWhole = ({ source, node }: Item): boolean =>
+      source.children[node]!.every((child) => {
+        const row = rows.get(keyOf({ source, node: child }));
+        return !row || (range.has(keyOf(row.item)) && isWhole(row.item));
+      });
+    const items = [...range].map((k) => rows.get(k)!.item);
+    return select(items.filter(isWhole), e.ctrlKey || e.metaKey);
   }
   anchor = key;
   if (!(e.ctrlKey || e.metaKey)) return select([item]);
-  if (selection.has(key)) {
-    selection.delete(key);
-    select([], true);
-  } else select([item], true);
+  const selected = selectedAncestors(item);
+  if (!selected.length) return select([item], true);
+  // Its neighbors in the group stay selected.
+  for (const node of selected) {
+    selection.delete(keyOf({ source: item.source, node }));
+    if (node !== item.node) {
+      for (const child of item.source.children[node]!) selection.set(keyOf({ source: item.source, node: child }), { source: item.source, node: child });
+    }
+  }
+  select([], true);
+}
+
+/** The nodes from the selected one down to the given one; nothing if it is not selected on its own or within a group. */
+function selectedAncestors({ source, node }: Item): number[] {
+  const path: number[] = [];
+  for (let i: number | null = node; i !== null; i = source.tree[i]!.parent) path.unshift(i);
+  const first = path.findIndex((i) => selection.has(keyOf({ source, node: i })));
+  return first < 0 ? [] : path.slice(first);
 }
 
 /** Updates the rows without replacing them. */
 function update(): void {
   for (const [key, { item, node, body, mass, eye }] of rows) {
     const opacity = opacityOf(partSet([item]));
-    node.classList.toggle("selected", selection.has(key));
+    const isSelected = selection.has(key);
+    node.classList.toggle("selected", isSelected);
+    node.classList.toggle("within", !isSelected && selectedAncestors(item).length > 0);
     node.classList.toggle("off", opacity === 0);
     node.classList.toggle("fixed", body?.fixed ?? false);
     eye.ariaPressed = String(opacity === 0);

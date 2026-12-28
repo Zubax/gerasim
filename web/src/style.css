@@ -242,6 +242,10 @@ dialog {
   background: #eef2f7;
 }
 
+#side li.within {
+  background: #f0f5fe;
+}
+
 #side li.selected {
   background: #dce8fd;
 }

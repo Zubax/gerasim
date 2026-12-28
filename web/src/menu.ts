@@ -1,7 +1,6 @@
 // The context menu of the parts.
 
 import {
-  TRANSLUCENT,
   canDivide,
   divideSelected,
   fit,
@@ -9,13 +8,17 @@ import {
   removeSelected,
   showAll,
   toggleFixed,
+  toggleTranslucent,
+  toggleVisible,
   wholeBodies,
 } from "./actions.ts";
-import { hide, opacityOf, partSet, selection, setOpacity, show } from "./app.ts";
+import { opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
 import { addCut } from "./cuts.ts";
 import { el } from "./ui.ts";
 
 let menu: HTMLElement | null = null;
+let update = () => {};
+stateChanged.connect(() => menu && update());
 
 /** Returns false if it was not open. */
 export function closeMenu(): boolean {
@@ -51,16 +54,18 @@ export function openMenu(x: number, y: number): void {
     return button;
   };
   const line = () => el("hr");
-  const opacity = opacityOf(parts);
   menu = el("div", { id: "menu", role: "menu" });
   if (parts.size) {
-    menu.append(
-      opacitySlider(),
-      // The opacity may be changed while the menu is open.
-      item(opacity > 0 ? "Hide" : "Show", "H", () => (opacity > 0 ? hide(parts) : show(parts))),
-      item(opacity === 1 ? "Translucent" : "Opaque", "T", () => setOpacity(parts, opacity === 1 ? TRANSLUCENT : 1)),
-      item("Isolate", "I", () => isolate()),
-    );
+    const visibility = item("", "H", () => toggleVisible(parts));
+    const translucency = item("", "T", () => toggleTranslucent(parts));
+    // The opacity may be changed while the menu is open.
+    update = () => {
+      const opacity = opacityOf(parts);
+      visibility.firstElementChild!.textContent = opacity > 0 ? "Hide" : "Show";
+      translucency.firstElementChild!.textContent = opacity === 1 ? "Translucent" : "Opaque";
+    };
+    update();
+    menu.append(opacitySlider(), visibility, translucency, item("Isolate", "I", () => isolate()));
   }
   menu.append(item("Show all", "Shift+H", showAll), line());
   if (parts.size) menu.append(item("Cut", "6", addCut));

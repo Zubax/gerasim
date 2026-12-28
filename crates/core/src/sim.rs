@@ -1,7 +1,7 @@
 //! The simulation as the user sees it: bodies made of parts, mates, and a hand that moves things.
 
 use crate::contact::{self, Joint, MARGIN, Motion, Pair, Pose};
-use crate::geom::{CollisionMesh, D3, Moments, Part, V3, find_root, join};
+use crate::geom::{CollisionMesh, D3, Moments, Part, SHEET, V3, find_root, join};
 use crate::solver::{self, FIXED, Free, Row, Solver, Stats};
 use glam::{DMat3, DQuat};
 use std::collections::BTreeMap;
@@ -545,11 +545,13 @@ impl Sim {
     /// The range of distances along the ray that the given cuts leave.
     fn visible_range(&self, mask: u32, origin: D3, direction: D3) -> (f64, f64) {
         let (mut from, mut to) = (0.0_f64, f64::INFINITY);
+        // The surfaces are thicker than they are displayed, and nothing of them must be left if they are cut away.
+        let margin = if mask & OPEN != 0 { SHEET as f64 * 0.51 } else { 0.0 };
         for (i, (normal, offset)) in self.cuts.iter().enumerate() {
             if mask & 1 << i == 0 {
                 continue;
             }
-            let (distance, speed) = (normal.dot(origin) + offset, normal.dot(direction));
+            let (distance, speed) = (normal.dot(origin) + offset - margin, normal.dot(direction));
             match speed {
                 _ if speed > 1.0e-12 => from = from.max(-distance / speed),
                 _ if speed < -1.0e-12 => to = to.min(-distance / speed),

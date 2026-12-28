@@ -25,7 +25,7 @@ import {
 import { toast } from "./ui.ts";
 
 /** Opacity of the parts that one can see through. */
-export const TRANSLUCENT = 0.3;
+const TRANSLUCENT = 0.3;
 
 const current = (): PartSet => partSet(selection.values());
 

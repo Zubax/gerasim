@@ -336,6 +336,13 @@ fn open_surfaces() {
         run(&mut sim, 1.0);
         let gap = position(&sim, cube).z - position(&sim, sheet).z;
         assert!((gap - 2.05).abs() < 0.01, "{reversed}: {gap}");
+        // Nothing is left if the cut is at the surface, although it is thicker for the contacts.
+        let z = position(&sim, sheet).z;
+        let is_hit = |sim: &Sim| sim.raycast(D3::new(-10.0, 0.0, z + 9.0), -D3::Z).is_some();
+        assert!(is_hit(&sim));
+        sim.set_cuts(vec![(-D3::Z, z - 0.001)]);
+        sim.set_masks(sheet, vec![1 | OPEN]);
+        assert!(!is_hit(&sim));
     }
 
     // The thickness is the same everywhere, even next to a bend between faces of very different sizes.
