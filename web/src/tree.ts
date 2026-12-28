@@ -114,6 +114,7 @@ function click(key: string, e: MouseEvent): void {
   if (!(e.ctrlKey || e.metaKey)) return select([item]);
   const selected = selectedAncestors(item);
   if (!selected.length) return select([item], true);
+  for (const node of descendants(item)) selection.delete(keyOf({ source: item.source, node }));
   // Its neighbors in the group stay selected.
   for (const node of selected) {
     selection.delete(keyOf({ source: item.source, node }));
@@ -122,6 +123,10 @@ function click(key: string, e: MouseEvent): void {
     }
   }
   select([], true);
+}
+
+function descendants({ source, node }: Item): number[] {
+  return source.children[node]!.flatMap((child) => [child, ...descendants({ source, node: child })]);
 }
 
 /** The nodes from the selected one down to the given one; nothing if it is not selected on its own or within a group. */

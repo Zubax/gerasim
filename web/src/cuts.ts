@@ -204,15 +204,18 @@ export function removeCuts(): void {
 
 function buildRow(cut: Cut): void {
   const { row, name } = cut;
-  const turnTo = (axis: Vector3) => {
-    const sign = cut.cut.plane.normal.dot(axis) < 0 ? -1 : 1;
-    cut.handle.quaternion.setFromUnitVectors(Z, axis.clone().multiplyScalar(sign));
+  const edited = () => {
     moved(cut);
     if (!activeTool()) activate(cut);
   };
+  const turnTo = (axis: Vector3) => {
+    const sign = cut.cut.plane.normal.dot(axis) < 0 ? -1 : 1;
+    cut.handle.quaternion.setFromUnitVectors(Z, axis.clone().multiplyScalar(sign));
+    edited();
+  };
   const flip = () => {
     cut.handle.quaternion.setFromUnitVectors(Z, cut.cut.plane.normal.clone().negate());
-    moved(cut);
+    edited();
   };
   const toggle = iconButton("hide", "", "Turn on or off", () => {
     cut.enabled = !cut.enabled;
@@ -234,7 +237,7 @@ function buildRow(cut: Cut): void {
     const { normal } = cut.cut.plane;
     const [direction, value] = [signless(normal), position.valueAsNumber];
     cut.handle.position.addScaledVector(direction, value - cut.handle.position.dot(direction));
-    moved(cut);
+    edited();
   };
   const axes = AXES.map(([label, axis]) => {
     const b = el("button", { type: "button", title: `Across the axis ${label}` }, label);

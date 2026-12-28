@@ -25,6 +25,8 @@ export function closeMenu(): boolean {
   menu?.remove();
   const wasOpen = menu !== null;
   menu = null;
+  // Do not keep the parts, which may be removed.
+  update = () => {};
   return wasOpen;
 }
 

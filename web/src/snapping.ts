@@ -97,11 +97,27 @@ class Projection {
 
   /** The position in the window and the depth; null if it is behind the camera. */
   project(p: Vec3): [number, number, number] | null {
-    const e = this.matrix.elements;
-    const [x, y, , w] = [0, 1, 2, 3].map((k) => e[k]! * p[0] + e[k + 4]! * p[1] + e[k + 8]! * p[2] + e[k + 12]!);
+    const [x, y, , w] = this.transform(p);
     if (w! <= 0) return null;
     const { left, top, width, height } = this.box;
     return [left + ((x! / w! + 1) / 2) * width, top + ((1 - y! / w!) / 2) * height, w!];
+  }
+
+  private transform(p: Vec3): number[] {
+    const e = this.matrix.elements;
+    return [0, 1, 2, 3].map((k) => e[k]! * p[0] + e[k + 4]! * p[1] + e[k + 8]! * p[2] + e[k + 12]!);
+  }
+
+  /** What is in front of the camera; null if it is nothing. */
+  clip(a: Vec3, b: Vec3): [Vec3, Vec3] | null {
+    const { near } = viewer.camera;
+    const [u, v] = [this.transform(a)[3]! - near, this.transform(b)[3]! - near];
+    if (u <= 0 && v <= 0) return null;
+    if (u > 0 && v > 0) return [a, b];
+    // Slightly farther, because of the rounding errors.
+    const middle = a.map((x, k) => x + (b[k]! - x) * (u / (u - v))) as Vec3;
+    const inside = (p: Vec3) => middle.map((x, k) => x + (p[k]! - x) * 1e-3) as Vec3;
+    return u > 0 ? [a, inside(a)] : [inside(b), b];
   }
 
   distance(p: Vec3): number {
@@ -122,10 +138,12 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   const parts = new Map<string, { source: Source; part: number }>();
   for (const f of [...found, ...recent]) if (f && f.source.owners[f.part]) parts.set(`${f.source.id}/${f.part}`, f);
 
+  const isCutAway = (source: Source, part: number, p: Vec3): boolean =>
+    cutsOf(source, part).planes.some(({ plane }) => plane.distanceToPoint(new Vector3(...p)) < -2 * DEPTH);
   /** Whether nothing is in front of the point, judging by the nearest of the rays. */
   const isVisible = (source: Source, part: number, p: Vec3): boolean => {
     if (opacityAt(source, part) === 0) return false;
-    if (cutsOf(source, part).planes.some(({ plane }) => plane.distanceToPoint(new Vector3(...p)) < -2 * DEPTH)) return false;
+    if (isCutAway(source, part, p)) return false;
     const at = view.project(p);
     if (!at) return false;
     const offsets = points.map(([px, py]) => Math.hypot(px - at[0], py - at[1]));
@@ -160,14 +178,15 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
       const near = nearestOnPath(edge.points.map(world), view, x, y);
       if (!near) continue;
       const lines = [edge.points];
-      if (edge.kind === "arc") {
+      // The center may be left without the arc.
+      if (edge.kind === "arc" && edge.points.some((p) => !isCutAway(source, part, world(p)))) {
         const shape: Shape = { kind: "point", point: edge.center };
         offer({ ...base, lines, name: "Center", shape, at: world(edge.center) }, POINT_BONUS);
       }
       if (near.off < NEIGHBORHOOD && edge.kind === "line") {
         const ends = edge.points.map(world) as [Vec3, Vec3];
         // Its extension has to pass under the cursor.
-        const isAhead = offLine(ends.map((p) => view.project(p)), x, y) < REACH;
+        const isAhead = offLine((view.clip(...ends) ?? []).map((p) => view.project(p)), x, y) < REACH;
         if (isAhead && (isVisible(source, part, near.point) || near.off > REACH)) {
           straight.push({ source, part, ends, matrix, off: near.off });
         }
@@ -199,8 +218,8 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
     if (!hit) return true;
     const obstacle = locate(hit);
     const isSelf = obstacle?.source === source && obstacle.part === part;
-    // The surfaces are thicker in the simulation.
-    const thickness = source.parts[part]!.surface ? SURFACE_THICKNESS : 0;
+    // The surfaces are thicker in the simulation, especially if they are seen at an angle.
+    const thickness = source.parts[part]!.surface ? 4 * SURFACE_THICKNESS : 0;
     const allowance = 0.01 + 2e-5 * lengths[i]! + (isSelf ? source.tolerance + 2e-4 * lengths[i]! + thickness : 0);
     return hit.distance > lengths[i]! - allowance;
   });
@@ -248,11 +267,10 @@ function offLine(ends: ([number, number, number] | null)[], x: number, y: number
 /** The point of a polyline that is the nearest to the cursor. */
 function nearestOnPath(points: Vec3[], view: Projection, x: number, y: number): { off: number; point: Vec3 } | null {
   let best: { off: number; point: Vec3 } | null = null;
-  let previous = view.project(points[0]!);
   for (let i = 1; i < points.length; i++) {
-    const [a, b] = [previous, view.project(points[i]!)];
-    previous = b;
-    if (!a || !b) continue;
+    const ends = view.clip(points[i - 1]!, points[i]!);
+    const [a, b] = ends ? ends.map((p) => view.project(p)) : [];
+    if (!ends || !a || !b) continue;
     const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
     const t = Math.min(Math.max(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1), 0), 1);
     const off = Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y);
@@ -260,7 +278,7 @@ function nearestOnPath(points: Vec3[], view: Projection, x: number, y: number): 
     // The perspective makes the closer half of the segment look longer.
     const [u, v] = [a[2], b[2]];
     const s = (t * u) / (t * u + (1 - t) * v);
-    best = { off, point: points[i - 1]!.map((p, k) => p + (points[i]![k]! - p) * s) as Vec3 };
+    best = { off, point: ends[0].map((p, k) => p + (ends[1][k]! - p) * s) as Vec3 };
   }
   return best;
 }

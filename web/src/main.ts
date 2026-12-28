@@ -188,6 +188,9 @@ function keyOf(e: KeyboardEvent): string {
   return /^[a-z]$/i.test(e.key) ? `Key${e.key.toUpperCase()}` : e.code;
 }
 
+/** The keys that do something to what is selected. */
+const ON_SELECTION = new Set(["KeyF", "KeyH", "KeyI", "KeyL", "KeyP", "KeyT", "Digit6", "Delete", "Backspace"]);
+
 function setUpKeyboard(): void {
   const isTyping = (e: Event) =>
     e.target instanceof Element && e.target.closest("input:not([type=range]), select, textarea") !== null;
@@ -243,8 +246,11 @@ function setUpKeyboard(): void {
     const action = e.key === "?" ? helpDialog : actions[code];
     if (action) {
       e.preventDefault();
-      if (code !== "Escape") closeMenu();
-      action();
+      if (code === "Escape") return action();
+      closeMenu();
+      // What has been clicked may not be selected yet.
+      if (ON_SELECTION.has(code)) clicks = clicks.then(action);
+      else action();
     }
   });
   window.addEventListener("keyup", (e) => pressed.delete(keyOf(e)));

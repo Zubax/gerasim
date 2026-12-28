@@ -239,6 +239,52 @@ await run(4183, async (page, url) => {
   await row("block").click({ modifiers: ["Control"] });
   await expectRows("a part of a group is deselected", "body rig", "inner base selected", "inner front", "inner block", "inner pin selected", "inner back selected");
   await page.keyboard.press("Escape");
+  await row("base").click();
+  await row("pin").click({ modifiers: ["Shift"] });
+  await row("front").click({ modifiers: ["Control"] });
+  await expectRows("a group is deselected with everything in it", "body rig", "inner base selected", "inner front", "inner block", "inner pin", "inner back");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+
+  // The keys apply to what has just been clicked, even if the simulation has not answered yet.
+  const at = await place(top);
+  await page.evaluate(({ x, y }) => {
+    const { canvas } = (window as unknown as Exposed).gerasim.viewer;
+    canvas.setPointerCapture = () => {};
+    for (const type of ["pointerdown", "pointerup"]) {
+      canvas.dispatchEvent(new PointerEvent(type, { button: 0, buttons: +(type === "pointerdown"), clientX: x, clientY: y, pointerId: 1, bubbles: true }));
+    }
+    delete (canvas as Partial<HTMLElement>).setPointerCapture;
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "h", code: "KeyH", bubbles: true }));
+  }, at);
+  await expectRows("hidden right after the click", "body rig selected off", "inner base off", "inner front off", "inner block off", "inner pin off", "inner back off");
+  await page.keyboard.press("h");
+  await page.keyboard.press("Escape");
+
+  // An edge can be measured even if one of its ends is behind the camera.
+  const viewBefore = await page.evaluate(() => {
+    const { navigation, camera } = (window as unknown as Exposed).gerasim.viewer;
+    return [camera.position.toArray(), navigation.center.toArray()];
+  });
+  await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    const { group, origin } = viewer.bodies.values().next().value!;
+    const point = (x: number, y: number, z: number) => group.localToWorld(viewer.camera.position.clone().set(x + origin[0]!, y + origin[1]!, z + origin[2]!));
+    viewer.navigation.look(point(15, -6, 9), point(45, 0, 4));
+  });
+  await page.keyboard.press("5");
+  await page.waitForTimeout(100);
+  await click([50, 0, 4]);
+  await click([50, 0, 4]);
+  await expectMeasured(5, "60 mm", "an edge that begins behind the camera");
+  await page.locator("#measurements").getByTitle("Remove").last().click();
+  await page.keyboard.press("5");
+  await page.evaluate(([from, center]) => {
+    const { navigation, camera } = (window as unknown as Exposed).gerasim.viewer;
+    const vector = (p: number[]) => camera.position.clone().fromArray(p);
+    navigation.look(vector(from!), vector(center!));
+  }, viewBefore);
+  await page.waitForTimeout(100);
 
   // Cut only one of the components.
   await row("front").click();
