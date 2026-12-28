@@ -1035,14 +1035,27 @@ pub fn travel(
     let next = Field::next(motion1, motion2);
     let rot = Mat3::from_quat(pos12.rotation);
     let abs = rot.abs();
+    let is_slow = next.spread(V3::ONE).max_element() < 0.5;
     descend(m1, m2, &mut vec![], |a, b| {
         let center = rot * b.center + pos12.translation;
         let half = abs * b.half;
         let (shift, spread) = (next.at(center), next.spread(half));
-        let bound = (shift.abs() + spread).length();
         let reach = shift.abs() * 0.5 + spread + V3::splat(MARGIN);
         let d = center + shift * 0.5 - a.center;
-        if bound <= most || (d.abs() - (a.half + half + reach)).max_element() > 0.0 {
+        if (d.abs() - (a.half + half + reach)).max_element() > 0.0 {
+            return false;
+        }
+        // The far ends of large triangles may move a lot, but they do not matter. A point that gets to the first box
+        // cannot move by more than twice the largest displacement within that box unless the rotation is fast.
+        let (mut lo, mut hi) = (center - half, center + half);
+        if is_slow {
+            let target = a.half + V3::splat(MARGIN);
+            let largest = (next.at(a.center).abs() + next.spread(target)).max_element();
+            let around = target + V3::splat(2.0 * largest);
+            (lo, hi) = (lo.max(a.center - around), hi.min(a.center + around));
+        }
+        let bound = next.bound(((lo + hi) * 0.5, (hi - lo) * 0.5));
+        if bound <= most || lo.cmpgt(hi).any() {
             return false;
         }
         if a.count > 0 && b.count > 0 {
