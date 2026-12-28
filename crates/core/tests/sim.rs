@@ -343,6 +343,11 @@ fn open_surfaces() {
         sim.set_cuts(vec![(-D3::Z, z - 0.001)]);
         sim.set_masks(sheet, vec![1 | OPEN]);
         assert!(!is_hit(&sim));
+        // It is whole up to a cut across it.
+        sim.set_cuts(vec![(-D3::X, -10.02)]);
+        assert!(!is_hit(&sim));
+        sim.set_cuts(vec![(-D3::X, -9.98)]);
+        assert!(is_hit(&sim));
     }
 
     // The thickness is the same everywhere, even next to a bend between faces of very different sizes.

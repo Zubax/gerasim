@@ -542,15 +542,15 @@ impl Sim {
         self.cuts = cuts;
     }
 
-    /// The range of distances along the ray that the given cuts leave.
-    fn visible_range(&self, mask: u32, origin: D3, direction: D3) -> (f64, f64) {
+    /// The range of distances along the ray that the given cuts leave. The surfaces are thicker than they are
+    /// displayed, and nothing of them must be left if they are cut away, so their normal is needed too.
+    fn visible_range(&self, mask: u32, origin: D3, direction: D3, surface: Option<D3>) -> (f64, f64) {
         let (mut from, mut to) = (0.0_f64, f64::INFINITY);
-        // The surfaces are thicker than they are displayed, and nothing of them must be left if they are cut away.
-        let margin = if mask & OPEN != 0 { SHEET as f64 * 0.51 } else { 0.0 };
         for (i, (normal, offset)) in self.cuts.iter().enumerate() {
             if mask & 1 << i == 0 {
                 continue;
             }
+            let margin = surface.map_or(0.0, |n| SHEET as f64 * 0.51 * n.dot(*normal).abs());
             let (distance, speed) = (normal.dot(origin) + offset - margin, normal.dot(direction));
             match speed {
                 _ if speed > 1.0e-12 => from = from.max(-distance / speed),
@@ -589,14 +589,16 @@ impl Sim {
                 continue;
             }
             // The nearest intersection with every part after the ray has got to what is left of it.
-            let ranges: Vec<_> =
-                body.masks.iter().map(|&m| self.visible_range(m, origin, direction)).collect();
-            let range = |part: u32| ranges.get(part as usize).copied().unwrap_or((0.0, f64::INFINITY));
+            let mask = |part: u32| body.masks.get(part as usize).copied().unwrap_or(0);
+            let range = |part: u32, tri: u32| {
+                let n = (mask(part) & OPEN != 0)
+                    .then(|| body.rotation * body.mesh.tris[tri as usize].n.as_dvec3());
+                self.visible_range(mask(part), origin, direction, n)
+            };
             let mut nearest: BTreeMap<u32, (f32, u32)> = BTreeMap::new();
             body.mesh.cast(o, d, f32::MAX, |distance, tri| {
                 let part = body.mesh.tris[tri as usize].source[0];
-                let hidden = body.masks.get(part as usize).is_some_and(|m| m & HIDDEN != 0);
-                if !hidden && distance as f64 >= range(part).0 {
+                if mask(part) & HIDDEN == 0 && distance as f64 >= range(part, tri).0 {
                     let best = nearest.entry(part).or_insert((distance, tri));
                     if distance < best.0 {
                         *best = (distance, tri);
@@ -605,9 +607,9 @@ impl Sim {
                 f32::MAX
             });
             for (part, (distance, tri)) in nearest {
-                let (from, to) = range(part);
+                let (from, to) = range(part, tri);
                 // If the ray leaves the part without entering it, it has got in through the cut.
-                let open = body.masks.get(part as usize).is_some_and(|m| m & OPEN != 0);
+                let open = mask(part) & OPEN != 0;
                 let on_cut = !open && from > 0.0 && body.mesh.tris[tri as usize].n.dot(d) > 0.0;
                 let distance = if on_cut { from } else { distance as f64 };
                 if distance <= to {

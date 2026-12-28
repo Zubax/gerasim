@@ -126,9 +126,10 @@ class Projection {
 }
 
 export async function snap(x: number, y: number): Promise<Anchor | null> {
-  // The edges are at the very border of the part, so look around the cursor as well.
+  // The edges are at the very border of the part, and the center of a hole is far from it, so look around as well.
   const around = Array.from({ length: 8 }, (_, k) => [Math.cos((k * Math.PI) / 4), Math.sin((k * Math.PI) / 4)] as const);
-  const points = [[x, y] as const, ...around.map(([c, s]) => [x + c * REACH * 0.8, y + s * REACH * 0.8] as const)];
+  const points = [0.8 * REACH, 3 * REACH, NEIGHBORHOOD].flatMap((r) => around.map(([c, s]) => [x + c * r, y + s * r] as const));
+  points.unshift([x, y]);
   const rays = points.map(([px, py]) => viewer.navigation.ray(px, py));
   // The camera may move before the reply.
   const view = new Projection();
@@ -220,7 +221,7 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
     const isSelf = obstacle?.source === source && obstacle.part === part;
     // The surfaces are thicker in the simulation, especially if they are seen at an angle.
     const thickness = source.parts[part]!.surface ? 4 * SURFACE_THICKNESS : 0;
-    const allowance = 0.01 + 2e-5 * lengths[i]! + (isSelf ? source.tolerance + 2e-4 * lengths[i]! + thickness : 0);
+    const allowance = 0.01 + 2e-5 * lengths[i]! + (isSelf ? thickness : 0);
     return hit.distance > lengths[i]! - allowance;
   });
   if (visible && visible.source.owners[visible.part]) return toAnchor(visible);

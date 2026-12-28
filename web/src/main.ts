@@ -249,8 +249,12 @@ function setUpKeyboard(): void {
       if (code === "Escape") return action();
       closeMenu();
       // What has been clicked may not be selected yet.
-      if (ON_SELECTION.has(code)) clicks = clicks.then(action);
-      else action();
+      if (!ON_SELECTION.has(code)) return action();
+      const others = numSelections - numPicked;
+      clicks = clicks.then(() => {
+        // This is not about what the user has selected in the meantime.
+        if (others === numSelections - numPicked) action();
+      });
     }
   });
   window.addEventListener("keyup", (e) => pressed.delete(keyOf(e)));
