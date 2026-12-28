@@ -89,7 +89,8 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/importing.ts`, `saving.ts`, `playback.ts` | Files and the state of the simulation. |
 | `web/src/tree.ts`, `menu.ts`, `actions.ts` | The panel, the context menu, and what they do. |
 | `web/src/tools.ts`, `mating.ts`, `measuring.ts`, `snapping.ts`, `faces.ts` | The tools that take over the clicks. |
-| `web/src/cuts.ts`, `holding.ts`, `marks.ts` | The planes, the hand, and the lines and points on top of the view. |
+| `web/src/cuts.ts`, `alignment.ts`, `holding.ts`, `marks.ts` | The planes and what they stick to, the hand, and the lines and points on top of the view. |
+| `web/src/history.ts`, `world.ts` | Undo and redo; the bodies and the mates at some moment, which can be brought back. |
 | `web/src/scene.ts`, `web/src/workers/scene.ts` | The format of the saved scenes. |
 | `web/src/ui.ts`, `icons.ts`, `main.ts`, `requirements.ts` | Dialogs, and the handling of the input. |
 
@@ -135,7 +136,7 @@ Units are millimeters, grams, and seconds; Z is up.
 - Translucent parts are not transparent to the mouse; hide or cut them to reach what is inside.
 - Thin layers, which do not collide, are not listed; they look the same as the part that they are on. Their edges are
   not displayed, and they cannot be measured.
-- A body that has been split cannot be joined again.
+- A body that has been split can only be joined again by undoing this.
 - Nothing is saved automatically; the page only asks before it is closed.
 
 ## Tests
