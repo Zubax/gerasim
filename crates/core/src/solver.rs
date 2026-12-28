@@ -27,6 +27,9 @@ pub const FIXED: u32 = u32::MAX;
 const MAX_ITERATIONS: usize = 40;
 /// How many times the loads and the friction limits may be updated.
 const MAX_PASSES: usize = 4;
+/// If the part of the error of a contact that remains after a pass is larger than this, its stiffness is increased.
+const SLOW_PROGRESS: f64 = 0.1;
+const STIFFENING: f64 = 30.0;
 /// Acceptable error of the speeds, mm/s.
 const TOLERANCE: f64 = 1.0e-3;
 /// The same relative to the largest speed if there are more bodies than `MANY_BODIES`.
@@ -93,21 +96,53 @@ struct Load {
     tangent: DVec3,
     /// Largest friction impulse.
     limit: f64,
-    /// The contact cannot come into play until the bodies have changed their speeds by this in total, see
-    /// `Solver::changes`.
-    margin: f64,
+    /// Speed error that has not been eliminated yet.
+    error: f64,
+    /// Zero if the curvature of the friction has to be overestimated such that the solution is not overshot; one if it is
+    /// exact. The former is known as iteratively reweighted least squares.
+    exact: f64,
 }
 
-/// A contact during the line search. Everything is multiplied by the stiffness, and the rates are the derivatives along
-/// the search direction.
+/// Impulses that a contact would have if it was not limited by anything, at the current velocities and their derivatives
+/// along the search direction.
 #[derive(Copy, Clone, Debug)]
 struct Probe {
+    contact: u32,
     normal: f64,
     normal_rate: f64,
     tangent: DVec3,
     tangent_rate: DVec3,
     limit: f64,
     compliance: f64,
+}
+
+/// The part of the Hessian that is due to a contact, divided by its stiffness.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+struct Curvature {
+    /// Along the normal, and across it except for the given direction, where it is multiplied by `1 - exact`.
+    normal: f64,
+    tangent: f64,
+    direction: DVec3,
+    exact: f64,
+}
+
+impl Curvature {
+    fn matrix(&self, normal: DVec3) -> DMat3 {
+        let nn = outer(normal, normal);
+        let slip = outer(self.direction, self.direction) * self.exact;
+        nn * self.normal + (DMat3::IDENTITY - nn - slip) * self.tangent
+    }
+
+    /// Whether it is worth updating the Hessian. The convergence is hardly affected by small errors.
+    fn is_close(&self, other: &Self) -> bool {
+        if self.tangent == other.tangent && self.exact == 0.0 && other.exact == 0.0 {
+            return self.normal == other.normal;
+        }
+        self.normal == other.normal
+            && self.exact == other.exact
+            && (self.tangent - other.tangent).abs() < 0.03 * self.tangent
+            && self.direction.distance_squared(other.direction) < 1.0e-3
+    }
 }
 
 #[derive(Default)]
@@ -118,21 +153,33 @@ pub struct Solver {
     gradient: Vec<V6>,
     delta: Vec<V6>,
     loads: Vec<Load>,
-    probes: Vec<Probe>,
+    /// What the matrix contains for every contact, and for every row.
+    curvatures: Vec<Curvature>,
+    row_curvatures: Vec<f64>,
+    /// The bodies of every contact, where the fixed ones have the index that follows the last one.
+    ends: Vec<[u32; 2]>,
+    /// Where the contact belongs in the matrix, see `BlockMatrix::find`.
+    places: Vec<(u32, bool)>,
     /// How much the speed of any contact point of every body may have changed so far.
     changes: Vec<f64>,
+    /// A contact cannot come into play until the changes of the speeds of both of its bodies amount to this.
+    margins: Vec<f64>,
+    /// The contacts that may be active.
+    probes: Vec<Probe>,
     /// The largest distance from the center of mass to the contacts.
     arms: Vec<f64>,
 }
 
 impl Solver {
-    /// `violation` is the speed error of the contacts that is worth updating the loads.
+    /// `violation` is the speed error of the contacts that is worth updating the loads. The contacts may become as stiff
+    /// as given by `max_stiffness`.
     pub fn solve(
         &mut self,
         bodies: &mut [Free],
         contacts: &mut [Contact],
         rows: &[Row],
         violation: f64,
+        max_stiffness: f64,
         guess: &[[DVec3; 2]],
     ) -> Stats {
         self.free.clear();
@@ -142,10 +189,17 @@ impl Solver {
         let links = contacts.iter().map(|c| c.bodies).chain(rows.iter().map(|r| r.bodies));
         self.matrix.analyze(bodies.len(), links.filter(|b| b[0] != FIXED && b[1] != FIXED));
         self.changes.clear();
-        self.changes.resize(bodies.len(), 0.0);
+        self.changes.resize(bodies.len() + 1, 0.0);
         self.arms.clear();
         self.arms.resize(bodies.len(), 0.0);
         self.loads.clear();
+        self.ends.clear();
+        self.places.clear();
+        self.margins.clear();
+        self.margins.resize(contacts.len(), 0.0);
+        self.row_curvatures.clear();
+        self.row_curvatures.resize(rows.len(), 0.0);
+        let mut last = ([FIXED; 2], (0, false));
         for c in contacts.iter() {
             for (body, arm) in c.bodies.iter().zip(&c.arms).filter(|(b, _)| **b != FIXED) {
                 let longest = &mut self.arms[*body as usize];
@@ -154,7 +208,13 @@ impl Solver {
             let normal = c.impulse.dot(c.normal).max(0.0);
             let limit = c.friction * normal;
             let tangent = (c.impulse - c.normal * c.impulse.dot(c.normal)).clamp_length_max(limit);
-            self.loads.push(Load { normal, tangent, limit, margin: 0.0 });
+            let error = c.speed - relative(&self.velocities, c).dot(c.normal);
+            self.loads.push(Load { normal, tangent, limit, error, exact: 1.0 });
+            self.ends.push(c.bodies.map(|b| b.min(bodies.len() as u32)));
+            if c.bodies != last.0 {
+                last = (c.bodies, self.matrix.find(c.bodies));
+            }
+            self.places.push(last.1);
         }
         self.arms.iter_mut().for_each(|a| *a = a.sqrt());
 
@@ -162,12 +222,12 @@ impl Solver {
         let weight = bodies.iter().map(|b| b.mass).sum::<f64>();
         for pass in 1..=MAX_PASSES {
             stats.converged = self.minimize(bodies, contacts, rows, &mut stats.iterations);
-            if pass == MAX_PASSES || !self.update(contacts, violation, weight) {
+            if pass == MAX_PASSES || !self.update(contacts, violation, max_stiffness, weight) {
                 break;
             }
         }
         for (c, load) in contacts.iter_mut().zip(&self.loads) {
-            c.impulse = response(c, load, relative(&self.velocities, c), 1.0).0;
+            c.impulse = response(c, load, relative(&self.velocities, c));
         }
         for (b, v) in bodies.iter_mut().zip(&self.velocities) {
             [b.velocity, b.spin] = *v;
@@ -176,11 +236,10 @@ impl Solver {
     }
 
     /// Updates the loads and the friction limits. Returns false if they are close enough to the actual ones.
-    fn update(&mut self, contacts: &[Contact], violation: f64, weight: f64) -> bool {
+    fn update(&mut self, contacts: &mut [Contact], violation: f64, max_stiffness: f64, weight: f64) -> bool {
         let (mut change, mut total, mut worst) = (0.0, 0.0, 0.0_f64);
-        for (c, load) in contacts.iter().zip(&mut self.loads) {
-            let u = relative(&self.velocities, c);
-            let (force, _) = response(c, load, u, 1.0);
+        for ((c, load), margin) in contacts.iter_mut().zip(&mut self.loads).zip(&mut self.margins) {
+            let force = response(c, load, relative(&self.velocities, c));
             let normal = force.dot(c.normal).max(0.0);
             total += normal;
             change += (c.friction * normal - load.limit).abs();
@@ -188,10 +247,15 @@ impl Solver {
             worst = worst.max(error);
             if error > violation {
                 load.normal = normal;
+                // What it has to stop is much heavier than it seemed.
+                if error > SLOW_PROGRESS * load.error {
+                    c.stiffness = (c.stiffness * STIFFENING).min(max_stiffness.max(c.stiffness));
+                }
+                load.error = error;
             }
             load.limit = c.friction * normal;
             load.tangent = (force - c.normal * force.dot(c.normal)).clamp_length_max(load.limit);
-            load.margin = 0.0;
+            *margin = 0.0;
         }
         worst > violation || change > 0.01 * total + weight * 1.0e-6
     }
@@ -203,13 +267,19 @@ impl Solver {
         rows: &[Row],
         iterations: &mut u32,
     ) -> bool {
-        // Newton's method converges fast near the solution, but the friction may confuse it before that.
-        let mut cautious = false;
         let fastest = speed(bodies, &self.velocities, |_, v| *v);
         let tolerance =
             if bodies.len() > MANY_BODIES { TOLERANCE + RELATIVE_TOLERANCE * fastest } else { TOLERANCE };
+        self.matrix.clear();
+        self.curvatures.clear();
+        self.curvatures.resize(contacts.len(), Curvature::default());
+        self.row_curvatures.fill(0.0);
+        for (i, b) in bodies.iter().enumerate() {
+            let linear = DMat3::from_diagonal(DVec3::splat(b.mass));
+            add_block(self.matrix.diagonal(i), &linear, &DMat3::ZERO, &DMat3::ZERO, &b.inertia);
+        }
         for _ in 0..MAX_ITERATIONS {
-            self.assemble(bodies, contacts, rows, cautious);
+            self.assemble(bodies, contacts, rows);
             // This is an upper bound on the error because the constraints can only make it smaller.
             let error = speed(bodies, &self.gradient, |b, g| [g[0] / b.mass, g[1] * 3.0 / trace(&b.inertia)]);
             if error <= tolerance {
@@ -226,7 +296,6 @@ impl Solver {
                 if boost > 1.0 {
                     return false;
                 }
-                self.assemble(bodies, contacts, rows, cautious);
             }
             self.matrix.solve(&mut self.delta);
             let step = self.line_search(bodies, contacts, rows);
@@ -239,75 +308,92 @@ impl Solver {
                 return true;
             }
             if step == 0.0 {
-                return !cautious; // No further progress is possible at this precision.
+                return false; // No further progress is possible at this precision.
             }
-            cautious = step < 0.5;
         }
         false
     }
 
-    /// Computes the gradient and the Hessian of the cost at the current velocities.
-    /// The cautious mode overestimates the curvature of the friction such that the solution is not
-    /// overshot. This is known as iteratively reweighted least squares.
-    fn assemble(&mut self, bodies: &[Free], contacts: &[Contact], rows: &[Row], cautious: bool) {
-        self.matrix.clear();
+    /// Computes the gradient of the cost at the current velocities, and updates the Hessian.
+    fn assemble(&mut self, bodies: &[Free], contacts: &[Contact], rows: &[Row]) {
         self.gradient.clear();
         for (i, b) in bodies.iter().enumerate() {
             let (v, free) = (self.velocities[i], self.free[i]);
             self.gradient.push([(v[0] - free[0]) * b.mass, b.inertia * (v[1] - free[1])]);
-            let linear = DMat3::from_diagonal(DVec3::splat(b.mass));
-            add_block(self.matrix.diagonal(i), &linear, &DMat3::ZERO, &DMat3::ZERO, &b.inertia);
         }
-        for (c, load) in contacts.iter().zip(&mut self.loads) {
-            let changed = c.bodies.iter().map(|&b| self.changes.get(b as usize).unwrap_or(&0.0)).sum::<f64>();
-            if changed < load.margin {
+        self.probes.clear();
+        for (i, (ends, margin)) in self.ends.iter().zip(&mut self.margins).enumerate() {
+            let changed = self.changes[ends[0] as usize] + self.changes[ends[1] as usize];
+            if changed < *margin {
                 continue;
             }
+            let (c, load) = (&contacts[i], &self.loads[i]);
             let u = relative(&self.velocities, c);
-            let (force, g) = response(c, load, u, if cautious { 0.0 } else { 1.0 });
-            let Some(g) = g else {
-                load.margin = changed + u.dot(c.normal) - c.speed - load.normal / c.stiffness;
-                continue;
-            };
-            // The Jacobian of a body is [I, -S] with S being the cross product matrix of the arm.
-            let s = c.arms.map(cross_matrix);
-            for (k, sign) in [(0, 1.0), (1, -1.0)] {
-                if c.bodies[k] == FIXED {
-                    continue;
+            let un = u.dot(c.normal);
+            let normal = load.normal + c.stiffness * (c.speed - un);
+            let mut curvature = Curvature::default();
+            if normal <= 0.0 && load.limit <= 0.0 {
+                *margin = changed - normal / c.stiffness;
+            } else {
+                let mut force = DVec3::ZERO;
+                if normal > 0.0 {
+                    force += c.normal * normal;
+                    curvature.normal = 1.0;
                 }
-                let i = c.bodies[k] as usize;
-                self.gradient[i][0] += force * sign;
-                self.gradient[i][1] += c.arms[k].cross(force) * sign;
-                let sg = s[k] * g;
-                add_block(self.matrix.diagonal(i), &g, &-(g * s[k]), &sg, &-(sg * s[k]));
+                let tangent = load.tangent - (u - c.normal * un) * c.stiffness;
+                if load.limit > 0.0 {
+                    let length = tangent.length();
+                    if length <= load.limit {
+                        force += tangent;
+                        curvature.tangent = 1.0;
+                    } else {
+                        curvature.direction = tangent / length;
+                        curvature.tangent = load.limit / length;
+                        curvature.exact = load.exact;
+                        force += curvature.direction * load.limit;
+                    }
+                }
+                self.probes.push(Probe {
+                    contact: i as u32,
+                    normal,
+                    normal_rate: 0.0,
+                    tangent,
+                    tangent_rate: DVec3::ZERO,
+                    limit: load.limit,
+                    compliance: 1.0 / c.stiffness,
+                });
+                for (k, sign) in [(0, 1.0), (1, -1.0)] {
+                    if let Some(g) = self.gradient.get_mut(c.bodies[k] as usize) {
+                        g[0] += force * sign;
+                        g[1] += c.arms[k].cross(force) * sign;
+                    }
+                }
             }
-            if c.bodies[0] != FIXED && c.bodies[1] != FIXED {
-                let sg = s[0] * g;
-                let (block, transposed) = self.matrix.block(c.bodies[0] as usize, c.bodies[1] as usize);
-                if transposed {
-                    let gs = g * s[1];
-                    let sgs = sg * s[1];
-                    add_block(block, &-g, &-sg.transpose(), &gs.transpose(), &sgs.transpose());
-                } else {
-                    add_block(block, &-g, &(g * s[1]), &-sg, &(sg * s[1]));
-                }
+            let old = &mut self.curvatures[i];
+            if !curvature.is_close(old) {
+                let g = (curvature.matrix(c.normal) - old.matrix(c.normal)) * c.stiffness;
+                self.matrix.add(c, self.places[i], &g);
+                *old = curvature;
             }
         }
-        for r in rows {
+        for (r, old) in rows.iter().zip(&mut self.row_curvatures) {
             let (force, g) = row_response(r, row_speed(&self.velocities, r));
             let jacobian = [[-r.linear, -r.angular[0]], [r.linear, r.angular[1]]];
             for (body, j) in r.bodies.iter().zip(&jacobian) {
                 if *body != FIXED {
                     self.gradient[*body as usize][0] -= j[0] * force;
                     self.gradient[*body as usize][1] -= j[1] * force;
-                    add_outer(self.matrix.diagonal(*body as usize), j, j, g);
+                    if g != *old {
+                        add_outer(self.matrix.diagonal(*body as usize), j, j, g - *old);
+                    }
                 }
             }
-            if r.bodies[0] != FIXED && r.bodies[1] != FIXED {
-                let (block, transposed) = self.matrix.block(r.bodies[0] as usize, r.bodies[1] as usize);
+            if r.bodies[0] != FIXED && r.bodies[1] != FIXED && g != *old {
+                let (at, transposed) = self.matrix.find(r.bodies);
                 let [a, b] = if transposed { [1, 0] } else { [0, 1] };
-                add_outer(block, &jacobian[a], &jacobian[b], g);
+                add_outer(&mut self.matrix.blocks[at as usize], &jacobian[a], &jacobian[b], g - *old);
             }
+            *old = g;
         }
     }
 
@@ -320,30 +406,44 @@ impl Solver {
             m0 += (v[0] - free[0]).dot(d[0]) * b.mass + (b.inertia * (v[1] - free[1])).dot(d[1]);
             m1 += d[0].length_squared() * b.mass + (b.inertia * d[1]).dot(d[1]);
         }
-        let reach = |b: &u32| {
-            let i = *b as usize;
-            self.delta.get(i).map_or(0.0, |d| self.changes[i] + d[0].length() + d[1].length() * self.arms[i])
-        };
-        self.probes.clear();
-        for (c, load) in contacts.iter().zip(&self.loads) {
-            if load.margin > 0.0 && c.bodies.iter().map(reach).sum::<f64>() < load.margin {
+        for p in &mut self.probes {
+            let c = &contacts[p.contact as usize];
+            let du = relative(&self.delta, c);
+            let dun = du.dot(c.normal);
+            p.normal_rate = -c.stiffness * dun;
+            p.tangent_rate = (du - c.normal * dun) * -c.stiffness;
+            // If it slides now but is going to stop or to go backwards, the step is going to be too long.
+            let next = p.tangent + p.tangent_rate;
+            let square = p.tangent.length_squared();
+            let reverses = square > p.limit * p.limit && next.dot(p.tangent) < p.limit * square.sqrt();
+            let exact = &mut self.loads[p.contact as usize].exact;
+            *exact = if reverses { 0.0 } else { (*exact + 0.5).min(1.0) };
+        }
+        // Some of the others may become active.
+        let mut reach = self.changes.clone();
+        for ((r, d), arm) in reach.iter_mut().zip(&self.delta).zip(&self.arms) {
+            *r += d[0].length() + d[1].length() * arm;
+        }
+        for (i, (ends, margin)) in self.ends.iter().zip(&self.margins).enumerate() {
+            let change = |c: &[f64]| c[ends[0] as usize] + c[ends[1] as usize];
+            if change(&reach) < *margin || change(&self.changes) >= *margin {
                 continue;
             }
-            let (u, du) = (relative(&self.velocities, c), relative(&self.delta, c));
-            let (un, dun) = (u.dot(c.normal), du.dot(c.normal));
-            let normal = load.normal + c.stiffness * (c.speed - un);
-            let normal_rate = -c.stiffness * dun;
-            if load.limit <= 0.0 && normal <= 0.0 && normal + normal_rate <= 0.0 {
-                continue;
+            let c = &contacts[i];
+            let normal =
+                self.loads[i].normal + c.stiffness * (c.speed - relative(&self.velocities, c).dot(c.normal));
+            let normal_rate = -c.stiffness * relative(&self.delta, c).dot(c.normal);
+            if normal + normal_rate > 0.0 {
+                self.probes.push(Probe {
+                    contact: i as u32,
+                    normal,
+                    normal_rate,
+                    tangent: DVec3::ZERO,
+                    tangent_rate: DVec3::ZERO,
+                    limit: 0.0,
+                    compliance: 1.0 / c.stiffness,
+                });
             }
-            self.probes.push(Probe {
-                normal,
-                normal_rate,
-                tangent: load.tangent - (u - c.normal * un) * c.stiffness,
-                tangent_rate: (du - c.normal * dun) * -c.stiffness,
-                limit: load.limit,
-                compliance: 1.0 / c.stiffness,
-            });
         }
         let rows: Vec<_> =
             rows.iter().map(|r| (r, row_speed(&self.velocities, r), row_speed(&self.delta, r))).collect();
@@ -498,37 +598,12 @@ fn row_speed(velocities: &[V6], r: &Row) -> f64 {
     at(1) - at(0)
 }
 
-/// Impulse acting on the second body, and its derivative with respect to the velocity with the
-/// opposite sign. The latter is `None` if the contact is inactive. `exact` is one unless the curvature of the friction
-/// has to be overestimated.
-fn response(c: &Contact, load: &Load, u: DVec3, exact: f64) -> (DVec3, Option<DMat3>) {
-    let n = c.normal;
-    let un = u.dot(n);
+/// Impulse acting on the second body.
+fn response(c: &Contact, load: &Load, u: DVec3) -> DVec3 {
+    let un = u.dot(c.normal);
     let normal = load.normal + c.stiffness * (c.speed - un);
-    if normal <= 0.0 && load.limit <= 0.0 {
-        return (DVec3::ZERO, None);
-    }
-    let mut force = DVec3::ZERO;
-    let mut g = DMat3::ZERO;
-    let nn = outer(n, n);
-    if normal > 0.0 {
-        force += n * normal;
-        g += nn * c.stiffness;
-    }
-    if load.limit > 0.0 {
-        let tangent = load.tangent - (u - n * un) * c.stiffness;
-        let length = tangent.length();
-        let plane = DMat3::IDENTITY - nn;
-        if length <= load.limit {
-            force += tangent;
-            g += plane * c.stiffness;
-        } else {
-            let t = tangent / length;
-            force += t * load.limit;
-            g += (plane - outer(t, t) * exact) * (c.stiffness * load.limit / length);
-        }
-    }
-    (force, Some(g))
+    let tangent = load.tangent - (u - c.normal * un) * c.stiffness;
+    c.normal * normal.max(0.0) + tangent.clamp_length_max(load.limit)
 }
 
 fn row_response(r: &Row, u: f64) -> (f64, f64) {
@@ -561,147 +636,206 @@ fn add_outer(m: &mut M6, a: &V6, b: &V6, scale: f64) {
 /// Symmetric positive definite matrix of 6x6 blocks with a sparse lower triangle.
 #[derive(Default)]
 struct BlockMatrix {
+    /// What the present structure has been made for.
+    links: Vec<[u32; 2]>,
     /// Position of each body in the elimination order.
-    position: Vec<usize>,
-    /// Indices of the nonzero blocks below the diagonal for each column, ascending.
-    columns: Vec<Vec<usize>>,
+    position: Vec<u32>,
+    /// The nonzero blocks below the diagonal are listed by column: the beginning of every column, and the row of
+    /// every block; these are ascending.
+    starts: Vec<u32>,
+    rows: Vec<u32>,
     diagonals: Vec<M6>,
-    blocks: Vec<Vec<M6>>,
+    blocks: Vec<M6>,
+    /// The factorized matrix.
+    factor: (Vec<M6>, Vec<M6>),
 }
 
 impl BlockMatrix {
     /// Chooses the elimination order (minimum degree) and finds the fill-in.
     fn analyze(&mut self, n: usize, links: impl Iterator<Item = [u32; 2]>) {
-        let mut neighbors: Vec<Vec<usize>> = vec![vec![]; n];
-        let insert = |list: &mut Vec<usize>, x: usize| {
+        let mut links: Vec<[u32; 2]> = links.collect();
+        links.dedup();
+        if self.position.len() == n && self.links == links {
+            return;
+        }
+        let mut neighbors: Vec<Vec<u32>> = vec![vec![]; n];
+        let insert = |list: &mut Vec<u32>, x: u32| {
             if let Err(i) = list.binary_search(&x) {
                 list.insert(i, x);
             }
         };
-        for [a, b] in links {
-            insert(&mut neighbors[a as usize], b as usize);
-            insert(&mut neighbors[b as usize], a as usize);
+        for &[a, b] in &links {
+            insert(&mut neighbors[a as usize], b);
+            insert(&mut neighbors[b as usize], a);
         }
+        self.links = links;
         self.position.clear();
-        self.position.resize(n, usize::MAX);
-        let mut queue: std::collections::BTreeSet<(usize, usize)> =
-            neighbors.iter().enumerate().map(|(i, l)| (l.len(), i)).collect();
+        self.position.resize(n, u32::MAX);
+        let mut queue: std::collections::BTreeSet<(usize, u32)> =
+            neighbors.iter().zip(0..).map(|(l, i)| (l.len(), i)).collect();
         let mut structure = vec![];
         while let Some((_, k)) = queue.pop_first() {
-            self.position[k] = structure.len();
-            let list = std::mem::take(&mut neighbors[k]);
+            self.position[k as usize] = structure.len() as u32;
+            let list = std::mem::take(&mut neighbors[k as usize]);
             for (i, &a) in list.iter().enumerate() {
-                queue.remove(&(neighbors[a].len(), a));
-                if let Ok(at) = neighbors[a].binary_search(&k) {
-                    neighbors[a].remove(at);
+                let others = &mut neighbors[a as usize];
+                queue.remove(&(others.len(), a));
+                if let Ok(at) = others.binary_search(&k) {
+                    others.remove(at);
                 }
                 for &b in list[..i].iter().chain(&list[i + 1..]) {
-                    insert(&mut neighbors[a], b);
+                    insert(others, b);
                 }
-                queue.insert((neighbors[a].len(), a));
+                queue.insert((others.len(), a));
             }
             structure.push(list);
         }
-        self.columns = structure
-            .into_iter()
-            .map(|list| {
-                let mut column: Vec<usize> = list.into_iter().map(|b| self.position[b]).collect();
-                column.sort_unstable();
-                column
-            })
-            .collect();
-        self.blocks = self.columns.iter().map(|c| vec![[[0.0; 6]; 6]; c.len()]).collect();
-        self.diagonals = vec![[[0.0; 6]; 6]; n];
+        self.starts.clear();
+        self.starts.push(0);
+        self.rows.clear();
+        for list in structure {
+            let start = self.rows.len();
+            self.rows.extend(list.into_iter().map(|b| self.position[b as usize]));
+            self.rows[start..].sort_unstable();
+            self.starts.push(self.rows.len() as u32);
+        }
     }
 
     fn clear(&mut self) {
-        self.diagonals.fill([[0.0; 6]; 6]);
-        self.blocks.iter_mut().for_each(|c| c.fill([[0.0; 6]; 6]));
+        const ZERO: M6 = [[0.0; 6]; 6];
+        self.diagonals.clear();
+        self.diagonals.resize(self.position.len(), ZERO);
+        self.blocks.clear();
+        self.blocks.resize(self.rows.len(), ZERO);
+    }
+
+    fn column(&self, k: usize) -> std::ops::Range<usize> {
+        self.starts[k] as usize..self.starts[k + 1] as usize
     }
 
     fn diagonal(&mut self, body: usize) -> &mut M6 {
-        &mut self.diagonals[self.position[body]]
+        &mut self.diagonals[self.position[body] as usize]
     }
 
-    /// The block at the row of the first body and the column of the second one, or its transpose if
+    /// Index of the block at the row of the first body and the column of the second one, or of its transpose if
     /// the flag is set because only the lower triangle is stored.
-    fn block(&mut self, a: usize, b: usize) -> (&mut M6, bool) {
-        let (pa, pb) = (self.position[a], self.position[b]);
+    fn find(&self, [a, b]: [u32; 2]) -> (u32, bool) {
+        if a == FIXED || b == FIXED {
+            return (0, false);
+        }
+        let (pa, pb) = (self.position[a as usize], self.position[b as usize]);
         let (row, col, transposed) = if pa > pb { (pa, pb, false) } else { (pb, pa, true) };
-        let at = self.columns[col].binary_search(&row).expect("the link was not analyzed");
-        (&mut self.blocks[col][at], transposed)
+        let column = self.column(col as usize);
+        let at = self.rows[column.clone()].binary_search(&row).expect("the link was not analyzed");
+        ((column.start + at) as u32, transposed)
+    }
+
+    /// Adds a contact given the derivative of its impulse with respect to the velocity.
+    fn add(&mut self, c: &Contact, (at, transposed): (u32, bool), g: &DMat3) {
+        // The Jacobian of a body is [I, -S] with S being the cross product matrix of the arm.
+        let s = c.arms.map(cross_matrix);
+        for k in 0..2 {
+            if c.bodies[k] != FIXED {
+                let sg = s[k] * *g;
+                add_block(self.diagonal(c.bodies[k] as usize), g, &-(*g * s[k]), &sg, &-(sg * s[k]));
+            }
+        }
+        if c.bodies[0] != FIXED && c.bodies[1] != FIXED {
+            let sg = s[0] * *g;
+            let block = &mut self.blocks[at as usize];
+            if transposed {
+                let gs = *g * s[1];
+                let sgs = sg * s[1];
+                add_block(block, &-*g, &-sg.transpose(), &gs.transpose(), &sgs.transpose());
+            } else {
+                add_block(block, &-*g, &(*g * s[1]), &-sg, &(sg * s[1]));
+            }
+        }
     }
 
     /// The diagonal is increased by the given fraction. Returns false if the matrix is not positive
-    /// definite within the available precision, in which case it is destroyed.
+    /// definite within the available precision.
     fn factorize(&mut self, boost: f64) -> bool {
-        for k in 0..self.columns.len() {
+        let (diagonals, blocks) = &mut self.factor;
+        diagonals.clone_from(&self.diagonals);
+        blocks.clone_from(&self.blocks);
+        for k in 0..diagonals.len() {
             for c in 0..6 {
-                self.diagonals[k][c][c] *= 1.0 + boost;
+                diagonals[k][c][c] *= 1.0 + boost;
             }
-            if !cholesky(&mut self.diagonals[k]) {
+            if !cholesky(&mut diagonals[k]) {
                 return false;
             }
-            let mut column = std::mem::take(&mut self.blocks[k]);
-            for b in &mut column {
-                divide(b, &self.diagonals[k]);
+            let own = self.starts[k] as usize..self.starts[k + 1] as usize;
+            let (column, later) = blocks[own.start..].split_at_mut(own.len());
+            for b in column.iter_mut() {
+                divide(b, &diagonals[k]);
             }
-            for (j, &row_j) in self.columns[k].iter().enumerate() {
-                subtract_product(&mut self.diagonals[row_j], &column[j], &column[j]);
+            let rows = &self.rows[own.clone()];
+            for (j, &row_j) in rows.iter().enumerate() {
+                subtract_product(&mut diagonals[row_j as usize], &column[j], &column[j]);
                 // The rows of this column are a subset of the rows of the later one.
-                let mut at = 0;
-                for (i, &row_i) in self.columns[k].iter().enumerate().skip(j + 1) {
-                    while self.columns[row_j][at] != row_i {
+                let mut at = self.starts[row_j as usize] as usize;
+                for (i, &row_i) in rows.iter().enumerate().skip(j + 1) {
+                    while self.rows[at] != row_i {
                         at += 1;
                     }
-                    subtract_product(&mut self.blocks[row_j][at], &column[i], &column[j]);
+                    subtract_product(&mut later[at - own.end], &column[i], &column[j]);
                 }
             }
-            self.blocks[k] = column;
         }
         true
     }
 
     fn solve(&self, x: &mut [V6]) {
-        let n = self.columns.len();
+        let (diagonals, blocks) = &self.factor;
+        let n = diagonals.len();
         let mut y = vec![[0.0; 6]; n];
         for (b, &p) in x.iter().zip(&self.position) {
-            y[p] = [b[0].x, b[0].y, b[0].z, b[1].x, b[1].y, b[1].z];
+            y[p as usize] = [b[0].x, b[0].y, b[0].z, b[1].x, b[1].y, b[1].z];
         }
         for k in 0..n {
-            let l = &self.diagonals[k];
+            let l = &diagonals[k];
             for c in 0..6 {
                 y[k][c] /= l[c][c];
                 for r in c + 1..6 {
                     y[k][r] -= l[c][r] * y[k][c];
                 }
             }
-            for (b, &row) in self.blocks[k].iter().zip(&self.columns[k]) {
+            let own = self.column(k);
+            let x = y[k];
+            for (b, &row) in blocks[own.clone()].iter().zip(&self.rows[own]) {
+                let y = &mut y[row as usize];
                 for c in 0..6 {
                     for r in 0..6 {
-                        y[row][r] -= b[c][r] * y[k][c];
+                        y[r] -= b[c][r] * x[c];
                     }
                 }
             }
         }
         for k in (0..n).rev() {
-            for (b, &row) in self.blocks[k].iter().zip(&self.columns[k]) {
+            let own = self.column(k);
+            let mut x = y[k];
+            for (b, &row) in blocks[own.clone()].iter().zip(&self.rows[own]) {
+                let y = &y[row as usize];
                 for c in 0..6 {
                     for r in 0..6 {
-                        y[k][c] -= b[c][r] * y[row][r];
+                        x[c] -= b[c][r] * y[r];
                     }
                 }
             }
-            let l = &self.diagonals[k];
+            let l = &diagonals[k];
             for c in (0..6).rev() {
                 for r in c + 1..6 {
-                    y[k][c] -= l[c][r] * y[k][r];
+                    x[c] -= l[c][r] * x[r];
                 }
-                y[k][c] /= l[c][c];
+                x[c] /= l[c][c];
             }
+            y[k] = x;
         }
         for (b, &p) in x.iter_mut().zip(&self.position) {
-            *b = [DVec3::from_slice(&y[p][..3]), DVec3::from_slice(&y[p][3..])];
+            let y = &y[p as usize];
+            *b = [DVec3::from_slice(&y[..3]), DVec3::from_slice(&y[3..])];
         }
     }
 }
@@ -788,12 +922,9 @@ mod tests {
             let (a, b) = (a as usize, b as usize);
             add_outer(m.diagonal(a), &j[0], &j[0], 1.0);
             add_outer(m.diagonal(b), &j[1], &j[1], 1.0);
-            let (block, transposed) = m.block(a, b);
-            if transposed {
-                add_outer(block, &j[1], &j[0], 1.0)
-            } else {
-                add_outer(block, &j[0], &j[1], 1.0)
-            }
+            let (at, transposed) = m.find([a as u32, b as u32]);
+            let [j0, j1] = if transposed { [&j[1], &j[0]] } else { [&j[0], &j[1]] };
+            add_outer(&mut m.blocks[at as usize], j0, j1, 1.0);
             let flat: Vec<(usize, f64)> = [a, b]
                 .iter()
                 .zip(&j)
@@ -833,14 +964,19 @@ mod tests {
             stiffness: 100.0,
             impulse: DVec3::ZERO,
         };
-        let load = Load { normal: 5.0, tangent: DVec3::new(0.0, 0.5, 0.0), limit: 1.5, margin: 0.0 };
+        let load = Load { normal: 5.0, tangent: DVec3::new(0.0, 0.5, 0.0), limit: 1.5, ..Default::default() };
         for u in [DVec3::new(1.0, 2.0, -3.0), DVec3::new(0.004, 0.003, -0.002), DVec3::new(5.0, 1.0, 9.0)] {
-            let (_, g) = response(&c, &load, u, 1.0);
+            let mut solver = Solver::default();
+            solver.solve(&mut [body(1.0)], &mut [c], &[], 1.0, 1.0, &[[u, DVec3::ZERO]]);
+            (solver.velocities[0], solver.loads[0]) = ([u, DVec3::ZERO], Load { exact: 1.0, ..load });
+            solver.margins[0] = 0.0;
+            solver.assemble(&[body(1.0)], &[c], &[]);
+            let g = solver.curvatures[0].matrix(c.normal) * c.stiffness;
             for axis in DVec3::AXES {
                 let h = 1.0e-7;
-                let f = |s: f64| response(&c, &load, u + axis * s, 1.0).0;
+                let f = |s: f64| response(&c, &load, u + axis * s);
                 let numeric = (f(-h) - f(h)) / (2.0 * h);
-                assert!((g.unwrap() * axis).distance(numeric) < 1.0e-3, "{u} {axis}");
+                assert!((g * axis).distance(numeric) < 1.0e-3, "{u} {axis}");
             }
         }
     }
@@ -857,13 +993,13 @@ mod tests {
             normal: DVec3::Z,
             speed: 0.0,
             friction: 0.3,
-            stiffness: 1.0e8,
+            stiffness: 1.0e5,
             impulse: DVec3::ZERO,
         };
         let corners = [(5.0, 5.0), (-5.0, 5.0), (5.0, -5.0), (-5.0, -5.0)];
         let mut contacts: Vec<_> =
             [[FIXED, 0], [0, 1]].iter().flat_map(|&b| corners.map(|(x, y)| contact(b, x, y))).collect();
-        let stats = Solver::default().solve(&mut bodies, &mut contacts, &[], 0.01, &[ZERO6; 2]);
+        let stats = Solver::default().solve(&mut bodies, &mut contacts, &[], 0.01, 1.0e9, &[ZERO6; 2]);
         assert!(stats.converged && stats.iterations < 10, "{stats:?}");
         assert!(bodies.iter().all(|b| b.velocity.length() < 0.01), "{bodies:?}");
         let total: f64 = contacts[..4].iter().map(|c| c.impulse.z).sum();

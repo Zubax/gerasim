@@ -1311,7 +1311,14 @@ impl Sim {
 
         let guess: Vec<[D3; 2]> =
             ids.iter().filter_map(|&id| self.body(id)).map(|b| [b.velocity, b.spin]).collect();
-        let stats = self.solver.solve(&mut free, &mut contacts, &rows, CONTACT_ERROR / dt, &guess);
+        let stats = self.solver.solve(
+            &mut free,
+            &mut contacts,
+            &rows,
+            CONTACT_ERROR / dt,
+            CONTACT_STIFFNESS * mass,
+            &guess,
+        );
         self.stats.iterations += stats.iterations;
         self.stats.converged &= stats.converged;
         self.num_contacts += contacts.len();

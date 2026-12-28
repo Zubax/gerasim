@@ -46,6 +46,11 @@ const HISTORY_DEPTH: f32 = 0.02;
 const MAX_DEPTH: f32 = 2.0;
 /// Deepest penetration at which a contact that has not been noticed in time may appear, mm.
 const MAX_LOST_DEPTH: f32 = 0.5;
+/// The nearby triangles are looked for within the distance that the shapes may cover relative to each other over this many
+/// steps, but not less and not more than given, mm.
+const FORESIGHT: f32 = 6.0;
+const MIN_FORESIGHT: f32 = 0.1;
+const MAX_FORESIGHT: f32 = 0.8;
 /// How often to check if the shapes that used to overlap have been separated, steps.
 const RECHECK_PERIOD: u32 = 60;
 
@@ -142,6 +147,90 @@ struct Past {
     dist: f32,
 }
 
+/// Pairs of triangles that may touch each other. They are looked for seldom, because the parts of an assembly mostly move
+/// together.
+#[derive(Clone, Debug, Default)]
+struct Neighbors {
+    /// Relative pose for which they were found.
+    anchor: Option<Pose>,
+    /// How much any point may move relative to the other shape before they have to be found again.
+    slack: f32,
+    /// Triangles of the second shape, each followed by the end of its range in the list of the triangles of the first one.
+    groups: Vec<(u32, u32)>,
+    others: Vec<u32>,
+    /// The second one and the first one; this is only used while they are being found.
+    pairs: Vec<(u32, u32)>,
+}
+
+impl Neighbors {
+    fn find(
+        &mut self,
+        m1: &CollisionMesh,
+        m2: &CollisionMesh,
+        pose: &Pose,
+        slack: f32,
+        stack: &mut Vec<(u32, u32)>,
+    ) {
+        (self.anchor, self.slack) = (Some(*pose), slack);
+        self.pairs.clear();
+        let rot = Mat3::from_quat(pose.rotation);
+        let abs = rot.abs();
+        let inv = rot.transpose();
+        let abs_inv = abs.transpose();
+        // The planes of the triangles turn a little too.
+        let far = slack * 1.5;
+        let slack = V3::splat(slack);
+        let has_features = |t: &Tri| t.own_v != [NONE; 3] || t.own_e != [NONE; 3];
+        let apart = |a: &[V3; 3], p: V3, n: V3| {
+            let d = a.map(|v| (v - p).dot(n));
+            d.iter().all(|d| *d > far) || d.iter().all(|d| *d < -far)
+        };
+        descend(m1, m2, stack, |a, b| {
+            let d = rot * b.center + pose.translation - a.center;
+            if (d.abs() - (a.half + abs * b.half + slack)).max_element() > 0.0
+                || ((inv * d).abs() - (b.half + abs_inv * (a.half + slack))).max_element() > 0.0
+            {
+                return false;
+            }
+            if a.count > 0 && b.count > 0 {
+                let (lo, hi) = (a.center - a.half - slack, a.center + a.half + slack);
+                for (i2, t2) in (b.first..).zip(m2.leaf(b)) {
+                    let v2 = t2.v.map(|v| rot * v + pose.translation);
+                    let (lo2, hi2) = (v2[0].min(v2[1]).min(v2[2]), v2[0].max(v2[1]).max(v2[2]));
+                    if lo2.cmpgt(hi).any() || hi2.cmplt(lo).any() {
+                        continue;
+                    }
+                    let (lo2, hi2, n2) = (lo2 - slack, hi2 + slack, rot * t2.n);
+                    let featured = has_features(t2);
+                    for (i1, t1) in (a.first..).zip(m1.leaf(a)) {
+                        if t1.lo.cmpgt(hi2).any()
+                            || t1.hi.cmplt(lo2).any()
+                            || !(featured || has_features(t1))
+                            || apart(&t1.v, v2[0], n2)
+                            || apart(&v2, t1.v[0], t1.n)
+                        {
+                            continue;
+                        }
+                        self.pairs.push((i2, i1));
+                    }
+                }
+            }
+            true
+        });
+        self.pairs.sort_unstable();
+        self.groups.clear();
+        self.others.clear();
+        for &(i2, i1) in &self.pairs {
+            self.others.push(i1);
+            let end = self.others.len() as u32;
+            match self.groups.last_mut().filter(|g| g.0 == i2) {
+                Some(group) => group.1 = end,
+                None => self.groups.push((i2, end)),
+            }
+        }
+    }
+}
+
 /// Contact state of a pair of shapes that persists between the steps.
 #[derive(Clone, Debug, Default)]
 pub struct Pair {
@@ -154,6 +243,7 @@ pub struct Pair {
     pub rest_force: glam::DVec3,
     pub rest_torque: glam::DVec3,
     candidates: Vec<Candidate>,
+    neighbors: Neighbors,
     past: Vec<Past>,
     /// Penetration at the previous step.
     past_depth: f32,
@@ -188,6 +278,11 @@ impl Field {
     fn spread(&self, half: V3) -> V3 {
         let m = self.linear;
         m.abs() * half
+    }
+
+    /// Bound on the displacement of any point of a box given by its center and half-extents.
+    fn bound(&self, (center, half): (V3, V3)) -> f32 {
+        (self.at(center).abs() + self.spread(half)).length()
     }
 
     /// The displacement during the next step.
@@ -273,54 +368,43 @@ impl Query<'_> {
             && !m2.is_near(pos21.point(at(0.5)), grazing)
     }
 
-    fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh) {
+    /// The region is the box where the contacts are.
+    fn mesh_mesh(&mut self, pos12: &Pose, m1: &CollisionMesh, m2: &CollisionMesh, region: (V3, V3)) {
         let rot = Mat3::from_quat(pos12.rotation);
-        let abs = rot.abs();
         let inv = rot.transpose();
-        let abs_inv = abs.transpose();
         let pad = MARGIN.max(BIRTH_DEPTH) + self.ws.past_depth.min(MAX_DEPTH);
-        let mut stack = std::mem::take(&mut self.ws.stack);
-        descend(m1, m2, &mut stack, |a, b| {
-            // Sweep the second box from the previous position to the next one.
-            let center = rot * b.center + pos12.translation;
-            let past = self.past.at(center);
-            let next = self.next.at(center);
-            let half = abs * b.half;
+        let motion = self.past.bound(region).max(self.next.bound(region));
+        let mut neighbors = std::mem::take(&mut self.ws.neighbors);
+        let moved = neighbors.anchor.map(|anchor| Field::past(&anchor, pos12).bound(region));
+        if moved.is_none_or(|moved| moved + pad + motion > neighbors.slack) {
+            let foresight = (FORESIGHT * motion).clamp(MIN_FORESIGHT, MAX_FORESIGHT);
+            neighbors.find(m1, m2, pos12, pad + motion + foresight, &mut self.ws.stack);
+        }
+        let mut start = 0;
+        for &(i2, end) in &neighbors.groups {
+            let others = &neighbors.others[start as usize..end as usize];
+            start = end;
+            // Sweep the triangle from the previous position to the next one.
+            let t2 = &m2.tris[i2 as usize];
+            let v2 = t2.v.map(|v| rot * v + pos12.translation);
+            let (lo, hi) = (v2[0].min(v2[1]).min(v2[2]), v2[0].max(v2[1]).max(v2[2]));
+            let (center, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+            let (past, next) = (self.past.at(center), self.next.at(center));
             let slack = self.next.spread(half) + self.past.spread(half) + V3::splat(pad);
-            let (from, to) = (past.min(next).min(V3::ZERO), past.max(next).max(V3::ZERO));
-            let reach = (to - from) * 0.5 + slack;
-            let d = center + (from + to) * 0.5 - a.center;
-            if (d.abs() - (a.half + half + reach)).max_element() > 0.0 {
-                return false;
-            }
-            if ((inv * d).abs() - (b.half + abs_inv * (a.half + reach))).max_element() > 0.0 {
-                return false;
-            }
-            if a.count > 0 && b.count > 0 {
-                let (lo, hi) = (a.center - a.half - reach, a.center + a.half + reach);
-                let shift = (from + to) * 0.5;
-                let slack = slack.length();
-                let limits = [-slack - past.length(), slack + next.length()];
-                for t2 in m2.leaf(b) {
-                    let v2 = t2.v.map(|v| rot * v + pos12.translation);
-                    let lo2 = v2[0].min(v2[1]).min(v2[2]) + shift;
-                    let hi2 = v2[0].max(v2[1]).max(v2[2]) + shift;
-                    if lo2.cmpgt(hi).any() || hi2.cmplt(lo).any() {
-                        continue;
-                    }
-                    let (lo2, hi2) = (lo2 - reach, hi2 + reach);
-                    let n2 = rot * t2.n;
-                    for t1 in m1.leaf(a) {
-                        if t1.lo.cmpgt(hi2).any() || t1.hi.cmplt(lo2).any() {
-                            continue;
-                        }
-                        self.tri_tri(m1, m2, t1, t2, v2, n2, &rot, &inv, pos12, limits);
-                    }
+            let lo = lo + past.min(next).min(V3::ZERO) - slack;
+            let hi = hi + past.max(next).max(V3::ZERO) + slack;
+            let slack = slack.length();
+            let limits = [-slack - past.length(), slack + next.length()];
+            let n2 = rot * t2.n;
+            for &i1 in others {
+                let t1 = &m1.tris[i1 as usize];
+                if t1.lo.cmpgt(hi).any() || t1.hi.cmplt(lo).any() {
+                    continue;
                 }
+                self.tri_tri(m1, m2, t1, t2, v2, n2, &rot, &inv, pos12, limits);
             }
-            true
-        });
-        self.ws.stack = stack;
+        }
+        self.ws.neighbors = neighbors;
         self.resolve_ambiguity(pos12, m1, m2);
     }
 
@@ -353,10 +437,6 @@ impl Query<'_> {
             return;
         }
 
-        let has_features = |t: &Tri| t.own_v != [NONE; 3] || t.own_e != [NONE; 3];
-        if !has_features(t1) && !has_features(t2) {
-            return;
-        }
         let tolerance = self.tolerance;
         let supports = |cone: &[V3], n: V3| cone.iter().all(|d| d.dot(n) >= -tolerance);
         for i in 0..3 {
@@ -501,7 +581,15 @@ impl Query<'_> {
     /// contacts that carried load at the previous step or have been reported earlier at this one.
     fn reduce(&mut self, again: bool) {
         let ws = &mut *self.ws;
-        ws.candidates.sort_unstable_by_key(|c| c.fid);
+        // The order in which they have been found does not matter.
+        let point = |c: &Candidate| (c.dist + c.p1.x, c.p1.y, c.p1.z);
+        ws.candidates.sort_unstable_by(|a, b| {
+            let position = |a: &Candidate, b: &Candidate| {
+                let (a, b) = (point(a), point(b));
+                a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2))
+            };
+            a.fid.cmp(&b.fid).then(a.extended.cmp(&b.extended)).then_with(|| position(a, b))
+        });
         ws.candidates.dedup_by_key(|c| c.fid);
         let mut old = std::mem::take(&mut ws.contacts);
         old.sort_unstable_by_key(|c| c.fid);
@@ -763,7 +851,7 @@ impl Pair {
         let clearances = [m1.deviation, m2.deviation].into_iter().filter(|d| *d > 0.0);
         let reach = clearances.fold(REACH, |r, d| r.min(d * 0.5)).max(MIN_REACH);
         let mut query = Query { next, past, tolerance, reach, joints, shapes, separate, ws: self };
-        query.mesh_mesh(pos12, m1, m2);
+        query.mesh_mesh(pos12, m1, m2, region);
         query.reduce(again);
     }
 
@@ -781,10 +869,9 @@ impl Pair {
         let Some(anchor) = &self.anchor else { return false };
         // From the original position to the current one.
         let moved = Field::past(pose, anchor);
-        let bound = |f: &Field| (f.at(region.0).abs() + f.spread(region.1)).length();
         // It is not worth being as precise with the shapes that touch each other at thousands of places.
         let tolerance = if self.candidates.len() > MANY_CANDIDATES { 4.0 } else { 1.0 };
-        if bound(&moved) > REUSE_DRIFT * tolerance || bound(next) > REUSE_MOTION * tolerance {
+        if moved.bound(region) > REUSE_DRIFT * tolerance || next.bound(region) > REUSE_MOTION * tolerance {
             return false;
         }
         // The original distances are still there.
