@@ -237,6 +237,7 @@ export function helpDialog(): void {
     ["QE, RF, ZX while holding", "Turn; with Shift, by 90°"],
     ["G while holding", "Grip or hang"],
     ["M, C", "Measure, cut"],
+    ["Alt while moving a cut", "Do not align it with anything"],
     ["Shift+C, O, P, L", "Mate: coaxial, coplanar, parallel, lock"],
     ["Space", "Pause"],
     ["N, E, G", "Contacts, edges, grid"],

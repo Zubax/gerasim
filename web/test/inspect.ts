@@ -2,6 +2,7 @@
 // Usage: npm run inspect
 
 import { readFileSync } from "node:fs";
+import type { Object3D } from "three/webgpu";
 import { decode } from "../src/scene.ts";
 import { BODY, type Exposed, box, check, kernel, openApplication, run, saveText, shot } from "./browser.ts";
 
@@ -375,6 +376,34 @@ await run(4183, async (page, url) => {
   }
   check(Math.abs(pulled + 2) < 1, `the cut can be pulled: ${pulled}`);
   check((await view()) === camera, "the camera does not move in the meantime");
+  // It sticks to the axes and to the faces. The angle is relative to the axis X, and the position is that of the plane.
+  const align = (mode: string, value: number) =>
+    page.evaluate(([mode, value]) => {
+      type Controls = { mode: string; object: Object3D; dispatchEvent(e: { type: string }): void };
+      const found: Controls[] = [];
+      (window as unknown as Exposed).gerasim.viewer["scene"].traverse((o) => {
+        const { controls } = o as unknown as { controls?: Controls };
+        if (controls?.mode === mode) found.push(controls);
+      });
+      const { object, dispatchEvent } = found[0]!;
+      const [position, quaternion] = [object.position.clone(), object.quaternion.clone()];
+      dispatchEvent.call(found[0], { type: "mouseDown" });
+      const up = position.clone().set(0, 0, 1);
+      if (mode === "rotate") object.quaternion.premultiply(quaternion.clone().setFromAxisAngle(up, value as number));
+      else object.position.x += value as number;
+      dispatchEvent.call(found[0], { type: "objectChange" });
+      const normal = up.applyQuaternion(object.quaternion);
+      const result = mode === "rotate" ? Math.acos(Math.min(Math.abs(normal.x), 1)) : object.position.x - position.x;
+      object.position.copy(position);
+      object.quaternion.copy(quaternion);
+      dispatchEvent.call(found[0], { type: "objectChange" });
+      return result;
+    }, [mode, value] as const);
+  const turns = [await align("rotate", 0.07), await align("rotate", 0.2)];
+  check(turns[0]! < 1e-3 && Math.abs(turns[1]! - 0.2) < 1e-3, `the plane sticks to the axis: ${turns}`);
+  const face = -(await position());
+  const shifts = [await align("translate", face + 0.2), await align("translate", face - 2.5)];
+  check(Math.abs(shifts[0]! - face) < 1e-3 && Math.abs(shifts[1]! - face + 2.5) < 1e-3, `the plane sticks to the face at ${face}: ${shifts}`);
   await page.locator("#cuts input").fill("-5");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(150);

@@ -2,7 +2,8 @@
 
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
-import { type PartSet, type Source, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
+import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
+import { type PartSet, type Source, bodies, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { MAX_CUTS } from "./protocol.ts";
@@ -49,6 +50,11 @@ setCutsOf((source, part) => {
 // ---------------------------------------------------------------------------------------------- handle
 
 const frame = makeFrame();
+/** What the plane that is being moved can be aligned with. */
+let faces: ReturnType<typeof findFaces> = [];
+/** The plane follows the pointer exactly. */
+let isPrecise = false;
+viewer.canvas.addEventListener("pointermove", (e) => (isPrecise = e.altKey), { capture: true });
 const controls = (["translate", "rotate"] as const).map((mode) => {
   const c = new TransformControls(viewer.camera, viewer.canvas);
   c.setMode(mode);
@@ -57,7 +63,12 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   else c.showZ = false;
   c.setSize(mode === "translate" ? 0.9 : 0.6);
   c.addEventListener("change", () => viewer.invalidate());
-  c.addEventListener("objectChange", () => active && moved(active));
+  c.addEventListener("mouseDown", () => (faces = active ? findFaces(active.parts ?? allParts()) : []));
+  c.addEventListener("objectChange", () => {
+    if (!active) return;
+    if (!isPrecise) (mode === "rotate" ? alignDirection : alignPosition)(active.handle, faces);
+    moved(active);
+  });
   viewer.add(c.getHelper());
   return c;
 });
@@ -104,6 +115,11 @@ export function removeActiveCut(): boolean {
   if (!active) return false;
   remove(active);
   return true;
+}
+
+function allParts(): PartSet {
+  const sources = new Set([...bodies.values()].map((b) => b.source));
+  return new Map([...sources].map((s) => [s, new Set(s.parts.keys())]));
 }
 
 function boxesOf({ parts }: Pick<Cut, "parts">) {
