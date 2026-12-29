@@ -19,7 +19,10 @@
       }
       // The rest reports its problems itself, unless it cannot be loaded or is not understood by the browser.
       addEventListener("error", (e) => {
-        const isMissing = e.target.tagName === "SCRIPT" || e.target.rel === "stylesheet";
+        if (document.body?.dataset.ready) return;
+        // The extensions of the browser may add something of their own.
+        const isOwn = (e.target.src ?? e.target.href)?.startsWith(location.origin);
+        const isMissing = isOwn && (e.target.tagName === "SCRIPT" || e.target.rel === "stylesheet");
         if (isMissing) refuse("Cannot start", "The application cannot be downloaded. Reload the page.");
         else if (e.target === window && !document.body.dataset.booted) refuse("Cannot start", "This browser is too old, update it.");
       }, true);

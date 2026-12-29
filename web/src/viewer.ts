@@ -173,6 +173,12 @@ export class Viewer {
     new ResizeObserver(() => this.resize()).observe(container);
   }
 
+  private report(message: string): void {
+    console.error(message);
+    this.onError(message);
+    this.onError = () => {};
+  }
+
   get camera(): PerspectiveCamera | OrthographicCamera {
     return this.navigation.camera;
   }
@@ -188,12 +194,9 @@ export class Viewer {
       this.onLost();
     };
     // This is an object despite what the types say.
-    this.renderer.onError = (error: unknown) => {
-      const { message } = error as { message: string };
-      console.error(message);
-      this.onError(message);
-      this.onError = () => {};
-    };
+    this.renderer.onError = (error: unknown) => this.report((error as { message: string }).message);
+    // Only WebGL needs this.
+    this.renderer.debug.onShaderError = (gl, program) => this.report(gl.getProgramInfoLog(program) || "invalid shader");
     this.renderer.shadowMap.enabled = true;
     this.resize();
     this.renderer.setAnimationLoop((time) => {

@@ -257,7 +257,12 @@ function setUpKeyboard(): void {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (code === "KeyA" || code === "KeyI") && !isTyping(e) && !isBlocked()) {
       e.preventDefault();
       closeMenu();
-      afterClicks(code === "KeyA" ? selectAll : invertSelection);
+      if (e.repeat) return;
+      afterClicks(() => {
+        numPicked++;
+        if (code === "KeyA") selectAll();
+        else invertSelection();
+      });
       return;
     }
     // Otherwise the field would keep receiving the keys.

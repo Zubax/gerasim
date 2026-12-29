@@ -51,7 +51,9 @@ export async function tessellate(
 
 /** Nothing works after that. */
 function failIfExhausted(error: unknown): void {
-  if ((error as { code?: string }).code === "OUT_OF_MEMORY") throw new Error("not enough memory, try a larger tolerance");
+  const code = "OUT_OF_MEMORY";
+  if ((error as { code?: string }).code !== code) return;
+  throw Object.assign(new Error("not enough memory, try a larger tolerance"), { code });
 }
 
 function load(kernel: OcctKernel, step: Uint8Array, solid: boolean): ShapeHandle[] {

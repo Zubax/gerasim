@@ -35,7 +35,7 @@ function send(event: ImportEvent, transfer: Transferable[] = []): void {
 }
 
 function fail(error: unknown): void {
-  send({ type: "error", message: explain(error) });
+  send({ type: "error", message: isTruncated ? `${explain(error)}, the end of the file is missing` : explain(error) });
 }
 
 addEventListener("message", ({ data }: MessageEvent<ImportRequest>) => {
@@ -50,8 +50,9 @@ async function open(request: ImportRequest & { type: "open" }): Promise<void> {
   fileName = request.file.name.replace(/\.[^.]*$/, "");
   const [text] = await Promise.all([request.file.arrayBuffer(), loadModule(moduleUrl).then((module) => init({ module_or_path: module }))]);
   // It is the last line of the file.
+  const isStep = new TextDecoder("latin1").decode(text.slice(0, 1000)).includes("ISO-10303-21");
   const end = new TextDecoder("latin1").decode(text.slice(-1000));
-  isTruncated = !end.includes("END-ISO-10303-21");
+  isTruncated = isStep && !end.includes("END-ISO-10303-21");
   file = new StepFile(new Uint8Array(text));
   model = readModel();
   scales = findScales();

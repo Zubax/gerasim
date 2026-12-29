@@ -14,6 +14,7 @@ type Event =
 
 /** There are few computations that could be divided among more threads than that. */
 const MAX_HELPERS = 3;
+const CRASHED = "the simulation has crashed";
 
 export type Physics = {
   [K in keyof PhysicsApi]: (...args: Parameters<PhysicsApi[K]>) => Promise<ReturnType<PhysicsApi[K]>>;
@@ -51,10 +52,10 @@ export class PhysicsClient {
       else if ("stats" in data) this.onStats(data.stats);
       else if ("contacts" in data) this.onContacts(data.contacts);
       else {
-        const { resolve, reject } = this.pending.get(data.id)!;
+        const call = this.pending.get(data.id);
         this.pending.delete(data.id);
-        if (data.error === undefined) resolve(data.result);
-        else reject(new Error(data.error));
+        if (data.error === undefined) call?.resolve(data.result);
+        else call?.reject(new Error(data.error));
       }
     };
     worker.onerror = (e) => {
@@ -65,7 +66,7 @@ export class PhysicsClient {
     this.call = new Proxy({} as Physics, {
       get: (_, method: string) => (...args: unknown[]) =>
         new Promise((resolve, reject) => {
-          if (this.hasCrashed) return reject(new Error("the simulation has crashed"));
+          if (this.hasCrashed) return reject(new Error(CRASHED));
           const id = this.nextCall++;
           this.pending.set(id, { resolve, reject });
           worker.postMessage({ id, method, args });
@@ -77,6 +78,9 @@ export class PhysicsClient {
   private fail(message: string): void {
     if (this.hasCrashed) return;
     this.hasCrashed = true;
+    // There may be nobody to reply anymore.
+    this.pending.forEach(({ reject }) => reject(new Error(CRASHED)));
+    this.pending.clear();
     this.onFailure(message);
   }
 

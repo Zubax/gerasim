@@ -35,23 +35,33 @@ declare global {
   }
 }
 
-const makeWorker = () => new Worker(new URL("./workers/scene.ts", import.meta.url), { type: "module" });
+/**
+ * It is started in advance and kept, because the connection to the server may be lost by the time when the user wants to
+ * save the work. It is only replaced after an error.
+ */
+let worker: Worker | null = startWorker();
 
-/** It is downloaded in advance, because the connection may be lost by the time when the user wants to save the work. */
-let spare: Worker | null = makeWorker();
-spare.onerror = () => (spare = null);
+function startWorker(): Worker {
+  const started = new Worker(new URL("./workers/scene.ts", import.meta.url), { type: "module" });
+  started.onerror = () => (worker = null);
+  return started;
+}
 
+/** There may only be one request at a time, see `sceneBusy`. */
 function processScene(request: SceneRequest): Promise<SceneReply> {
-  const worker = spare ?? makeWorker();
-  spare = null;
+  const current = (worker ??= startWorker());
   return new Promise<SceneReply>((resolve, reject) => {
-    worker.onmessage = ({ data }: MessageEvent<SceneReply>) => {
+    current.onmessage = ({ data }: MessageEvent<SceneReply>) => {
       if ("error" in data) reject(new Error(data.error));
       else resolve(data);
     };
-    worker.onerror = (e) => reject(new Error(workerError(e, "a part of the application")));
-    worker.postMessage(request);
-  }).finally(() => worker.terminate());
+    current.onerror = (e) => {
+      current.terminate();
+      worker = null;
+      reject(new Error(workerError(e, "a part of the application")));
+    };
+    current.postMessage(request);
+  });
 }
 
 export async function saveScene(): Promise<void> {

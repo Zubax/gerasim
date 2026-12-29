@@ -142,6 +142,9 @@ await run(4185, async (page, url) => {
   await page.evaluate(() => Reflect.deleteProperty(window, "showSaveFilePicker"));
   const [download] = await Promise.all([page.waitForEvent("download", { timeout: 20000 }), page.click("#save")]);
   check(download.suggestedFilename().endsWith(".gerasim"), "the scene is saved after that");
+  await page.locator(".toast.info", { hasText: "Passed to the downloads" }).waitFor({ timeout: 20000 });
+  const [again] = await Promise.all([page.waitForEvent("download", { timeout: 20000 }), page.click("#save")]);
+  check(again.suggestedFilename().endsWith(".gerasim"), "and once more");
 
   // The simulation crashes because of wrong data.
   const crashed = await visit(async () => {});
