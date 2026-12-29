@@ -27,6 +27,8 @@ pub const FIXED: u32 = u32::MAX;
 const MAX_ITERATIONS: usize = 40;
 /// How many times the loads and the friction limits may be updated.
 const MAX_PASSES: usize = 4;
+/// Same if only the friction is wrong. The errors are taken into account at the next step.
+const FRICTION_PASSES: usize = 2;
 /// If the speeds have changed during a pass by less than this fraction of the acceptable error, it was the last one.
 const STEADY: f64 = 1.0;
 /// See `Solver::reserves`; relative to the body that has changed its speed the most.
@@ -255,7 +257,11 @@ impl Solver {
             };
             let changes = self.velocities.iter().zip(&before).zip(&self.arms).zip(bodies.iter()).map(change);
             let is_steady = pass > 1 && changes.fold(0.0, f64::max) < STEADY * violation;
-            if pass == MAX_PASSES || is_steady || !self.update(bodies, contacts, violation, max_stiffness) {
+            if pass == MAX_PASSES || is_steady {
+                break;
+            }
+            let (is_violated, is_slipping) = self.update(bodies, contacts, violation, max_stiffness);
+            if !is_violated && !(is_slipping && pass < FRICTION_PASSES) {
                 break;
             }
         }
@@ -265,22 +271,22 @@ impl Solver {
         stats
     }
 
-    /// Updates the loads and the friction limits given the impulses. Returns false if they are close enough to the actual
-    /// ones.
+    /// Updates the loads and the friction limits given the impulses. Tells whether the bodies penetrate each other because
+    /// the loads were wrong, and whether the friction was.
     fn update(
         &mut self,
         bodies: &[Free],
         contacts: &mut [Contact],
         violation: f64,
         max_stiffness: f64,
-    ) -> bool {
-        let mut again = false;
+    ) -> (bool, bool) {
+        let (mut is_violated, mut is_slipping) = (false, false);
         for &i in &self.near {
             let (c, load) = (&mut contacts[i as usize], &mut self.loads[i as usize]);
             let normal = c.impulse.dot(c.normal).max(0.0);
             let error = (normal - load.normal) / c.stiffness;
             if error > violation {
-                again = true;
+                is_violated = true;
                 load.normal = normal;
                 // What it has to stop is much heavier than it seemed.
                 if error > SLOW_PROGRESS * load.error {
@@ -292,12 +298,13 @@ impl Solver {
             let change = (limit - load.limit).abs();
             let mass = |b: u32| bodies.get(b as usize).map_or(f64::INFINITY, |b| b.mass);
             let mass = mass(c.bodies[0]).min(mass(c.bodies[1]));
-            again |= change > FRICTION_ERROR * limit.max(load.limit) && change > FRICTION_VIOLATION * mass;
+            is_slipping |=
+                change > FRICTION_ERROR * limit.max(load.limit) && change > FRICTION_VIOLATION * mass;
             load.limit = limit;
             load.tangent = (c.impulse - c.normal * c.impulse.dot(c.normal)).clamp_length_max(limit);
             self.margins[i as usize] = 0.0;
         }
-        again
+        (is_violated, is_slipping)
     }
 
     fn minimize(
