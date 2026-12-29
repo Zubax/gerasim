@@ -46,7 +46,7 @@ If one of the parts would end up under the ground, both of them are raised to ma
 The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue),
 which consist of parts; the number at the top is that of the bodies. Click a part in the view to select its body,
 and click again to select the component inside of it, one level deeper each time; Ctrl-click selects several bodies. *Glue* makes one body of
-the selected ones, even if they are from different files; they stay where they are and keep their materials. *Split* is the
+the selected ones, even if they are from different files; they stay where they are, keep their materials, and are fixed if any of them has been. *Split* is the
 opposite: it takes apart what has been glued last, or otherwise divides a body into the components of the next level, which
 can be divided further. The bodies keep their motion, mates, and measurements in either case; a mate between
 parts of the same body has no effect until they are split. The
@@ -153,7 +153,6 @@ Units are millimeters, grams, and seconds; Z is up.
 - Translucent parts are not transparent to the mouse; hide or cut them to reach what is inside.
 - Thin layers, which do not collide, are not listed; they look the same as the part that they are on. Their edges are
   not displayed, and they cannot be measured.
-- A body that has been split can only be joined again by undoing this.
 - Nothing is saved automatically; the page only asks before it is closed.
 
 ## Tests

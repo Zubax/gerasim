@@ -45,11 +45,11 @@ export function wholeBodies(parts = current()): Body[] {
   return bodiesOf(parts).filter((body) => partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part)));
 }
 
-/** The same, but tells the user if there are none. */
+/** The same, but tells the user if there are others. */
 function chosenBodies(): Body[] {
-  const bodies = wholeBodies();
-  if (!bodies.length && selection.size) toast("Only for whole bodies: split it, or select all of it", "info");
-  return bodies;
+  const [whole, all] = [wholeBodies(), bodiesOf(current())];
+  if (whole.length < all.length) toast("Only for whole bodies: split them, or select all of them", "info");
+  return whole;
 }
 
 /** No body is selected in part, so it is possible to edit what is selected. */
@@ -166,7 +166,8 @@ export const canJoin = (bodies = wholeBodies()) => bodies.length > 1;
 
 /** Makes one body of the selected ones. */
 export async function joinSelected(): Promise<void> {
-  const chosen = chosenBodies().filter((b) => !changing.has(b));
+  const chosen = chosenBodies();
+  if (chosen.some((b) => changing.has(b))) return;
   if (!canJoin(chosen)) return void (selection.size && toast("Select several bodies to glue: Ctrl+click", "info"));
   let cancel = () => {};
   const prepare = () => (cancel = checkpoint("world", { inTask: true }));

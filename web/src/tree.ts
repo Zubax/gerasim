@@ -28,6 +28,7 @@ import {
   opacityOf,
   partSet,
   pathTo,
+  piecesOf,
   select,
   selection,
   sources,
@@ -62,6 +63,7 @@ const list = byId("parts");
 function build(): void {
   rows = new Map();
   const nodes: HTMLElement[] = [];
+  const glued = [...bodies.values()].filter((b) => b.pieces.length > 1);
   const homes = new Map([...bodies.values()].flatMap((b) => b.pieces).map((p) => [keyOf(p), p]));
   const visit = (item: Item, level: number, inside: boolean) => {
     const { source, node } = item;
@@ -82,7 +84,9 @@ function build(): void {
     const { name } = source.tree[node]!;
     const mass = piece && el("span", { className: "mass" });
     const others = piece?.body.pieces.filter((p) => p !== piece).map((p) => p.name) ?? [];
-    const glue = others.length > 0 && el("span", { className: "glue", title: `Glued to ${others.join(", ")}` }, icon("glue"));
+    // They are numbered if there are several of them.
+    const number = piece && glued.length > 1 ? String(glued.indexOf(piece.body) + 1) : "";
+    const glue = others.length > 0 && el("span", { className: "glue", title: `Glued to ${others.join(", ")}` }, icon("glue"), number);
     const pin = piece && el("span", { className: "pin", title: "Fixed" }, icon("pin"));
     const row = el(
       "li",
@@ -116,10 +120,17 @@ function build(): void {
   update();
 }
 
+/** Along with the rest of the bodies whose pieces are among these. */
+function complete(items: Item[]): Item[] {
+  const parts = partSet(items);
+  const pieces = piecesOf(parts).filter((p) => p.parts.every((part) => parts.get(p.source)!.has(part)));
+  return [...items, ...pieces.flatMap((p) => itemsOf(p.body))];
+}
+
 /** Clicking a piece of a body that has been glued together selects all of it, and then only this one. */
 function wholeOf(item: Item, piece: Piece | undefined): Item[] {
-  const all = piece ? itemsOf(piece.body) : [];
-  return all.length > 1 && !all.every((i) => selection.has(keyOf(i))) ? all : [item];
+  const all = complete([item]);
+  return piece && all.every((i) => selection.has(keyOf(i))) ? [item] : all;
 }
 
 function click(key: string, e: MouseEvent): void {
@@ -134,10 +145,10 @@ function click(key: string, e: MouseEvent): void {
       return inside.every((k) => range.has(k)) || !inside.some((k) => range.has(k));
     };
     const items = [...range].map((k) => rows.get(k)!.item);
-    return select(items.filter(isWhole), e.ctrlKey || e.metaKey);
+    return select(complete(items.filter(isWhole)), e.ctrlKey || e.metaKey);
   }
   anchor = key;
-  if (e.ctrlKey || e.metaKey) toggle(piece ? itemsOf(piece.body) : [item]);
+  if (e.ctrlKey || e.metaKey) toggle(complete([item]));
   else select(wholeOf(item, piece));
 }
 

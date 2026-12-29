@@ -214,6 +214,10 @@ await run(4186, async (page) => {
   await page.keyboard.press("Shift+G");
   await expectBodies(2, "glued to something else");
   check((await mates()) === `Parallel: ${names}`.replace(",", ", "), `the mate is kept: ${await mates()}`);
+  // The file contains one of the pieces of this body, and the other one is selected along with it.
+  await page.keyboard.press("Escape");
+  await page.locator("#parts li.group .name").first().click();
+  check((await page.locator(`${BODY}.selected, ${BODY}.within`).count()) === 3, "a glued body is selected as a whole along with the file");
   await page.keyboard.press("Control+a");
   await page.keyboard.press("Shift+G");
   await expectBodies(1, "glued to each other");

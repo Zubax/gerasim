@@ -259,15 +259,7 @@ impl World {
         self.sim.body(id).map_or(0.0, |b| b.mass)
     }
 
-    pub fn set_mass(&mut self, id: u32, mass: f64, total: bool) {
-        self.sim.set_mass(id, if total { Mass::Total(mass) } else { Mass::Density(mass) });
-    }
-
-    /// Of every part, kg/m^3.
-    pub fn densities(&self, id: u32) -> Vec<f64> {
-        self.sim.densities(id)
-    }
-
+    /// Sets the density of every part, kg/m^3.
     pub fn set_densities(&mut self, id: u32, densities: &[f64]) {
         self.sim.set_densities(id, densities);
     }
@@ -329,9 +321,9 @@ impl World {
     /// The parts added so far are going to be one of the bodies made by `regroup` instead of the given ones. They have to be
     /// given in the frame of the first one, see `relation`. The densities
     /// are given for every part, kg/m^3.
-    pub fn end_group(&mut self, sources: &[u32], densities: &[f64]) {
+    pub fn end_group(&mut self, sources: &[u32], densities: &[f64], fixed: bool) {
         let parts = std::mem::take(&mut self.parts);
-        self.groups.push(Group { sources: sources.to_vec(), parts, densities: densities.to_vec() });
+        self.groups.push(Group { sources: sources.to_vec(), parts, densities: densities.to_vec(), fixed });
     }
 
     /// Replaces bodies with others that are made of the same parts, see `end_group`; returns the identifiers. For every end

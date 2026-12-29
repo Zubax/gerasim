@@ -64,8 +64,10 @@ export class Navigation {
   private distance = 1;
   /** Finds what is visible at the given point of the window; the ground is not included. */
   probe: (x: number, y: number) => Promise<Vector3 | null> = async () => null;
-  /** The left button has been pressed and released at the same place. */
-  /** `add` tells that the control key is pressed, or the command key on computers made by Apple. */
+  /**
+   * The left button has been pressed and released at the same place. `add` tells that the control key is pressed, or the
+   * command key on computers made by Apple.
+   */
   onClick: (x: number, y: number, add: boolean) => void = () => {};
   /** Same for the right button. */
   onMenu: (x: number, y: number) => void = () => {};

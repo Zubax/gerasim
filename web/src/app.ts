@@ -301,9 +301,10 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
   const isIn = (source: Source, part: number) => (g: Group) => g.pieces.some((p) => p.piece.source === source && p.parts.includes(part));
   const mates = replaced.flatMap(mateEnds).map(({ mate, end, source, part }): [number, number, number] => [mate, end, groups.findIndex(isIn(source, part))]);
   const known = groups.map((g) => maskOf(g.pieces.flatMap(({ piece, parts }) => parts.map((part) => ({ source: piece.source, part })))));
-  const specs = groups.map((g) =>
-    g.pieces.map(({ piece: { body, source, place, density }, parts }) => ({ from: body.id, source: used.indexOf(source), parts, place, density })),
-  );
+  const specs = groups.map(({ pieces, fixed }) => ({
+    pieces: pieces.map(({ piece: { body, source, place, density }, parts }) => ({ from: body.id, source: used.indexOf(source), parts, place, density })),
+    fixed,
+  }));
   const fixed = replaced.map((b) => b.fixed);
   const made = await physics.call.regroup(solids, specs, mates, known);
   // They might have been switched in the meantime.
@@ -311,8 +312,7 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
   const added = made.map(({ id, origin, places, volumes }, i) => {
     const { pieces, glue, fixed: wanted } = groups[i]!;
     const isFixed = switched ? switched.fixed : wanted;
-    // It is fixed if any of the previous ones was.
-    if (isFixed !== fixed.some(Boolean) || switched) void physics.call.setFixed(id, isFixed);
+    if (isFixed !== wanted) void physics.call.setFixed(id, isFixed);
     const own = pieces.map(({ piece: { source, density, render, parts: all }, parts }, k): NewPiece => {
       const set = new Set(parts);
       const meshes = parts === all ? render : render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));

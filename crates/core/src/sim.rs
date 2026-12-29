@@ -241,6 +241,7 @@ pub struct Group {
     pub parts: Vec<Part>,
     /// Of every part, kg/m^3.
     pub densities: Vec<f64>,
+    pub fixed: bool,
 }
 
 /// Everything about the motion of a body that has to be saved in order to continue it.
@@ -463,16 +464,6 @@ impl Sim {
         self.body(id).map_or(vec![], |b| b.densities.iter().map(|d| d * 1.0e6).collect())
     }
 
-    /// If only the total is given, the densities of the parts keep their proportions.
-    pub fn set_mass(&mut self, id: BodyId, mass: Mass) {
-        let Some(body) = self.body(id) else { return };
-        let densities = match mass {
-            Mass::Density(d) => vec![d; body.parts.len()],
-            Mass::Total(m) => body.densities.iter().map(|d| d * 1.0e6 * (m / body.mass)).collect(),
-        };
-        self.set_densities(id, &densities);
-    }
-
     /// Sets the density of every part, kg/m^3.
     pub fn set_densities(&mut self, id: BodyId, densities: &[f64]) {
         if let Some(body) = self.body_mut(id) {
@@ -526,6 +517,7 @@ impl Sim {
         mates: &[(MateId, usize, usize)],
     ) -> Result<Vec<BodyId>, &'static str> {
         let sources: Vec<Vec<BodyId>> = groups.iter().map(|g| g.sources.clone()).collect();
+        let fixed: Vec<bool> = groups.iter().map(|g| g.fixed).collect();
         if sources.iter().any(|s| s.is_empty() || s.iter().any(|&id| self.body(id).is_none())) {
             return Err("no such body");
         }
@@ -538,11 +530,9 @@ impl Sim {
             self.set_densities(self.bodies.len() as BodyId - 1, &densities);
         }
         let ids: Vec<BodyId> = (slots..self.bodies.len()).map(|i| i as BodyId).collect();
-        for (&new, sources) in ids.iter().zip(&sources) {
+        for ((&new, sources), fixed) in ids.iter().zip(&sources).zip(fixed) {
             self.set_state(new, self.joint_state(new, sources));
-            if sources.iter().any(|&id| self.body(id).unwrap().fixed) {
-                self.set_fixed(new, true);
-            }
+            self.set_fixed(new, fixed);
         }
         let mut replaced = sources.concat();
         replaced.sort_unstable();

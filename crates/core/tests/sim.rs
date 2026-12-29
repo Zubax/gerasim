@@ -239,9 +239,10 @@ fn moved(parts: &[Part], shift: V3) -> Vec<Part> {
 /// Splits a body of uniform density, whose parts are given in the coordinates of its model.
 fn split(sim: &mut Sim, id: BodyId, groups: Vec<Vec<Part>>, mates: &[(MateId, usize, usize)]) -> Vec<BodyId> {
     let (density, origin) = (sim.densities(id)[0], sim.body(id).unwrap().origin);
+    let fixed = sim.body(id).unwrap().fixed;
     let group = |parts: Vec<Part>| {
         let densities = vec![density; parts.len()];
-        Group { sources: vec![id], densities, parts: moved(&parts, origin) }
+        Group { sources: vec![id], densities, parts: moved(&parts, origin), fixed }
     };
     sim.regroup(groups.into_iter().map(group).collect(), mates).unwrap()
 }
@@ -250,6 +251,7 @@ fn split(sim: &mut Sim, id: BodyId, groups: Vec<Vec<Part>>, mates: &[(MateId, us
 fn glue(sim: &mut Sim, bodies: Vec<(BodyId, Vec<Part>)>, mates: &[(MateId, usize, usize)]) -> BodyId {
     let sources: Vec<_> = bodies.iter().map(|(id, _)| *id).collect();
     let densities = sources.iter().flat_map(|&id| sim.densities(id)).collect();
+    let fixed = sources.iter().any(|&id| sim.body(id).unwrap().fixed);
     let mut parts = vec![];
     for (id, own) in bodies {
         let (shift, turn) = sim.relation(sources[0], id).unwrap();
@@ -258,7 +260,7 @@ fn glue(sim: &mut Sim, bodies: Vec<(BodyId, Vec<Part>)>, mates: &[(MateId, usize
             parts.push(part);
         }
     }
-    sim.regroup(vec![Group { sources, parts, densities }], mates).unwrap()[0]
+    sim.regroup(vec![Group { sources, parts, densities, fixed }], mates).unwrap()[0]
 }
 
 #[test]
@@ -357,7 +359,7 @@ fn gluing_is_the_opposite_of_splitting() {
         let mut parts = moved(shape, frames[k]);
         let verts = parts.iter_mut().flat_map(|p| &mut p.verts);
         verts.for_each(|v| *v = (turn * v.as_dvec3() + shift).as_vec3());
-        Group { sources: vec![whole], parts, densities: vec![densities[k]] }
+        Group { sources: vec![whole], parts, densities: vec![densities[k]], fixed: false }
     };
     let groups = shapes.iter().enumerate().map(group).collect();
     let ids = sim.regroup(groups, &[(mates[0], 1, 1), (mates[1], 0, 0), (mates[1], 1, 1)]).unwrap();
@@ -2419,7 +2421,8 @@ fn unrelated_changes_do_not_restart_mates() {
     run(&mut sim, 0.5);
     assert!(on_floor(&sim), "{}", position(&sim, part));
 
-    sim.set_mass(other, Mass::Total(5.0));
+    let density = sim.densities(other)[0] * 5.0 / sim.body(other).unwrap().mass;
+    sim.set_densities(other, &[density]);
     assert!(sim.grab(other, V3::ZERO));
     run(&mut sim, 0.5);
     sim.release();

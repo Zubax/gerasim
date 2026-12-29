@@ -149,13 +149,13 @@ const api: PhysicsApi = {
   removeBody: (id) => world.remove_body(id),
   regroup(sources, groups, mates, masks) {
     reserve(groups.length);
-    const places = groups.map((pieces) => {
+    const places = groups.map(({ pieces, fixed }) => {
       const from = new Set(pieces.map((p) => p.from));
       const [first] = from;
       // They are given in the frame of the first body, whose origin is near them, unlike that of its model.
       const moved = pieces.map((p) => multiply(world.relation(first!, p.from), multiply(shiftBy(originOf(p.from)), p.place)));
       pieces.forEach(({ source, parts }, i) => parts.forEach((part) => addPart(sources[source]!, part, moved[i])));
-      world.end_group(new Uint32Array(from), densitiesOf(pieces));
+      world.end_group(new Uint32Array(from), densitiesOf(pieces), fixed);
       return moved;
     });
     const ids = [...world.regroup(new Uint32Array(mates.flat()))];
@@ -163,7 +163,7 @@ const api: PhysicsApi = {
     // The contacts are displayed even if nothing moves.
     if (paused) world.refresh();
     numBodies = Math.max(...ids) + 1;
-    return ids.map((id, i) => ({ id, origin: originOf(id), places: places[i]!, volumes: volumesOf(id, groups[i]!) }));
+    return ids.map((id, i) => ({ id, origin: originOf(id), places: places[i]!, volumes: volumesOf(id, groups[i]!.pieces) }));
   },
   snapshot() {
     const bodies = new Map([...world.bodies()].map((id) => [id, [...world.state(id)]]));

@@ -198,7 +198,7 @@ export interface PhysicsApi {
    */
   regroup(
     sources: SolidData[],
-    groups: (PieceSpec & { from: number })[][],
+    groups: { pieces: (PieceSpec & { from: number })[]; fixed: boolean }[],
     mates: [mate: number, end: number, group: number][],
     masks: Uint32Array[],
   ): { id: number; origin: Vec3; places: number[][]; volumes: number[] }[];

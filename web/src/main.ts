@@ -17,6 +17,7 @@ import {
 } from "./actions.ts";
 import {
   type Item,
+  type Piece,
   bodies,
   canDivide,
   hideActive,
@@ -174,10 +175,11 @@ function setUpPointer(): void {
     if (others !== numSelections - numPicked) return undefined;
     return found ?? null;
   };
-  const choose = (items: Item[]) => {
+  /** Selects the items, which include the given piece or something inside of it. */
+  const choose = (items: Item[], piece?: Piece) => {
     numPicked++;
     select(items);
-    if (items[0]) reveal(items[0]);
+    if (piece) reveal(items.length > 1 ? piece : items[0]!);
   };
   const enqueue = (x: number, y: number, process: (ray: Ray, others: number) => Promise<void>) => {
     const [ray, others] = [navigation.ray(x, y), numSelections - numPicked];
@@ -191,7 +193,7 @@ function setUpPointer(): void {
     enqueue(x, y, async (ray, others) => {
       const picked = await pickPart(ray, others);
       if (picked === undefined) return;
-      if (!add) return choose(picked ? drill(picked.piece, picked.part) : []);
+      if (!add) return choose(picked ? drill(picked.piece, picked.part) : [], picked?.piece);
       if (!picked) return;
       numPicked++;
       toggle(itemsOf(picked.piece.body));
@@ -204,7 +206,7 @@ function setUpPointer(): void {
       if (picked === undefined) return;
       // The menu is for what is selected if this is where it has been opened.
       const isSelected = picked && partSet(selection.values()).get(picked.piece.source)?.has(picked.part);
-      if (!isSelected) choose(picked ? itemsOf(picked.piece.body) : []);
+      if (!isSelected) choose(picked ? itemsOf(picked.piece.body) : [], picked?.piece);
       openMenu(x, y);
     });
   };
