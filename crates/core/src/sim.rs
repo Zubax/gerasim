@@ -33,8 +33,8 @@ const FRICTION: f64 = 0.3;
 /// Stiffness of the contacts relative to the masses that they have to stop or to carry. This is the inverse of the
 /// fraction of the relative motion that remains after a pass of the solver, which corrects the rest later.
 const CONTACT_STIFFNESS: f64 = 300.0;
-/// If a body turns more than this during a step, rad, then the features that are in contact now are not going to be by the
-/// end of it, so it does not matter how their normals turn.
+/// If the normal of a contact turns by more than this during a step, rad, then other features are going to be in contact by
+/// the end of it, so this does not matter.
 const MAX_NORMAL_TURN: f64 = 0.3;
 /// Speed that a contact may give to the bodies if its load suddenly disappears, mm/s.
 const MAX_REBOUND: f64 = 1.0;
@@ -173,15 +173,16 @@ impl Body {
     }
 
     /// Finds the free motion and guesses the actual one by extrapolation.
-    fn begin(&mut self, gravity: f64, dt: f64) {
+    fn begin(&mut self, gravity: f64, dt: f64, previous_dt: f64) {
         let gyroscopic = gyroscopic(&self.inertia(), self.spin, dt);
         let damping = RESISTANCE_DAMPING.min(RESISTANCE * GRAVITY / self.speed().max(f64::MIN_POSITIVE));
         let rest = 1.0 / (1.0 + damping * dt);
         self.free =
             Self::limited(self.velocity * rest - D3::Z * (gravity * dt), (self.spin + gyroscopic) * rest);
         let now = (self.velocity, self.spin);
-        let guess = (self.velocity * 2.0 - self.last.0, self.spin * 2.0 - self.last.1);
-        (self.velocity, self.spin) = Self::limited(guess.0, guess.1);
+        let more = |now: D3, last: D3| now + (now - last) * (dt / previous_dt);
+        (self.velocity, self.spin) =
+            Self::limited(more(self.velocity, self.last.0), more(self.spin, self.last.1));
         self.last = now;
     }
 }
@@ -273,6 +274,8 @@ pub struct Sim {
     cuts: Vec<(D3, f64)>,
     /// Duration of the current step, s.
     dt: f64,
+    /// The same of the previous one.
+    previous_dt: f64,
     /// See `MAX_TRAVEL`.
     max_travel: f32,
     bodies: Vec<Option<Body>>,
@@ -778,6 +781,9 @@ impl Sim {
     pub fn step(&mut self) {
         self.stats = Stats { converged: true, ..Default::default() };
         self.dt = 1.0 / RATE;
+        if self.previous_dt == 0.0 {
+            self.previous_dt = self.dt;
+        }
         self.max_travel = if self.num_contacts > MANY_CONTACTS { MAX_TRAVEL_MANY } else { MAX_TRAVEL };
         let mut parts = (self.travel() / self.max_travel).ceil().clamp(1.0, MAX_SUBSTEPS as f32) as usize;
         let mut left = 1.0;
@@ -871,7 +877,8 @@ impl Sim {
         let held = firm.map_or(vec![], |g| self.assembly(g.body, true));
         for (id, body) in self.bodies.iter_mut().enumerate() {
             if let Some(body) = body.as_mut().filter(|b| b.awake()) {
-                body.begin(if held.contains(&(id as BodyId)) { 0.0 } else { GRAVITY }, self.dt);
+                let gravity = if held.contains(&(id as BodyId)) { 0.0 } else { GRAVITY };
+                body.begin(gravity, self.dt, self.previous_dt);
             }
         }
         if let Some(grab) = &mut self.grab {
@@ -916,6 +923,7 @@ impl Sim {
             }
         }
 
+        self.previous_dt = self.dt;
         for body in self.bodies.iter_mut().flatten() {
             body.past = (body.position, body.rotation);
             if body.awake() {
@@ -1067,7 +1075,7 @@ impl Sim {
             if body.asleep && !body.fixed && groups.contains(&body.group) {
                 body.asleep = false;
                 body.quiet = 0;
-                body.begin(GRAVITY, self.dt);
+                body.begin(GRAVITY, self.dt, self.dt);
             }
         }
     }
@@ -1172,7 +1180,11 @@ impl Sim {
     pub fn refresh(&mut self) {
         self.dt = 1.0 / RATE;
         let motion: Vec<_> = self.bodies.iter().flatten().map(|b| (b.velocity, b.spin, b.last)).collect();
-        self.bodies.iter_mut().flatten().filter(|b| b.awake()).for_each(|b| b.begin(GRAVITY, 1.0 / RATE));
+        self.bodies
+            .iter_mut()
+            .flatten()
+            .filter(|b| b.awake())
+            .for_each(|b| b.begin(GRAVITY, 1.0 / RATE, 1.0 / RATE));
         self.detect(None);
         self.solve(&[]);
         for (body, motion) in self.bodies.iter_mut().flatten().zip(motion) {
@@ -1334,10 +1346,7 @@ impl Sim {
                 // The normal turns too.
                 let speed_of =
                     |k: usize| self.body(key[k]).map_or(D3::ZERO, |b| b.velocity + b.spin.cross(arms[k]));
-                let spin = |k: usize| {
-                    let spin = self.body(key[k]).map_or(D3::ZERO, |b| b.spin);
-                    spin * (1.0 - spin.length() * dt / MAX_NORMAL_TURN).max(0.0)
-                };
+                let spin = |k: usize| self.body(key[k]).map_or(D3::ZERO, |b| b.spin);
                 let shapes = self.body(key[1]).map(|b| [&*a.mesh, &*b.mesh]);
                 let turn = match c.support(shapes) {
                     None => D3::ZERO,
@@ -1352,6 +1361,7 @@ impl Sim {
                         turn - normal * turn.dot(normal)
                     }
                 };
+                let turn = turn * (1.0 - turn.length() * dt / MAX_NORMAL_TURN).max(0.0);
                 let arc = (arc(1) - arc(0)).dot(normal) / dt + turn.dot(speed_of(1) - speed_of(0)) * dt;
                 let dist = c.dist as f64;
                 let speed = if dist > 0.0 { -dist / dt } else { (-dist / (dt * RECOVERY)).min(PUSH_SPEED) };

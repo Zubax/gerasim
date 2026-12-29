@@ -1748,6 +1748,110 @@ fn sliding_parts_stop_in_corners() {
     assert!(worst < 0.05, "{worst}");
 }
 
+/// Neither the number of the bodies nor how the steps are divided affects how fast they fall.
+#[test]
+fn many_bodies_fall_freely() {
+    let mut sim = Sim::default();
+    let wall = sim.drop_body(block(5.0, 200.0, 400.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(wall, true);
+    // The tray falls right next to the wall, so the steps have to be divided more and more.
+    let tray = sim.drop_body(block(110.0, 110.0, 4.0), PLASTIC, [57.53, 0.0], 0.0).unwrap();
+    sim.set_pose(tray, D3::new(57.53, 0.0, 390.0), DQuat::IDENTITY);
+    for k in 0..110 {
+        let id = sim.drop_body(block(6.0, 6.0, 6.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let at = D3::new(12.0 + 9.0 * (k % 11) as f64, -45.0 + 9.0 * (k / 11) as f64, 390.0 + 5.0);
+        sim.set_pose(id, at, DQuat::IDENTITY);
+    }
+    for k in 1..=48 {
+        sim.step();
+        let (speed, expected) = (-sim.body(tray).unwrap().velocity.z, 9806.65 * k as f64 / RATE);
+        // There is a little resistance.
+        assert!(speed > 0.98 * expected && speed < 1.001 * expected, "{k}: {speed}, {expected}");
+    }
+}
+
+/// The impact of something heavy must not push a light shim into it.
+#[test]
+fn heavy_part_lands_on_a_shim() {
+    for lift in [0.05, 0.145, 1.0, 20.0] {
+        let mut sim = Sim::default();
+        let shim = sim.drop_body(block(10.0, 10.0, 0.1), PLASTIC, [0.0; 2], 0.0).unwrap();
+        run(&mut sim, 0.1);
+        let cube = sim.drop_body(block(50.0, 50.0, 50.0), Mass::Total(1000.0), [0.0; 2], 0.0).unwrap();
+        sim.set_pose(cube, D3::Z * (25.1 + lift), DQuat::IDENTITY);
+        for k in 0..60 {
+            sim.step();
+            let gap = position(&sim, cube).z - 25.0 - position(&sim, shim).z - 0.05;
+            assert!(gap > -0.004, "{lift}, {k}: {gap}");
+        }
+    }
+}
+
+/// What is next to a thin wall does not hang on whatever is behind it.
+#[test]
+fn thin_walls_do_not_support_from_behind() {
+    // The flange is behind the wall.
+    let profile = [
+        [0.0, 0.0],
+        [0.1, 0.0],
+        [0.1, 10.0],
+        [8.0, 10.0],
+        [8.0, 10.1],
+        [0.1, 10.1],
+        [0.1, 20.0],
+        [0.0, 20.0],
+    ];
+    let mut sim = Sim::default();
+    let bracket = sim.drop_body(vec![extrude(&profile, 20.0)], PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(bracket, true);
+    let (center, half) = sim.body(bracket).unwrap().mesh.bounds();
+    let low = position(&sim, bracket) + (center - half).as_dvec3();
+    let blade = sim.drop_body(block(0.08, 10.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(bracket, false);
+    let lifted = position(&sim, bracket) + D3::Z * 40.0;
+    sim.set_pose(bracket, lifted, DQuat::IDENTITY);
+    sim.set_fixed(bracket, true);
+    // The lower edge starts above the flange.
+    let at = D3::new(low.x - 0.02 - 0.04, position(&sim, bracket).y, low.z + 40.0 + 10.1 + 1.0 + 2.5);
+    sim.set_pose(blade, at, DQuat::IDENTITY);
+    let start = position(&sim, blade).z;
+    run(&mut sim, 0.08);
+    let fallen = start - position(&sim, blade).z;
+    assert!(fallen > 0.9 * 0.5 * 9806.65 * 0.08 * 0.08, "{fallen}");
+}
+
+/// A body may consist of several solids; the faces between them are not there.
+#[test]
+fn seams_do_not_stop_what_lands() {
+    let blocks = || {
+        vec![
+            cuboid(V3::new(-20.0, -20.0, 0.0), V3::new(0.0, 20.0, 10.0)),
+            cuboid(V3::new(0.0, -20.0, 0.0), V3::new(20.0, 20.0, 10.0)),
+        ]
+    };
+    for k in 0..60 {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(blocks(), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let plate = sim.drop_body(block(6.0, 6.0, 1.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let turn = DQuat::from_rotation_z(std::f64::consts::FRAC_PI_4);
+        let ahead = 3.0 * 2.0_f64.sqrt() + 0.2 * (k as f64 * 0.618).fract();
+        let above = 0.01 + 0.1 * (k as f64 * 0.414).fract();
+        let pose = (D3::new(-ahead, 0.0, 10.5 + above), turn);
+        let velocity = D3::new(170.0, 0.0, -60.0);
+        sim.set_state(
+            plate,
+            State { pose, past: pose, velocity, spin: D3::ZERO, last: (velocity, D3::ZERO) },
+        );
+        for _ in 0..6 {
+            sim.step();
+        }
+        // The friction cannot stop it so quickly.
+        let speed = sim.body(plate).unwrap().velocity.x;
+        assert!(speed > 60.0, "{k}: {speed}");
+    }
+}
+
 /// An additional mate must not turn over anything else, even if it could be satisfied this way.
 #[test]
 fn new_mate_respects_undirected_ones() {

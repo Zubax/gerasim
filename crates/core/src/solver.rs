@@ -29,8 +29,6 @@ const MAX_ITERATIONS: usize = 40;
 const MAX_PASSES: usize = 4;
 /// Same if only the friction is wrong. The errors are taken into account at the next step.
 const FRICTION_PASSES: usize = 2;
-/// If the speeds have changed during a pass by less than this fraction of the acceptable error, it was the last one.
-const STEADY: f64 = 1.0;
 /// See `Solver::reserves`; relative to the body that has changed its speed the most.
 const SPARE_REACH: f64 = 0.02;
 /// The parts of the previous impulse of a contact that are expected again. The one along the normal lags behind the
@@ -51,7 +49,8 @@ const FRICTION_VIOLATION: f64 = 0.3;
 const LINE_TOLERANCE: f64 = 0.05;
 /// Acceptable error of the speeds, mm/s.
 const TOLERANCE: f64 = 1.0e-3;
-/// The same relative to the largest speed if there are more bodies than `MANY_BODIES`.
+/// The same relative to the largest speed, or to the largest effect of the contacts on it if that is smaller, if there are
+/// more bodies than `MANY_BODIES`.
 const RELATIVE_TOLERANCE: f64 = 0.01;
 const MANY_BODIES: usize = 100;
 
@@ -244,20 +243,13 @@ impl Solver {
 
         let mut stats = Stats::default();
         for pass in 1..=MAX_PASSES {
-            let before = if pass > 1 { self.velocities.clone() } else { vec![] };
             stats.converged = self.minimize(bodies, contacts, rows, &mut stats.iterations);
             contacts.iter_mut().for_each(|c| c.impulse = DVec3::ZERO);
             for &i in &self.near {
                 let c = &mut contacts[i as usize];
                 c.impulse = response(c, &self.loads[i as usize], relative(&self.velocities, c));
             }
-            // How much the loads have been affecting the speeds of the contact points.
-            let change = |(((v, old), arm), _): (((&V6, &V6), &f64), &Free)| {
-                (v[0] - old[0]).length() + (v[1] - old[1]).length() * arm
-            };
-            let changes = self.velocities.iter().zip(&before).zip(&self.arms).zip(bodies.iter()).map(change);
-            let is_steady = pass > 1 && changes.fold(0.0, f64::max) < STEADY * violation;
-            if pass == MAX_PASSES || is_steady {
+            if pass == MAX_PASSES {
                 break;
             }
             let (is_violated, is_slipping) = self.update(bodies, contacts, violation, max_stiffness);
@@ -314,9 +306,14 @@ impl Solver {
         rows: &[Row],
         iterations: &mut u32,
     ) -> bool {
-        let fastest = speed(bodies, &self.velocities, |_, v| *v);
-        let tolerance =
-            if bodies.len() > MANY_BODIES { TOLERANCE + RELATIVE_TOLERANCE * fastest } else { TOLERANCE };
+        let mut tolerance = TOLERANCE;
+        if bodies.len() > MANY_BODIES {
+            self.delta.clear();
+            self.delta
+                .extend(self.velocities.iter().zip(&self.free).map(|(v, f)| [v[0] - f[0], v[1] - f[1]]));
+            let [fastest, change] = [&self.velocities, &self.delta].map(|v| speed(bodies, v, |_, v| *v));
+            tolerance += RELATIVE_TOLERANCE * fastest.min(change);
+        }
         // The list of the near contacts may be too long.
         self.reserves.clear();
         self.reserves.resize(bodies.len() + 1, 0.0);
