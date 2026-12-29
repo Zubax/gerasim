@@ -168,6 +168,7 @@ pub struct FaceMesh {
     pub indices: Vec<u32>,
     #[wasm_bindgen(js_name = faceStarts)]
     pub face_starts: Vec<u32>,
+    pub irregular: Vec<u32>,
 }
 
 #[wasm_bindgen]
@@ -245,9 +246,10 @@ impl MeshFile {
 
     /// Takes the mesh away.
     pub fn mesh(&mut self, item: u32) -> FaceMesh {
-        let mesh = std::mem::take(&mut self.model.items[item as usize].mesh);
-        let mesh::Mesh { positions, normals, indices, face_starts } = mesh;
-        FaceMesh { positions, normals, indices, face_starts }
+        let item = &mut self.model.items[item as usize];
+        let mesh::Mesh { positions, normals, indices, face_starts } = std::mem::take(&mut item.mesh);
+        let irregular = std::mem::take(&mut item.irregular);
+        FaceMesh { positions, normals, indices, face_starts, irregular }
     }
 }
 

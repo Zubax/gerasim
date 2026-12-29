@@ -75,11 +75,12 @@ displayed but do not collide and are not counted in the mass. The former is sugg
 model, and both of them are larger for complex ones.
 
 STL and 3MF files consist of triangles, so there is nothing to tessellate. Flat, cylindrical, and conical faces are
-recognized in them, so that they can be mated and measured as usual; the rest of the surface is only good for collisions.
-This works well for what has been exported from a CAD, but not for scans. The round faces remain as rough as they are in
-the file. Every separate piece is a solid of its own. Small holes in the surfaces are closed, and what is still open
-becomes a thin sheet. STL files have no units, so choose them in the dialog. Slicers may add their own data to 3MF files:
-names of the parts are used, modifiers are left out, and so are negative volumes, which are not subtracted.
+recognized in them, so that they can be mated and measured as usual; the rest of the surface is only good for
+collisions. This works well for what has been exported from a CAD, but not for scans. The round faces remain as rough as
+they are in the file, and polygons with up to ten sides are not round. Every separate piece is a solid of its own. Small
+holes in the surfaces are closed, and what is still open becomes a thin sheet. STL files have no units, so choose them
+in the dialog. Slicers may add their own data to 3MF files: names of the parts are used, modifiers are left out, and so
+are negative volumes, which are not subtracted.
 
 *Undo* brings back how everything was before the last change, including the positions of the parts if the change could
 affect them.

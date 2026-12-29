@@ -68,6 +68,8 @@ export interface ItemMesh {
   faceStarts: Uint32Array;
   /** Indices of the faces in the file, in the order of `faceStarts`. */
   faceIds: Uint32Array;
+  /** Faces that are known to be neither flat nor round, even if they look like that; the same kind of indices. */
+  irregular?: Uint32Array;
 }
 
 /** Face of the item that the triangle belongs to, as an index into `faceStarts`. */
@@ -90,7 +92,7 @@ export function fitSurface(mesh: ItemMesh, face: number): Surface {
   const normal = (i: number) => mesh.normals.subarray(i * 3, i * 3 + 3);
   const [center, mean] = [average(vertices.map(point)), average(vertices.map(normal))];
   const other: Surface = { kind: "other", point: center, direction: [0, 0, 1] };
-  if (vertices.length < 3) return other;
+  if (vertices.length < 3 || mesh.irregular?.includes(face)) return other;
   const flatness = Math.hypot(...mean);
   if (flatness > 0.999999) {
     return { kind: "plane", point: centroid(mesh, begin, end), direction: scale(mean, 1 / flatness) };

@@ -139,9 +139,10 @@ function readMeshes(file: MeshFile): Map<number, ItemMesh> {
   return new Map(
     model.items.map(({ faces }, i) => {
       const mesh = file.mesh(i);
-      const { positions, normals, indices, faceStarts } = mesh;
+      const { positions, normals, indices, faceStarts, irregular } = mesh;
       mesh.free();
-      return [i, { positions, normals, indices, faceStarts, faceIds: Uint32Array.from({ length: faces }, (_, k) => k) }];
+      const faceIds = Uint32Array.from({ length: faces }, (_, k) => k);
+      return [i, { positions, normals, indices, faceStarts, faceIds, irregular }];
     }),
   );
 }

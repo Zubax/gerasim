@@ -34,7 +34,7 @@ const DOMINANT: f64 = 6.0;
 /// curved in two directions.
 const MAX_RATIO: f64 = 3.0;
 /// Same for the width of a flat face.
-const DOMINANT_WIDTH: f64 = 4.0;
+const DOMINANT_WIDTH: f64 = 3.0;
 
 #[derive(Copy, Clone, Debug)]
 pub enum Surface {
@@ -514,11 +514,7 @@ impl<'a> Finder<'a> {
                 break;
             }
         }
-        let mut members = grow(&shape, 1.0, usize::MAX)?;
-        if is_cone && let Some(cylinder) = self.fit(&members, Round { slope: 0.0, ..shape }, false) {
-            let same = grow(&cylinder, 1.0, usize::MAX).filter(|same| same.len() >= members.len());
-            (shape, members) = same.map_or((shape, members), |same| (cylinder, same));
-        }
+        let members = grow(&shape, 1.0, usize::MAX)?;
         let is_found = self.is_exact(&members, &shape)
             && self.is_round(&members, &shape)
             && !self.is_continued(&members, &shape)
@@ -566,7 +562,8 @@ impl<'a> Finder<'a> {
             }
             k += 1;
         }
-        all.len() > members.len() * 9 / 8 + 4
+        let area = |facets: &[u32]| facets.iter().map(|&f| self.facets[f as usize].area).sum::<f64>();
+        area(&all) > area(members) * (1.125 + 4.0 / members.len() as f64)
     }
 
     /// Whether an edge goes along the surface rather than around it.
@@ -586,33 +583,36 @@ impl<'a> Finder<'a> {
             return false;
         }
         let own: HashSet<u32> = members.iter().copied().collect();
-        // They have to be parallel strips. Their tiny irregularities do not count.
-        let is_strip = |m: u32| {
-            let f = &self.facets[m as usize];
-            f.links.iter().filter(|l| own.contains(&l.0)).all(|&(.., ends)| {
-                let [p, q] = ends.map(|v| self.verts[v as usize]);
-                let across = (q - p).reject_from_normalized(shape.generator((p + q) / 2.0)).length();
-                across < 0.01 * f.size + 4.0 * self.noise
-            })
-        };
         let width = |m: u32| {
             let across = |p: D3| (p - shape.point).reject_from_normalized(shape.axis);
             // There is no direction at the apex.
             let points = || self.points(m).map(across).filter(|p| p.length() > 1.0e-3 * shape.radius);
             points().flat_map(|p| points().map(move |q| p.angle_between(q))).fold(0.0, f64::max)
         };
-        let mut widths: Vec<f64> = members.iter().map(|&m| width(m)).collect();
+        // A flat face may be divided into many pieces by something else, but this does not make it round.
+        let mut strips: Vec<u32> = vec![];
+        for &m in &members {
+            let normal = self.facets[m as usize].normal;
+            if strips.len() < MANY_FACETS
+                && strips.iter().all(|&s| self.facets[s as usize].normal.cross(normal).length() > 1.0e-3)
+            {
+                strips.push(m);
+            }
+        }
+        let is_large = strips.len() >= MANY_FACETS;
+        let mut widths: Vec<f64> =
+            if is_large { &members } else { &strips }.iter().map(|&m| width(m)).collect();
         widths.sort_by(f64::total_cmp);
         let step = widths[widths.len() / 2];
         // None of them is an adjacent flat face.
         let is_uniform = widths[widths.len() - 1] < 3.0 * step;
-        if members.len() >= MANY_FACETS {
+        if is_large {
             return is_uniform && self.turn(&members, shape) > 0.1;
         }
         // The ones at the ends may have been cut off by something, and some may include tiny pieces of the adjacent faces.
         let error = 0.05 * step + 4.0 * self.noise / shape.radius;
         let equal = widths.iter().filter(|w| (**w - step).abs() < error).count();
-        let is_uniform = is_uniform && members.len() - equal <= (members.len() / 3).max(2);
+        let is_uniform = is_uniform && strips.len() - equal <= (strips.len() / 3).max(2);
         // The most curved parts of an ellipse are like that too, but then the surface goes on in the same way.
         let sides = members.iter().flat_map(|&m| &self.facets[m as usize].links);
         let sides = sides.filter(|l| !own.contains(&l.0) && self.is_side(l.2, shape));
@@ -620,7 +620,7 @@ impl<'a> Finder<'a> {
             is_smooth(l.1) && l.1.abs() > 0.7 * step && area(l.0) < 3.0 * area(members[0])
         };
         let fewest = if sides.filter(is_similar).count() > 1 { 2 * MIN_FACETS } else { MIN_FACETS };
-        is_uniform && equal >= fewest && members.iter().all(|&m| is_strip(m))
+        is_uniform && equal >= fewest
     }
 
     /// Finds a cylinder given two of its facets.
@@ -679,6 +679,7 @@ impl<'a> Finder<'a> {
 
     /// Finds a cone or a cylinder that a few adjacent facets are on.
     fn patch(&self, members: &[u32]) -> Found {
+        let members = &self.largest(members)[..];
         if members.len() < MIN_FACETS {
             return None;
         }
@@ -688,6 +689,13 @@ impl<'a> Finder<'a> {
         let mean = facets().map(|f| f.normal * f.area).sum::<D3>() / area;
         let spread = facets().map(|f| product(f.normal - mean) * f.area).fold(DMat3::ZERO, |a, b| a + b);
         let axis = smallest_eigenvector(spread);
+        // The apex of a cylinder is nowhere, and its facets may be tilted if the vertices at its ends are not aligned.
+        if let Some(start) = self.circle(members, axis).and_then(|c| self.fit(members, c, false)) {
+            let found = self.extend(members, start, false);
+            if matches!(found, Some((Some(_), _))) {
+                return found;
+            }
+        }
         // The planes of the facets pass near the apex, and their normals make about the same angle with the axis.
         let origin = self.points(members[0]).next()?;
         let matrix = facets().map(|f| product(f.normal) * f.area).fold(DMat3::ZERO, |a, b| a + b);
@@ -746,7 +754,7 @@ impl<'a> Finder<'a> {
         let mut similar = vec![];
         // Everything, only what is smooth, and the difference between the convex and the concave edges for each of the ends.
         let (mut total, mut smooth, mut bend) = ([0.0; 2], [0.0; 2], [0.0; 2]);
-        for &m in members {
+        for m in self.largest(members) {
             for &(next, angle, ends) in self.facets[m as usize].links.iter().filter(|l| !own.contains(&l.0)) {
                 let [p, q] = ends.map(|v| self.verts[v as usize]);
                 let middle = (p + q) / 2.0;
@@ -854,10 +862,7 @@ fn fit_round(points: &[D3], start: Round, is_cone: bool) -> Option<Round> {
         });
         let found = cost(&next);
         if found < best {
-            // Weak damping is what lets it follow the parameters that have little effect on so few points.
-            // Otherwise, there is no such surface.
-            let is_settled = damping <= MIN_DAMPING || found > 1.0e-8 * points.len() as f64;
-            let is_done = is_settled && best - found < 1.0e-3 * best;
+            let is_done = best - found < 1.0e-3 * best;
             (shape, best) = (next, found);
             damping = (damping * 0.1).max(MIN_DAMPING);
             // This is much less than any rounding errors.
@@ -960,9 +965,7 @@ fn other_faces(facets: &[Facet], owner: &[Option<usize>]) -> Vec<(Surface, Vec<u
     let is_flat = |i: usize| {
         let widths: Vec<f64> = bends(i).map(|j| width(j as usize)).collect();
         let limit = widths.iter().sum::<f64>() / widths.len().max(1) as f64;
-        // One or two triangles do not make a face unless they are really large.
-        let least = if facets[i].tris.len() > 2 { 1.0 } else { 2.0 };
-        width(i) > DOMINANT_WIDTH * f64::max(limit, least * typical[i])
+        width(i) > DOMINANT_WIDTH * f64::max(limit, typical[i])
     };
     let flat: Vec<bool> = (0..facets.len()).map(is_flat).collect();
     let mut parent: Vec<u32> = (0..facets.len() as u32).collect();
@@ -984,7 +987,14 @@ fn other_faces(facets: &[Facet], owner: &[Option<usize>]) -> Vec<(Surface, Vec<u
     }
     let plane = |i: u32| (Surface::Plane(facets[i as usize].normal), vec![i]);
     let faces = groups.into_values().flat_map(|group| {
-        if group.len() >= MIN_PIECES {
+        // The same plane may be divided into many pieces.
+        let mut normals: Vec<D3> = vec![];
+        for f in group.iter().map(|&i| &facets[i as usize]) {
+            if normals.len() < MIN_PIECES && normals.iter().all(|n| n.cross(f.normal).length() > 1.0e-3) {
+                normals.push(f.normal);
+            }
+        }
+        if normals.len() >= MIN_PIECES {
             vec![(Surface::Other, group)]
         } else {
             group.into_iter().map(plane).collect()

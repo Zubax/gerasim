@@ -3,7 +3,7 @@
 
 use crate::geom::{D3, WELD, weld};
 use crate::step::{Color, Node};
-use crate::surfaces::{Face, recognize};
+use crate::surfaces::{Face, Surface, recognize};
 use glam::{DMat4, DVec2};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -48,6 +48,8 @@ pub struct Item {
     pub triangles: Triangles,
     /// The rest is not known until then.
     pub mesh: Mesh,
+    /// Faces that are neither flat nor round.
+    pub irregular: Vec<u32>,
     pub face_colors: Vec<(u32, Color)>,
     /// Largest distance between the triangles and the curved surfaces that they approximate, mm.
     pub deviation: f64,
@@ -101,7 +103,14 @@ impl Model {
 
 impl Item {
     fn new(triangles: Triangles, closed: bool) -> Self {
-        Self { closed, triangles, mesh: Mesh::default(), face_colors: vec![], deviation: 0.0 }
+        Self {
+            closed,
+            triangles,
+            mesh: Mesh::default(),
+            irregular: vec![],
+            face_colors: vec![],
+            deviation: 0.0,
+        }
     }
 
     fn recognize(&mut self, palette: &[Color]) {
@@ -109,6 +118,8 @@ impl Item {
         let faces = recognize(&verts, &tris, &colors, noise);
         let color = |face: &Face| palette.get((colors[face.tris[0] as usize] as usize).wrapping_sub(1));
         self.face_colors = (0..).zip(&faces).filter_map(|(i, f)| Some((i, *color(f)?))).collect();
+        let is_irregular = |(_, f): &(u32, &Face)| matches!(f.surface, Surface::Other);
+        self.irregular = (0..).zip(&faces).filter(is_irregular).map(|(i, _)| i).collect();
         self.deviation = faces.iter().map(|f| f.deviation).fold(0.0, f64::max);
         self.mesh = Mesh::new(&verts, &tris, &faces);
     }
@@ -208,24 +219,27 @@ struct Shell {
 /// Divides the triangles into solids; the second value tells whether it is closed.
 fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
     let (verts, remap) = weld(all.verts.iter().copied(), WELD.max(3.0 * all.noise));
-    // Some files have everything twice.
     let mut known: HashSet<[u32; 3]> = HashSet::with_capacity(all.tris.len());
     let mut colors = vec![];
     let mut tris: Vec<[u32; 3]> = vec![];
     for (i, t) in all.tris.iter().enumerate() {
-        let [a, b, c] = t.map(|v| remap[v as usize]);
-        let first = a.min(b).min(c);
-        let rotated = if first == a {
-            [a, b, c]
-        } else if first == b {
-            [b, c, a]
-        } else {
-            [c, a, b]
-        };
-        if a != b && b != c && c != a && known.insert(rotated) {
-            tris.push([a, b, c]);
+        let mut t = t.map(|v| remap[v as usize]);
+        let [a, b, c] = t;
+        if a != b && b != c && c != a {
+            let first = (0..3).min_by_key(|&k| t[k]).unwrap();
+            t.rotate_left(first);
+            known.insert(t);
+            tris.push(t);
             colors.push(all.colors.get(i).copied().unwrap_or(0));
         }
+    }
+    // Some files have everything twice. If only a few triangles are like that, there would be holes without them.
+    if known.len() * 2 == tris.len() {
+        let is_first: Vec<bool> = tris.iter().map(|t| known.remove(t)).collect();
+        let mut keep = is_first.iter();
+        tris.retain(|_| *keep.next().unwrap());
+        let mut keep = is_first.into_iter();
+        colors.retain(|_| keep.next().unwrap());
     }
     let mut shells = find_shells(&verts, &tris, &colors, all.noise);
     let area = |s: &Shell| s.tris.iter().map(|t| cross(&verts, *t).length() / 2.0).sum::<f64>();
@@ -397,8 +411,10 @@ impl Shell {
         }
         let area: f64 = self.tris.iter().map(|t| cross(verts, *t).length() / 2.0).sum();
         let missing: f64 = holes.iter().map(|(h, _)| h.area(verts)).sum();
-        // If one of them is in another one, then it is not clear what is missing.
-        let is_nested = holes.iter().any(|(h, _)| holes.iter().any(|(other, _)| h.surrounds(verts, other)));
+        // If one of them is in another one, then it is not clear what is missing unless they are negligible.
+        let visible: Vec<&Hole> =
+            holes.iter().map(|(h, _)| h).filter(|h| h.area(verts) > STRAY * area).collect();
+        let is_nested = visible.iter().any(|h| visible.iter().any(|other| h.surrounds(verts, other)));
         self.closed = missing < MAX_OPENING * area && !is_nested;
         if self.closed {
             for (hole, color) in holes {

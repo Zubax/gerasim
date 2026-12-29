@@ -38,8 +38,8 @@ function read(data: Uint8Array, isStl = true): Loaded {
   file.recognize();
   const info: ModelInfo = JSON.parse(file.info());
   const meshes = info.items.map(({ faces }, i): ItemMesh => {
-    const { positions, normals, indices, faceStarts } = file.mesh(i);
-    return { positions, normals, indices, faceStarts, faceIds: Uint32Array.from({ length: faces }, (_, k) => k) };
+    const { positions, normals, indices, faceStarts, irregular } = file.mesh(i);
+    return { positions, normals, indices, faceStarts, irregular, faceIds: Uint32Array.from({ length: faces }, (_, k) => k) };
   });
   return { info, meshes, file, volumes: meshes.map(volumeOf) };
 }
@@ -231,6 +231,18 @@ bars.add_mate("coaxial", lower, upright(lower), false, upper, upright(upper), fa
 for (let i = 0; i < 1200 && !bars.idle; i++) bars.step();
 const crossing = bars.state(upper)[2]! + bars.origin(upper)[2]!;
 check(Math.abs(crossing - 10) < 0.01, `a ridge rests on another one: ${crossing.toFixed(3)}`);
+
+// A repeated triangle is not a reason to make a hole.
+const fold: Vec3[] = [[0, 0, 0], [10, 0, 0], [5, 0, 5]];
+const pleated = read(stl([...box, fold, inverted([fold])[0]!, fold, inverted([fold])[0]!]));
+check(pleated.info.items[0]!.solid && Math.abs(pleated.volumes[0]! - 1000) < 1, `a box with pleats: ${summary(pleated)}`);
+// Something that is flat remains so even if it is divided into many pieces.
+const bevel = (shape: ShapeHandle, sign: number) =>
+  cad.cut(shape, cad.translate(turned(cad.translate(cad.makeBox(80, 40, 10), -10, sign > 0 ? 0 : -40, 0), 1, 0, 0, (-sign * Math.PI) / 6), 0, sign > 0 ? 14 : 6, 5));
+let comb = bevel(bevel(cad.makeBox(60, 20, 5), 1), -1);
+for (let i = 0; i < 6; i++) comb = cad.cut(comb, cad.translate(cad.makeBox(2, 40, 3), 6 + 9 * i, -10, 3));
+const divided = describe(read(cad.exportStl(comb, 0.05)).meshes[0]!);
+check(/^\d+ plane$/.test(divided), `a bar with bevels and slots: ${divided}`);
 
 const { edges: lines, corners } = featuresOf(read(cad.exportStl(cad.cut(cube(), hole(4)), 0.1)).meshes[0]!);
 const kinds = ["line", "arc", "curve"].map((kind) => lines.filter((e) => e.kind === kind).length);
