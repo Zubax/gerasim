@@ -481,6 +481,8 @@ impl Query<'_> {
         };
         let mut last = NONE;
         let (mut p, mut q, mut range) = (V3::ZERO, V3::ZERO, 0.0..0.0);
+        // The displacements of the corner relative to the other shape: to the previous position and to the next one.
+        let mut moves = [V3::ZERO; 2];
         // Something that slides along one of the faces of a corner may reach the other one during the step.
         let mut corner_reach = CORNER;
         for &(corner, i2) in &neighbors.corners1 {
@@ -489,14 +491,17 @@ impl Query<'_> {
                 last = corner;
                 p = t1.v[k];
                 q = inv * (p - pos12.translation);
+                moves = [&self.past, &self.next].map(|f| inv * -f.at(p));
                 range = limits(self.past.at(p), self.next.at(p));
                 corner_reach = CORNER + self.next.at(p).length();
             }
             let t2 = &m2.tris[i2 as usize];
             let dist = (q - t2.v[0]).dot(t2.n);
             let v = t1.own_v[k];
+            let is_inside = |q: V3| inside(q, &t2.v, t2.n, &t2.edge_kind, dist, self.reach, corner_reach);
             if range.contains(&dist)
-                && let Some(extended) = inside(q, &t2.v, t2.n, &t2.edge_kind, dist, self.reach, corner_reach)
+                && let Some(extended) =
+                    is_inside(q).or_else(|| is_inside(q + crossing(dist, moves.map(|m| (m, m.dot(t2.n))))?))
                 && let n2 = rot * t2.n
                 && supports(m1.cone(v), n2)
             {
@@ -515,14 +520,17 @@ impl Query<'_> {
             if corner != last {
                 last = corner;
                 p = rot * t2.v[k] + pos12.translation;
+                moves = [&self.past, &self.next].map(|f| f.at(p));
                 range = limits(self.past.at(p), self.next.at(p));
                 corner_reach = CORNER + self.next.at(p).length();
             }
             let t1 = &m1.tris[i1 as usize];
             let dist = (p - t1.v[0]).dot(t1.n);
             let v = t2.own_v[k];
+            let is_inside = |p: V3| inside(p, &t1.v, t1.n, &t1.edge_kind, dist, self.reach, corner_reach);
             if range.contains(&dist)
-                && let Some(extended) = inside(p, &t1.v, t1.n, &t1.edge_kind, dist, self.reach, corner_reach)
+                && let Some(extended) =
+                    is_inside(p).or_else(|| is_inside(p + crossing(dist, moves.map(|m| (m, m.dot(t1.n))))?))
                 && supports(m2.cone(v), inv * t1.n)
             {
                 let fid = [FID_FACE | t1.patch, FID_VERTEX | v];
@@ -543,9 +551,21 @@ impl Query<'_> {
                 range = limits(displacement(&self.past), displacement(&self.next));
             }
             let f = &m1.edges[e1 as usize];
-            if let Some((p1, n, dist, extended)) = edge_edge(f, &g, tolerance, self.reach, &self.next)
-                && range.contains(&dist)
-            {
+            let Some((p1, n, dist, beyond)) = edge_edge(f, &g, tolerance, &self.next) else { continue };
+            if !range.contains(&dist) {
+                continue;
+            }
+            let far = extended_reach(self.reach, dist);
+            // The edges may only meet when they cross each other.
+            let meeting = || {
+                let shift =
+                    crossing(dist, [&self.past, &self.next].map(|f| f.at(p1)).map(|m| (m, m.dot(n))))?;
+                let moved = Edge { a: g.a + shift, b: g.b + shift, ..g };
+                edge_edge(f, &moved, tolerance, &self.next).filter(|(.., beyond)| *beyond <= far)
+            };
+            let found = if beyond <= far { Some((p1, n, dist, beyond)) } else { meeting() };
+            if let Some((p1, _, _, beyond)) = found {
+                let extended = beyond > self.reach;
                 let fid = [FID_EDGE | e1, FID_EDGE | e2];
                 let past_dist = dist + self.past.at(p1).dot(n);
                 let half_width = f.half_width.max(g.half_width);
@@ -792,6 +812,15 @@ fn inside(
     (nearest <= limit).then_some(nearest > reach)
 }
 
+/// How far it is to where two features that are at the given distance from each other cross each other during the step, or
+/// have crossed during the previous one. The displacements to the previous position and to the next one are given along
+/// with their components that change the distance.
+fn crossing(dist: f32, [past, next]: [(V3, f32); 2]) -> Option<V3> {
+    let (shift, change) = if dist > 0.0 { next } else { past };
+    let part = -dist / change;
+    (change * dist < 0.0 && part <= 1.0).then(|| shift * part)
+}
+
 /// Whether the projection of the point on the plane of the triangle is inside of it or not farther than given from it. The
 /// distance depends on the direction, and it is multiplied by the length of the vector.
 fn is_above(p: V3, tri: &[V3; 3], n: V3, far: impl Fn(V3) -> f32) -> bool {
@@ -837,10 +866,10 @@ fn may_cross(e1: &Edge, e2: &Edge, far: f32, turn: f32) -> bool {
 }
 
 /// Contact between two convex edges.
-/// Returns the point on the first edge, the normal from the first to the second, the distance, and whether
-/// the edges are extended, see `Candidate::extended`.
+/// Returns the point on the first edge, the normal from the first to the second, the distance, and how far beyond the
+/// ends of the edges this is.
 #[inline]
-fn edge_edge(e1: &Edge, e2: &Edge, tolerance: f32, reach: f32, next: &Field) -> Option<(V3, V3, f32, bool)> {
+fn edge_edge(e1: &Edge, e2: &Edge, tolerance: f32, next: &Field) -> Option<(V3, V3, f32, f32)> {
     let Edge { a, b, n0, n1, .. } = *e1;
     let Edge { a: c, b: d, n0: m0, n1: m1, .. } = *e2;
     let (u, v, w) = (b - a, d - c, c - a);
@@ -880,8 +909,7 @@ fn edge_edge(e1: &Edge, e2: &Edge, tolerance: f32, reach: f32, next: &Field) -> 
     let beyond = |x: f32, (start, end): (f32, f32)| (x - end).max(start - x);
     let beyond = (beyond(s, ends1) * u.length()).max(beyond(t, ends2) * v.length());
     let beyond = beyond * sq.sqrt() / (u.length() * v.length());
-    (beyond <= extended_reach(reach, dist))
-        .then(|| (a + u * s.clamp(ends1.0, ends1.1), n, dist, beyond > reach))
+    Some((a + u * s.clamp(ends1.0, ends1.1), n, dist, beyond))
 }
 
 impl Pair {
