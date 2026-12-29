@@ -172,7 +172,8 @@ impl Body {
         (velocity.clamp_length_max(MAX_SPEED), spin.clamp_length_max(MAX_SPIN))
     }
 
-    /// Finds the free motion and guesses the actual one by extrapolation.
+    /// Finds the free motion and guesses the actual one by extrapolation. The last change may have been an impact in a small
+    /// part of a step, so it is not scaled up if this step is longer; it is better to underestimate a steady one.
     fn begin(&mut self, gravity: f64, dt: f64) {
         let gyroscopic = gyroscopic(&self.inertia(), self.spin, dt);
         let damping = RESISTANCE_DAMPING.min(RESISTANCE * GRAVITY / self.speed().max(f64::MIN_POSITIVE));
@@ -918,12 +919,9 @@ impl Sim {
             }
         }
 
-        let parts = 1.0 / (self.dt * RATE);
         for body in self.bodies.iter_mut().flatten() {
             body.past = (body.position, body.rotation);
             if body.awake() {
-                body.last.0 = body.velocity - (body.velocity - body.last.0) * parts;
-                body.last.1 = body.spin - (body.spin - body.last.1) * parts;
                 let (velocity, spin) = body.plausible();
                 let com = body.com() + velocity * self.dt;
                 body.rotation = (DQuat::from_scaled_axis(spin * self.dt) * body.rotation).normalize();
