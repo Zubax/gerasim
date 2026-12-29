@@ -44,7 +44,7 @@ function axesOf(parts: PartSet | null): Vector3[] {
   const turns = parts ? bodiesOf(parts).map((b) => viewer.bodies.get(b.id)!.group.quaternion) : [];
   const [first] = turns;
   if (!first || turns.some((q) => q.angleTo(first) > PARALLEL)) return AXES;
-  return AXES.map((a) => a.clone().applyQuaternion(first));
+  return AXES.map((a) => a.clone().applyQuaternion(first).normalize());
 }
 
 setCutsOf((source, part) => {
@@ -80,6 +80,7 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
     const finish = () => {
       c.removeEventListener("mouseUp", finish);
       if (!cut || !before) return cancel();
+      updateRange(cut);
       // It may have returned to where it was.
       const { normal, constant } = cut.cut.plane;
       if (normal.distanceTo(before.normal) < 1e-9 && Math.abs(constant - before.constant) < 1e-9) cancel();
@@ -88,6 +89,7 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   });
   c.addEventListener("objectChange", () => {
     if (!active) return;
+    if (mode === "rotate") correctTurn(c);
     if (isPrecise) return moved(active);
     if (mode === "rotate") alignDirection(active.handle, axesOf(active.parts), faces);
     else alignPosition(active.handle, faces);
@@ -96,6 +98,32 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   viewer.add(c.getHelper());
   return c;
 });
+
+/** Cosine of the angle between the view and the axis of a ring that faces the viewer. */
+const FACING = 0.8;
+
+/** The library turns the rings that face the viewer in a wrong way; they have to follow the pointer around the center. */
+function correctTurn(c: TransformControls): void {
+  const { axis, object, eye, rotationAxis, rotationAngle, worldQuaternion, pointStart, pointEnd } = c as unknown as {
+    axis: "X" | "Y";
+    object: Object3D;
+    /** The direction to the viewer. */
+    eye: Vector3;
+    /** What it has been turned by. */
+    rotationAxis: Vector3;
+    rotationAngle: number;
+    worldQuaternion: Quaternion;
+    /** Where the pointer was and is relative to the center. */
+    pointStart: Vector3;
+    pointEnd: Vector3;
+  };
+  const own = new Vector3(+(axis === "X"), +(axis === "Y"), 0).applyQuaternion(worldQuaternion).normalize();
+  if (Math.abs(own.dot(eye)) < FACING) return;
+  const [from, to] = [pointStart, pointEnd].map((p) => p.clone().projectOnPlane(own)) as [Vector3, Vector3];
+  const angle = Math.atan2(from.clone().cross(to).dot(own), from.dot(to));
+  object.quaternion.multiply(new Quaternion().setFromAxisAngle(rotationAxis, -rotationAngle));
+  object.quaternion.premultiply(new Quaternion().setFromAxisAngle(own, angle)).normalize();
+}
 
 const [arrow, rings] = controls as [TransformControls, TransformControls];
 // They overlap, but only one of them can be used at a time.
@@ -144,13 +172,16 @@ export function skipHandle(): void {
   window.addEventListener("pointerup", () => controls.forEach((c, i) => (c.enabled = before[i]!)), { once: true, capture: true });
 }
 
-function boxesOf({ parts }: Pick<Cut, "parts">) {
-  if (!parts) return [...viewer.bodies.keys()].flatMap((id) => viewer.boxes(id));
+/** The bodies that are cut, and their parts. */
+function targetsOf({ parts }: Pick<Cut, "parts">): [body: number, parts?: ReadonlySet<number>][] {
+  if (!parts) return [...viewer.bodies.keys()].map((id) => [id]);
   return [...parts].flatMap(([source, set]) => {
     const ids = new Set([...set].flatMap((p) => source.owners[p]?.id ?? []));
-    return [...ids].flatMap((id) => viewer.boxes(id, set));
+    return [...ids].map((id): [number, ReadonlySet<number>] => [id, set]);
   });
 }
+
+const boxesOf = (cut: Pick<Cut, "parts">) => targetsOf(cut).flatMap((target) => viewer.boxes(...target));
 
 function sizeOf(boxes: ReturnType<typeof boxesOf>): number {
   const all = boxes.reduce((union, b) => union.union(b), new Box3());
@@ -218,6 +249,7 @@ function create(name: string, normal: Vector3, point: Vector3, parts: PartSet | 
     activate(active === cut ? null : cut);
   };
   buildRow(cut);
+  updateRange(cut);
   changed();
   return cut;
 }
@@ -292,7 +324,7 @@ function buildRow(cut: Cut): void {
   };
   // The handle cannot be pulled if the plane faces the camera.
   const slider = el("input", { type: "range", step: "any", title: "Position" });
-  slider.onpointerdown = () => updateRange(cut);
+  slider.onpointerdown = slider.onfocus = () => updateRange(cut);
   slider.oninput = () => {
     checkpoint("look", { key: `position of ${name}` });
     moveTo(slider.valueAsNumber);
@@ -341,11 +373,7 @@ function updateRow(cut: Cut): void {
 /** Lets the slider move the plane from one side of the parts to the other. */
 function updateRange(cut: Cut): void {
   const direction = signless(cut.cut.plane.normal);
-  const ends = boxesOf(cut).flatMap((box) => {
-    const [center, half] = [box.getCenter(new Vector3()).dot(direction), box.getSize(new Vector3()).multiplyScalar(0.5)];
-    const reach = direction.toArray().reduce((sum, d, k) => sum + Math.abs(d) * half.getComponent(k), 0);
-    return [center - reach, center + reach];
-  });
+  const ends = targetsOf(cut).flatMap(([id, parts]) => viewer.extents(id, direction, parts)).flat();
   if (!ends.length) return;
   const slider = cut.row.querySelector<HTMLInputElement>("input[type=range]")!;
   const [min, max] = [ends.reduce((a, b) => Math.min(a, b)), ends.reduce((a, b) => Math.max(a, b))];

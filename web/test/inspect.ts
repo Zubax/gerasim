@@ -576,6 +576,50 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
   }
   const [flat, deep] = swings;
   check(swings.length === 2 && Math.min(...swings) > 10 && Math.abs(flat! / deep! - 1) < 0.5, `the plane is turned by the mouse: ${swings.map((a) => a.toFixed(1))}°`);
+  // The ring that faces the viewer follows the pointer around the center.
+  const viewState = await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.navigation.state);
+  await page.keyboard.press("o");
+  const direction = async () => (await ring()).normal.map((c) => Math.round(1e6 * c) + 0).join();
+  const original = await direction();
+  await page.locator("#cuts li").getByText("Z", { exact: true }).click();
+  for (const key of ["x", "Shift+X", "y", "Shift+Y"]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(150);
+    const { x, y, normal } = await ring();
+    const at = (radius: number, angle: number) => [x + radius * Math.cos(angle), y - radius * Math.sin(angle)] as const;
+    let turnedBy = NaN;
+    for (let k = 0; k < 200 && Number.isNaN(turnedBy); k++) {
+      const [radius, start] = [20 + 3 * Math.floor(k / 4), 0.6 + 1.5 * (k % 4)];
+      await page.mouse.move(...at(radius, start));
+      if ((await ring()).axis !== key.at(-1)!.toUpperCase()) continue;
+      // The dimensions are in front of the handle.
+      if (await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.canvas.style.cursor)) continue;
+      await page.keyboard.down("Alt");
+      await page.mouse.down();
+      await page.mouse.move(...at(radius, start + 0.2), { steps: 3 });
+      await page.mouse.move(...at(radius, start + 0.5), { steps: 3 });
+      const now = (await ring()).normal;
+      const [back, up] = await page.evaluate(() => {
+        const { camera } = (window as unknown as Exposed).gerasim.viewer;
+        return [[0, 0, 1], [0, 1, 0]].map((v) => camera.position.clone().fromArray(v).applyQuaternion(camera.quaternion).toArray());
+      });
+      const right = [up![1]! * back![2]! - up![2]! * back![1]!, up![2]! * back![0]! - up![0]! * back![2]!, up![0]! * back![1]! - up![1]! * back![0]!];
+      const dot = (a: number[], b: number[]) => a.reduce((sum, c, i) => sum + c * b[i]!, 0);
+      const angle = (n: number[]) => Math.atan2(dot(n, up!), dot(n, right));
+      turnedBy = Math.atan2(Math.sin(angle(now) - angle(normal)), Math.cos(angle(now) - angle(normal)));
+      await page.mouse.move(...at(radius, start), { steps: 3 });
+      await page.mouse.up();
+      await page.keyboard.up("Alt");
+      await page.mouse.move(x, y);
+    }
+    check(Math.abs(turnedBy - 0.5) < 0.05, `the ring follows the pointer in the view ${key}: ${turnedBy.toFixed(3)} of 0.5`);
+  }
+  await page.keyboard.press("o");
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(150);
+  check((await direction()) === original, `the turns that have been reverted are not steps: ${original}, ${await direction()}`);
+  await page.evaluate((state) => void ((window as unknown as Exposed).gerasim.viewer.navigation.state = state), viewState);
+  await page.waitForTimeout(150);
   const turns = [await align("rotate", 0.07), await align("rotate", 0.2)];
   check(turns[0]! < 1e-3 && Math.abs(turns[1]! - 0.2) < 1e-3, `the plane sticks to the axis: ${turns}`);
   const turned = [await align("rotate", 0.23, 0.3), await align("rotate", 0.07, 0.3)];

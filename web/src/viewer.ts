@@ -488,7 +488,7 @@ export class Viewer {
     for (const [id, { group, motion, radius }] of this.bodies) {
       const p = poses.subarray(id * POSE_SIZE, (id + 1) * POSE_SIZE);
       group.position.set(p[0]!, p[1]!, p[2]!);
-      group.quaternion.set(p[3]!, p[4]!, p[5]!, p[6]!);
+      group.quaternion.set(p[3]!, p[4]!, p[5]!, p[6]!).normalize();
       const { position, rotation } = motion;
       const distance = group.position.distanceTo(position) + group.quaternion.angleTo(rotation) * radius;
       if (distance < GHOST_MOTION) continue;
@@ -581,8 +581,27 @@ export class Viewer {
     if (!body) return [];
     // The pose may be newer than what has been drawn.
     body.group.updateWorldMatrix(true, true);
+    return this.shownParts(body, parts).map((box) => box.clone().applyMatrix4(body.group.matrixWorld));
+  }
+
+  /** How far along the direction in the world the given parts extend; same as `boxes`, but their own ones are used. */
+  extents(id: number, direction: Vector3, parts?: ReadonlySet<number>): [number, number][] {
+    const body = this.bodies.get(id);
+    if (!body) return [];
+    const { position, quaternion } = body.group;
+    const own = direction.clone().applyQuaternion(quaternion.clone().invert());
+    return this.shownParts(body, parts).map((box) => {
+      const middle = box.getCenter(new Vector3()).dot(own) + position.dot(direction);
+      const size = box.getSize(new Vector3());
+      const half = own.toArray().reduce((sum, d, k) => sum + (Math.abs(d) * size.getComponent(k)) / 2, 0);
+      return [middle - half, middle + half];
+    });
+  }
+
+  /** The boxes in the frame of the body. */
+  private shownParts(body: BodyView, parts?: ReadonlySet<number>): Box3[] {
     const isShown = (part: number) => (parts?.has(part) ?? true) && (body.styles.get(part) ?? DEFAULT_LOOK).opacity > 0;
-    return [...body.boxes].filter(([part]) => isShown(part)).map(([, box]) => box.clone().applyMatrix4(body.group.matrixWorld));
+    return [...body.boxes].filter(([part]) => isShown(part)).map(([, box]) => box);
   }
 
   /** Points the camera at the given boxes, or at everything visible. If it is falling, at where it lands. */

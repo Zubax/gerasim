@@ -142,7 +142,12 @@ function updateHover(): void {
   const { moves } = viewer.navigation;
   if (moves === seenMoves || !pointer || pointer.isPressed) return;
   seenMoves = moves;
-  activeTool()?.hover(pointer.x, pointer.y);
+  hover(pointer.x, pointer.y);
+}
+
+function hover(x: number, y: number): void {
+  activeTool()?.hover(x, y);
+  viewer.canvas.style.cursor = !isBusy() && !activeTool() && isOverDimension(x, y) ? "pointer" : "";
 }
 
 function setUpPointer(): void {
@@ -204,8 +209,7 @@ function setUpPointer(): void {
   canvas.addEventListener("pointermove", (e) => {
     if (e.buttons) return;
     dragHeld(e.clientX, e.clientY);
-    activeTool()?.hover(e.clientX, e.clientY);
-    canvas.style.cursor = !isBusy() && !activeTool() && isOverDimension(e.clientX, e.clientY) ? "pointer" : "";
+    hover(e.clientX, e.clientY);
   });
   for (const type of ["pointermove", "pointerdown", "pointerup"] as const) {
     canvas.addEventListener(type, ({ clientX: x, clientY: y, buttons }) => (pointer = { x, y, isPressed: buttons > 0 }), { capture: true });
