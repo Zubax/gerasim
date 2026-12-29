@@ -96,7 +96,7 @@ export async function bringBack(moment: Moment): Promise<void> {
   extra.forEach(forgetBody);
   moment.bodies.forEach(({ body, fixed }, i) => {
     const wasPresent = isPresent(moment.bodies[i]!);
-    Object.assign(body, { ...ids.bodies[i]!, fixed, mass: world.bodies[i]!.mass });
+    Object.assign(body, { ...ids.bodies[i]!, fixed });
     if (!wasPresent) {
       sources.add(body.source);
       registerBody(body);

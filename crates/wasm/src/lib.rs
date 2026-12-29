@@ -250,6 +250,11 @@ impl World {
         self.sim.body(id).map_or(vec![], |b| b.origin.to_array().to_vec())
     }
 
+    /// mm^3
+    pub fn volume(&self, id: u32) -> f64 {
+        self.sim.volume(id).unwrap_or(0.0)
+    }
+
     pub fn mass(&self, id: u32) -> f64 {
         self.sim.body(id).map_or(0.0, |b| b.mass)
     }

@@ -1,18 +1,27 @@
 // The panel on the left: the tree of the parts and the properties of what is selected.
 
-import { canDivide, divideSelected, fit, removeSelected, toggleFixed, toggleVisible, wholeBodies } from "./actions.ts";
+import {
+  canDivide,
+  commonDensity,
+  divideSelected,
+  fit,
+  removeSelected,
+  setMass,
+  toggleFixed,
+  toggleVisible,
+  totalMass,
+  wholeBodies,
+} from "./actions.ts";
 import {
   type Body,
   type Item,
   descendants,
   selectedAncestors,
   bodies,
-  inOrder,
   keyOf,
   opacityOf,
   partSet,
   pathTo,
-  physics,
   select,
   selection,
   sources,
@@ -20,7 +29,7 @@ import {
   structureChanged,
   bodiesOf,
 } from "./app.ts";
-import { checkpoint } from "./history.ts";
+import { materialField } from "./densities.ts";
 import { icon } from "./icons.ts";
 import { opacitySlider, openMenu } from "./menu.ts";
 import { byId, el, formatMass, iconButton } from "./ui.ts";
@@ -173,7 +182,7 @@ export function drill(body: Body, part: number): Item {
 
 /** What the properties are shown for. */
 let shown = "";
-let massInput: HTMLInputElement | null = null;
+let massFields: ReturnType<typeof makeMassFields> | null = null;
 
 function updateProperties(): void {
   const box = byId("properties");
@@ -183,11 +192,14 @@ function updateProperties(): void {
   box.hidden = selection.size === 0;
   if (key !== shown) {
     shown = key;
-    massInput = null;
+    massFields = null;
     const [first] = selection.values();
     const title = selection.size === 1 ? first!.source.tree[first!.node]!.name : `${selection.size} selected`;
     const content: HTMLElement[] = [el("h2", { title }, title)];
-    if (whole.length === 1 && bodiesOf(parts).length === 1) content.push(massField(whole[0]!));
+    if (whole.length && whole.length === bodiesOf(parts).length) {
+      massFields = makeMassFields(whole);
+      content.push(...massFields.fields);
+    }
     content.push(opacitySlider());
     if (whole.length) {
       const fix = iconButton("pin", "Fix", "Fix (L)", toggleFixed);
@@ -204,26 +216,34 @@ function updateProperties(): void {
     slider.valueAsNumber = Math.round(100 * opacityOf(parts));
     slider.nextElementSibling!.textContent = `${slider.value}%`;
   }
-  const mass = whole[0]?.mass;
-  if (massInput && mass !== undefined && massInput !== document.activeElement) massInput.valueAsNumber = Number(mass.toPrecision(4));
+  massFields?.update();
 }
 
-function massField(body: Body): HTMLElement {
-  const input = el("input", { type: "number", min: "0", step: "any", valueAsNumber: Number(body.mass.toPrecision(4)) });
-  massInput = input;
-  input.onchange = async () => {
-    if (!(input.valueAsNumber > 0)) return void (input.valueAsNumber = Number(body.mass.toPrecision(4)));
-    const value = input.valueAsNumber;
-    await inOrder(async () => {
-      checkpoint("world", { inTask: true });
-      // It may have been divided in the meantime; its components keep their proportions.
-      const parts = new Set(body.parts.map((p) => body.source.owners[p]).filter((b) => b !== undefined));
-      const total = [...parts].reduce((sum, b) => sum + b.mass, 0);
-      for (const b of parts) b.mass = await physics.call.setMass(b.id, { value: (b.mass / total) * value, total: true });
-    });
-    stateChanged.emit();
+/** The density and the mass depend on each other. */
+function makeMassFields(chosen: Body[]) {
+  const material = materialField((value) => void setMass(chosen, { value, total: false }));
+  const field = (name: string, unit: string, className: string, total: boolean) => {
+    const input = el("input", { type: "number", min: "0", step: "any" });
+    input.onchange = () => {
+      if (input.valueAsNumber > 0) void setMass(chosen, { value: input.valueAsNumber, total });
+      else update(true);
+    };
+    const label = el("label", { className: `property ${className}` }, el("span", null, name), input, el("span", { className: "unit" }, unit));
+    return { input, label };
   };
-  return el("label", { className: "mass-field" }, el("span", null, "Mass"), input, el("span", { className: "unit" }, "g"));
+  const density = field("Density", "kg/m³", "density-field", false);
+  const mass = field("Mass", "g", "mass-field", true);
+  const update = (all = false) => {
+    const common = commonDensity(chosen);
+    material.show(common);
+    density.input.placeholder = common === undefined ? "Various" : "";
+    for (const [{ input }, value] of [[density, common], [mass, totalMass(chosen)]] as const) {
+      if (all || input !== document.activeElement) input.value = value === undefined ? "" : String(Number(value.toPrecision(4)));
+    }
+  };
+  update();
+  const materialRow = el("div", { className: "property" }, el("span", null, "Material"), material.field);
+  return { fields: [materialRow, density.label, mass.label], update };
 }
 
 structureChanged.connect(() => {

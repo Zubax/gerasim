@@ -3,9 +3,8 @@
 
 import "./requirements.ts";
 import type { CutPlane, Look } from "./materials.ts";
-import type { Vec3 } from "./model.ts";
 import { PhysicsClient } from "./physics.ts";
-import { HIDDEN, OPEN, type RenderMesh, type SourceData } from "./protocol.ts";
+import { type BodyInfo, HIDDEN, OPEN, type RenderMesh, type SourceData } from "./protocol.ts";
 import { extractParts, rangesOf } from "./render.ts";
 import { byId } from "./ui.ts";
 import { type Solid, Viewer } from "./viewer.ts";
@@ -24,18 +23,13 @@ export interface Source extends SourceData {
 }
 
 /** Several parts that move as a whole. */
-export interface Body {
-  id: number;
+export interface Body extends BodyInfo {
   source: Source;
   /** The node of the tree that this body consists of. */
   node: number;
   name: string;
   parts: number[];
   render: { mesh: RenderMesh; detail: boolean }[];
-  /** Position of the origin of the model in the frame of the body. */
-  origin: Vec3;
-  /** g */
-  mass: number;
   fixed: boolean;
 }
 

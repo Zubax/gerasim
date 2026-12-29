@@ -428,6 +428,11 @@ impl Sim {
         self.pairs.retain(|k, _| !k.contains(&id));
     }
 
+    /// mm^3
+    pub fn volume(&self, id: BodyId) -> Option<f64> {
+        self.body(id).map(|b| b.moments.volume)
+    }
+
     pub fn set_mass(&mut self, id: BodyId, mass: Mass) {
         if let Some(body) = self.body_mut(id) {
             body.mass = mass.total(&body.moments);

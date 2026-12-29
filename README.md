@@ -61,7 +61,10 @@ corners, edges, their middles, centers of arcs, axes, flat faces, and the points
 edges meet, such as corners that have been rounded or beveled. The measurements follow the parts. Click a dimension to
 highlight what it is about; Delete removes it, and the same applies to a cut whose handle is displayed.
 
-The import dialog defines the mass (by density or directly), the division into bodies, and the accuracy: the
+The panel under the tree shows the material, the density, and the mass of the selected parts, and any of them can be
+changed. The total mass of several parts is divided in proportion to their masses.
+
+The import dialog defines the mass (by material, density, or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
 displayed but do not collide and are not counted in the mass. The former is suggested based on the size of the
 model, and both of them are larger for complex ones.
@@ -158,6 +161,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run models -- a.step b.step                       # import and physics on real models, in Node
     npm run e2e -- [a.step b.step]                        # the built application in Chrome
     npm run inspect                                       # the same for the tree, cuts, and measurements
+    npm run materials                                     # the same for the masses and the materials
     npm run split -- a.step solids                        # speed of an assembly divided into loose bodies
 
 ## Deployment

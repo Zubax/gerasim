@@ -384,7 +384,7 @@ dialog {
   height: 16px;
 }
 
-.mass-field,
+.property,
 .opacity {
   display: flex;
   align-items: center;
@@ -392,14 +392,75 @@ dialog {
   margin-top: 6px;
 }
 
-.mass-field span:first-child,
+.property > span:first-child,
 .opacity span:first-child {
-  width: 52px;
+  width: 58px;
   color: var(--muted);
 }
 
-.mass-field input {
+.property input[type="number"] {
   width: 100px;
+}
+
+.material {
+  flex: 1;
+  min-width: 0;
+}
+
+.row .material {
+  flex: none;
+  width: 190px;
+}
+
+.material input {
+  width: 100%;
+}
+
+#side .choices,
+dialog .choices {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: inherit;
+  background: white;
+  box-shadow: 0 4px 16px rgb(30 45 65 / 15%);
+  list-style: none;
+}
+
+#side .choices li,
+dialog .choices li {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.choices .unit {
+  text-align: right;
+}
+
+#side .choices li.active,
+dialog .choices li.active,
+.choices li:not(.group):hover {
+  background: #e3ecfd;
+}
+
+#side .choices .group,
+dialog .choices .group {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: default;
+}
+
+.indented {
+  margin-left: 21px;
 }
 
 .opacity input {
@@ -649,7 +710,8 @@ legend {
   color: var(--muted);
 }
 
-input[type="number"] {
+input[type="number"],
+input[type="text"] {
   padding: 3px 6px;
   border: 1px solid var(--line);
   border-radius: 5px;

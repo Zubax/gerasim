@@ -1,0 +1,83 @@
+// Tests how the user sets the masses of the parts.
+
+import { DENSITIES } from "../src/densities.ts";
+import { BODY, box, check, kernel, openApplication, run, save, shot } from "./browser.ts";
+
+const densities = Object.values(DENSITIES).flatMap((group) => Object.values(group));
+check(new Set(densities).size === densities.length, `the densities of the ${densities.length} materials are different`);
+
+await run(4184, async (page, url) => {
+  await openApplication(page, url);
+  const pair = kernel.makeCompound([box([20, 20, 10], [0, 0, 0]), box([10, 10, 10], [40, 0, 0])]);
+  const [file] = save({ pair });
+  await page.setInputFiles("#files", file!);
+
+  // The import.
+  const dialog = page.locator("dialog.import");
+  await page.locator("dialog.import button.primary:enabled").waitFor({ timeout: 20000 });
+  const search = dialog.locator(".material input");
+  const density = dialog.getByRole("spinbutton").first();
+  check((await search.inputValue()) === "", "the initial density is not of any material");
+  await search.click();
+  await search.pressSequentially("stainl");
+  check((await dialog.locator(".choices li[role=option]").count()) === 1, "the search finds the material");
+  await shot(page, "material-import");
+  await search.press("Escape");
+  check(await dialog.isVisible(), "the search is cancelled without closing the dialog");
+  check((await density.inputValue()) === "1000", "the density is the same");
+  await search.click();
+  await search.pressSequentially("steel stainl");
+  await search.press("Enter");
+  check((await density.inputValue()) === "8000", "the density is of the material");
+  await density.fill("7850");
+  check((await search.inputValue()) === "Steel", "the material is known from the density");
+  await dialog.getByText("Per solid").click();
+  await dialog.locator("button.primary").click();
+  await page.waitForFunction((row) => document.querySelectorAll(row).length === 2, BODY, { timeout: 20000 });
+
+  // The properties.
+  const rows = page.locator(BODY);
+  const masses = () => page.locator(`${BODY} .mass`).allTextContents();
+  const field = (name: string) => page.locator(`#properties .${name} input`);
+  const values = async () => [await field("material").inputValue(), await field("density-field").inputValue(), await field("mass-field").inputValue()].join();
+  const expect = async (expected: string, what: string) => {
+    for (let i = 0; i < 40 && (await values()) !== expected; i++) await page.waitForTimeout(50);
+    const found = await values();
+    check(found === expected, `${what}: ${found}`);
+  };
+  await rows.nth(0).click();
+  await expect("Steel,7850,31.4", "the properties of the first part");
+  await field("material").click();
+  await shot(page, "material-list");
+  await field("material").pressSequentially("6061");
+  await page.locator("#properties .choices li[role=option]").click();
+  await expect("Aluminum (6061),2700,10.8", "the material is changed");
+  await field("density-field").fill("1000");
+  await field("density-field").press("Enter");
+  await expect(",1000,4", "the density is changed");
+  await field("mass-field").fill("10.8");
+  await field("mass-field").press("Enter");
+  await expect("Aluminum (6061),2700,10.8", "the mass is changed");
+  await field("density-field").fill("0");
+  await field("density-field").press("Enter");
+  await expect("Aluminum (6061),2700,10.8", "the density cannot be zero");
+
+  // Several parts at once.
+  await rows.nth(1).click({ modifiers: ["Control"] });
+  await expect(",,18.65", "the parts are of different materials");
+  await shot(page, "material-various");
+  await field("mass-field").fill("37.3");
+  await field("mass-field").press("Enter");
+  await expect(",,37.3", "the total mass is changed");
+  check((await masses()).join() === "21.6 g,15.7 g", `the proportions are kept: ${await masses()}`);
+  await rows.nth(1).click({ button: "right" });
+  await shot(page, "material-menu");
+  await page.locator("#menu").getByText("Material…").click();
+  await page.keyboard.type("copper");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect("Copper,8960,44.8", "both are of the same material");
+  for (let k = 0; k < 2; k++) await page.keyboard.press("Control+z");
+  await expect(",,18.65", "this is undone");
+  check((await page.locator(".toast").count()) === 0, "no error messages");
+});

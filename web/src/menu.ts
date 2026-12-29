@@ -77,6 +77,7 @@ export function openMenu(x: number, y: number): void {
   if (whole.length) {
     menu.append(line());
     if (whole.some(canDivide)) menu.append(item("Split", "P", () => void divideSelected()));
+    menu.append(item("Material…", "", () => document.querySelector<HTMLElement>("#properties .material input")?.focus()));
     menu.append(item(whole.every((b) => b.fixed) ? "Unfix" : "Fix", "L", () => toggleFixed()), item("Remove", "Del", removeSelected));
   }
   document.body.append(menu);

@@ -52,7 +52,7 @@ jobs:
         run: npm run shapes
         working-directory: web
       - name: Application in the browser
-        run: npm run e2e && npm run inspect
+        run: npm run e2e && npm run inspect && npm run materials
         working-directory: web
         env:
           SOFTWARE: 1

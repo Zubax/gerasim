@@ -1,6 +1,7 @@
 // Small helpers for building the user interface, and the dialogs.
 
 import { type IconName, icon } from "./icons.ts";
+import { materialField } from "./densities.ts";
 import type { MassSpec, Split, Summary } from "./protocol.ts";
 
 export function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -90,6 +91,8 @@ export function importDialog(name: string, onThickness: (value: number) => void)
   const byMass = radio("mass", "total", "Total mass");
   const density = number(1000, "kg/m³");
   const mass = number(100, "g");
+  const material = materialField((value) => (density.input.valueAsNumber = value));
+  density.input.oninput = () => material.show(density.input.valueAsNumber);
   const whole = radio("split", "whole", "Single", true);
   const components = radio("split", "components", "Per component");
   const solids = radio("split", "solids", "Per solid");
@@ -108,6 +111,7 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       null,
       el("legend", null, "Mass"),
       el("div", { className: "row" }, byDensity.label, density.field),
+      el("div", { className: "row" }, el("span", { className: "indented" }, "Material"), material.field),
       el("div", { className: "row" }, byMass.label, mass.field),
     ),
     el("fieldset", null, el("legend", null, "Bodies"), whole.label, components.label, solids.label),
@@ -135,7 +139,7 @@ export function importDialog(name: string, onThickness: (value: number) => void)
   );
   const dialog = el("dialog", { className: "import" }, form);
   const sync = () => {
-    density.input.disabled = !byDensity.input.checked;
+    density.input.disabled = material.input.disabled = !byDensity.input.checked;
     mass.input.disabled = !byMass.input.checked;
     const separate = !whole.input.checked;
     byMass.label.querySelector("span")!.textContent = separate ? "Mass per body" : "Total mass";
@@ -195,7 +199,7 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       tolerance.input.disabled = thickness.input.disabled = false;
       accept.disabled = false;
       // The user may be typing already.
-      if (!document.activeElement?.matches("input[type=number]")) accept.focus();
+      if (!document.activeElement?.matches("input:not([type=radio])")) accept.focus();
     },
     close: () => dialog.close(),
   };

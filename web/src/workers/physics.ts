@@ -3,6 +3,7 @@
 import { loadModule } from "../loading.ts";
 import type { ItemMesh, Vec3 } from "../model.ts";
 import {
+  type BodyInfo,
   type MassSpec,
   MAX_BODIES,
   type PartRef,
@@ -124,7 +125,9 @@ function addBody(
   return id;
 }
 
-const describe = (id: number) => ({ id, origin: [...world.origin(id)] as Vec3, mass: world.mass(id) });
+const describe = (id: number): BodyInfo => {
+  return { id, origin: [...world.origin(id)] as Vec3, volume: world.volume(id), mass: world.mass(id) };
+};
 
 const api: PhysicsApi = {
   addBodies(items, bodies, extent, tolerance, at) {
@@ -191,7 +194,7 @@ const api: PhysicsApi = {
       }
       replaced.forEach((id) => world.remove_body(id));
       world.refresh();
-      return { bodies: ids.map((id) => ({ id, origin: [...world.origin(id)] as Vec3 })), mates: mateIds };
+      return { bodies: ids.map(describe), mates: mateIds };
     } catch (error) {
       added.forEach((id) => world.remove_body(id));
       throw error;

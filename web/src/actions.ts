@@ -8,6 +8,7 @@ import {
   bodyDisturbed,
   divide,
   divisionOf,
+  inOrder,
   hide,
   itemOf,
   keyOf,
@@ -19,9 +20,11 @@ import {
   selection,
   setOpacity,
   show,
+  stateChanged,
   viewer,
 } from "./app.ts";
 import { checkpoint } from "./history.ts";
+import type { MassSpec } from "./protocol.ts";
 import { toast } from "./ui.ts";
 
 /** Opacity of the parts that one can see through. */
@@ -91,6 +94,28 @@ export function toggleFixed(): void {
     void physics.call.setFixed(body.id, fixed);
   }
   refresh();
+}
+
+/** Sets the density, kg/m³, or the total mass, g. In the latter case, the bodies keep their proportions. */
+export async function setMass(bodies: Body[], { value, total }: MassSpec): Promise<void> {
+  await inOrder(async () => {
+    checkpoint("world", { inTask: true });
+    // They may have been divided in the meantime.
+    const present = new Set(bodies.flatMap(({ source, parts }) => parts.map((p) => source.owners[p]).filter((b) => b !== undefined)));
+    const sum = totalMass([...present]);
+    for (const body of present) {
+      body.mass = await physics.call.setMass(body.id, { value: total ? (body.mass / sum) * value : value, total });
+    }
+  });
+  stateChanged.emit();
+}
+
+export const totalMass = (bodies: Body[]) => bodies.reduce((sum, b) => sum + b.mass, 0);
+
+/** kg/m³, unless they are different. */
+export function commonDensity(bodies: Body[]): number | undefined {
+  const [first, ...others] = bodies.map((b) => (b.mass / b.volume) * 1e6);
+  return others.every((d) => Math.abs(d / first! - 1) < 1e-4) ? first : undefined;
 }
 
 export function removeSelected(): void {

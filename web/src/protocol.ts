@@ -117,6 +117,16 @@ export interface NewBody {
   mass: MassSpec;
 }
 
+export interface BodyInfo {
+  id: number;
+  /** Position of the origin of the model in the frame of the body. */
+  origin: Vec3;
+  /** mm³ */
+  volume: number;
+  /** g */
+  mass: number;
+}
+
 /** State of the world that changes with time. */
 export interface Snapshot {
   /** See `World.state`; the mass is in grams. */
@@ -163,7 +173,7 @@ export interface PhysicsApi {
     extent: Extent,
     tolerance: number,
     at: [number, number],
-  ): ({ id: number; origin: Vec3; mass: number } | null)[];
+  ): (BodyInfo | null)[];
   removeBody(id: number): void;
   /**
    * Replaces a body with the ones made of the given groups of its parts, which continue its motion. The mates are given
@@ -176,14 +186,14 @@ export interface PhysicsApi {
     tolerance: number,
     mates: [number, number][],
     masks: Uint32Array[],
-  ): { id: number; origin: Vec3; mass: number }[];
+  ): BodyInfo[];
   snapshot(): Snapshot;
   /**
    * Puts everything that was saved in place of the given bodies and of all the mates; returns the identifiers. If it
    * fails, nothing changes.
    */
   restore(scene: Pick<Scene, "sources" | "bodies" | "mates" | "contacts">, replaced: number[]): {
-    bodies: { id: number; origin: Vec3 }[];
+    bodies: BodyInfo[];
     mates: number[];
   };
   setFixed(id: number, fixed: boolean): void;
