@@ -40,9 +40,11 @@ enum Role {
 impl Role {
     fn parse(text: &str) -> Self {
         match text {
-            "normal_part" | "ModelPart" => Self::Solid,
             "negative_part" | "NegativeVolume" => Self::Negative,
-            _ => Self::Auxiliary,
+            // The number is used by the old versions.
+            "modifier_part" | "ParameterModifier" | "1" => Self::Auxiliary,
+            "support_blocker" | "support_enforcer" | "SupportBlocker" | "SupportEnforcer" => Self::Auxiliary,
+            _ => Self::Solid,
         }
     }
 }
@@ -197,6 +199,18 @@ fn visit(text: &[u8], mut visitor: impl FnMut(Element) -> Result<(), String>) ->
     }
 }
 
+/// Fails if a part of the shape would be missing. The namespace is like `http://schemas.microsoft.com/3dmanufacturing/...`.
+fn check_extension(namespace: &str) -> Result<(), String> {
+    const NAMES: [(&str, &str); 4] = [
+        ("/beamlattice/", "beam lattices"),
+        ("/displacement/", "displaced surfaces"),
+        ("/booleanoperations/", "boolean operations"),
+        ("/volumetric/", "volumetric data"),
+    ];
+    let found = NAMES.iter().find(|(part, _)| namespace.contains(part));
+    found.map_or(Ok(()), |(_, name)| Err(format!("{name} are not supported")))
+}
+
 /// Millimeters.
 fn unit(name: &str) -> f64 {
     match name {
@@ -284,6 +298,9 @@ impl Reader3mf {
                             }
                             ("volume_type", Some((_, _, notes))) if is_part => {
                                 notes.last_mut().into_iter().for_each(|n| n.role = Role::parse(value));
+                            }
+                            ("modifier", Some((_, _, notes))) if is_part && value == "1" => {
+                                notes.last_mut().into_iter().for_each(|n| n.role = Role::Auxiliary);
                             }
                             _ => {}
                         }
@@ -383,7 +400,12 @@ impl Reader3mf {
         visit(&text, |event| {
             match event {
                 Element::Start(name, a) => match name {
-                    "model" => scale = unit(a.get("unit").unwrap_or_default()),
+                    "model" => {
+                        scale = unit(a.get("unit").unwrap_or_default());
+                        for prefix in a.get("requiredextensions").unwrap_or_default().split_whitespace() {
+                            check_extension(a.get(prefix).unwrap_or_default())?;
+                        }
+                    }
                     "basematerials" | "colorgroup" => group = a.number("id").unwrap_or(0),
                     "base" | "color" => {
                         let color = a.get("displaycolor").or(a.get("color")).and_then(color);

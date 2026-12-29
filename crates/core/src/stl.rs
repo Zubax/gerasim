@@ -159,7 +159,8 @@ impl Precision {
         let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
         let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len() as i32);
         let digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|c| *c == b'0').count();
-        if digits >= self.digits {
+        // The whole numbers are exact.
+        if digits >= self.digits && fraction > 0 {
             let unit = 10.0_f64.powi(exponent.parse::<i32>().unwrap_or(0) - fraction);
             self.unit = if digits > self.digits { unit } else { self.unit.max(unit) };
             self.digits = digits;
@@ -172,7 +173,8 @@ impl Precision {
         // They have probably been stored with a single precision before.
         let stored = largest * f32::EPSILON as f64 / 2.0;
         // Nobody rounds the numbers more than this, so shorter ones must be exact.
-        let shown = if self.digits < 4 { 0.0 } else { (self.unit / 2.0).min(5.0e-5 * largest) };
+        let is_rounded = self.digits >= 6 || self.digits >= 4 && self.unit < 2.0e-3;
+        let shown = if is_rounded { self.unit / 2.0 } else { 0.0 };
         shown.max(stored)
     }
 }

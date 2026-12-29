@@ -74,6 +74,21 @@ pub struct Tri {
 }
 
 impl Tri {
+    fn new(v: [V3; 3], n: V3) -> Self {
+        Self {
+            v,
+            n,
+            lo: v[0].min(v[1]).min(v[2]),
+            hi: v[0].max(v[1]).max(v[2]),
+            edge_kind: [EdgeKind::Flat; 3],
+            patch: 0,
+            half_width: 0.0,
+            own_v: [NONE; 3],
+            own_e: [NONE; 3],
+            source: [0; 2],
+        }
+    }
+
     /// The point of the triangle that is the closest to the given one.
     fn closest(&self, p: V3) -> V3 {
         let inside =
@@ -119,6 +134,8 @@ pub struct CollisionMesh {
 /// Additional distance by which the concave facets are moved away, mm, such that a pin of the same nominal
 /// diameter does not touch them because of the rounding errors. It does not exceed the deviation of the mesh.
 const CLEARANCE: f32 = 0.003;
+/// Nothing is thinner than several times this, mm.
+const THIN: f32 = 0.02;
 /// Distances from the surface to the points that represent the solids, mm. The first one is less than the depth of new
 /// contacts, so that nothing is too deep for a contact but too shallow for an overlap. The other one is for the solids
 /// whose surfaces coincide.
@@ -361,6 +378,9 @@ impl CollisionMesh {
                 }
             }
         }
+        if facets.iter().any(|f| f.relief > THIN) {
+            limit_relief(&verts, &idx, &normals, &patch, &mut facets);
+        }
         if facets.iter().any(|f| f.relief > 0.0) {
             relieve(&mut verts, &idx, &normals, &patch, &facets);
             for (n, t) in normals.iter_mut().zip(&idx) {
@@ -394,16 +414,10 @@ impl CollisionMesh {
             let v = tri.map(|i| verts[i as usize]);
             let source = sources[t];
             self.tris.push(Tri {
-                v,
-                n: normals[t],
-                lo: v[0].min(v[1]).min(v[2]),
-                hi: v[0].max(v[1]).max(v[2]),
-                edge_kind: [EdgeKind::Flat; 3],
                 patch: *num_patches + patch[t],
                 half_width: facets[patch[t] as usize].width / 2.0,
-                own_v: [NONE; 3],
-                own_e: [NONE; 3],
                 source: [part_index, part.sources.get(source as usize).copied().unwrap_or(source)],
+                ..Tri::new(v, normals[t])
             });
         }
         *num_patches += idx.len() as u32;
@@ -634,6 +648,30 @@ struct Facet {
     width: f32,
     /// How far it protrudes from the concave surface that it approximates, mm.
     relief: f32,
+}
+
+/// The facets of a thin wall must not be moved to its other side.
+fn limit_relief(verts: &[V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], facets: &mut [Facet]) {
+    let corners = |t: &[u32; 3]| t.map(|i| verts[i as usize]);
+    let mut mesh = CollisionMesh::default();
+    mesh.tris.extend(idx.iter().zip(normals).map(|(t, n)| Tri::new(corners(t), *n)));
+    mesh.build_bvh();
+    for (t, tri) in idx.iter().enumerate() {
+        let facet = &mut facets[patch[t] as usize];
+        if facet.relief > THIN {
+            let [a, b, c] = corners(tri);
+            let direction = -normals[t];
+            // The nearest surface that the ray leaves the solid through.
+            let mut thickness = 4.0 * facet.relief;
+            mesh.cast((a + b + c) / 3.0, direction, thickness, |distance, other| {
+                if mesh.tris[other as usize].n.dot(direction) > 0.0 {
+                    thickness = thickness.min(distance);
+                }
+                thickness
+            });
+            facet.relief = thickness / 4.0;
+        }
+    }
 }
 
 /// The facets of a hole are chords, so a pin of the same diameter would neither enter it nor turn in it.

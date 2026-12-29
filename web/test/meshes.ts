@@ -209,6 +209,30 @@ for (const [name, outline, height, scale, expected] of [
   check(Math.abs(volume / expected - 1) < 1e-3, `numbers without extra zeros, in ${name}: ${volume.toFixed(0)} mm³`);
 }
 
+const shim = prism([[1000, 0], [1100.5, 0], [1100.5, 20], [1000, 20]], 0.1);
+const far = read(new TextEncoder().encode(`solid\n${shim.map(facet).join("")}endsolid\n`));
+check(Math.abs(far.volumes[0]! - 201) < 0.1, `a shim far from the origin: ${far.volumes[0]} mm³`);
+
+/** A thin wall does not disappear when its concave side is moved. */
+{
+  const pipe = cad.cut(cad.makeCylinder(60, 20), cad.translate(cad.makeCylinder(59.6, 30), 0, 0, -5));
+  const world = new World();
+  const add = (data: Uint8Array, z: number) => {
+    const { meshes, info } = read(data);
+    const { positions, indices, faceStarts } = meshes[0]!;
+    world.add_part(positions, indices, faceStarts, IDENTITY, info.tolerance, false);
+    return world.add_body(1000, false, new Float64Array([0, 0, z]))!;
+  };
+  const angle = Math.PI / 18;
+  const wall = add(cad.exportStl(pipe, 0.4), 0);
+  world.set_fixed(wall, true);
+  const middle = [59.7 * Math.cos(angle), 59.7 * Math.sin(angle)] as const;
+  const cubes = add(stl(prism([[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]].map(([x, y]) => [x! + middle[0], y! + middle[1]]), 3)), 20.2);
+  for (let i = 0; i < 100 && !world.idle; i++) world.step();
+  const height = world.state(cubes)[2]! + world.origin(cubes)[2]!;
+  check(height > 19.9, `a cube rests on a thin wall: ${height.toFixed(3)}`);
+}
+
 /** A bar along X whose ridge is divided on one side only, so there is a triangle without an area. The other one is turned over. */
 function bar(isUpper: boolean): Vec3[][] {
   const [a, b, c, d]: Vec3[] = [[-20, -5, 0], [20, -5, 0], [20, 5, 0], [-20, 5, 0]] as [Vec3, Vec3, Vec3, Vec3];
@@ -351,6 +375,9 @@ const bambu = `<config><object id="4"><metadata key="name" value="Case"/>${note(
 const volume = (i: number, name: string, type: string) =>
   `<volume firstid="${12 * i}" lastid="${12 * i + 11}"><metadata type="volume" key="name" value="${name}"/><metadata type="volume" key="volume_type" value="${type}"/></volume>`;
 const prusa = `<config><object id="7"><metadata type="object" key="name" value="Row"/>${volume(0, "First", "ModelPart")}${volume(1, "Second", "ParameterModifier")}${volume(2, "Third", "ModelPart")}</object></config>`;
+const old = prusa.replace('"volume_type" value="ParameterModifier"', '"modifier" value="1"').replaceAll('<metadata type="volume" key="volume_type" value="ModelPart"/>', "");
+const legacy = read(zip({ "3D/3dmodel.model": parts, "Metadata/Slic3r_PE_model.config": old }), false).info.nodes.map((n) => n.name);
+check(legacy.includes("First") && legacy.includes("Third") && !legacy.includes("Second"), `the parts in an old file: ${legacy}`);
 const sliced = read(zip({ "3D/3dmodel.model": parts, "Metadata/model_settings.config": bambu, "Metadata/Slic3r_PE_model.config": prusa }), false);
 const names = sliced.info.nodes.map(({ name, items }) => `${name}: ${items}`).join("; ");
 check(names === "Case: ; Shell: 0; Row: ; First: 1; Third: 2", `the parts: ${names}`);
@@ -380,6 +407,10 @@ for (const [files, expected] of [
   [{ "3D/3dmodel.model": model("", '<item objectid="1"/>') }, "an object is missing"],
   [{ "3D/3dmodel.model": model('<object id="1"><components><component objectid="1"/></components></object>', '<item objectid="1"/>') }, "an object contains itself"],
   [{ "something.txt": "" }, "there is no model in the file"],
+  [
+    { "3D/3dmodel.model": main.replace("<model ", '<model xmlns:b="http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02" requiredextensions="b" ') },
+    "beam lattices are not supported",
+  ],
 ] as [Record<string, string>, string][]) {
   check(errorOf(zip(files), false) === expected, `an error: ${errorOf(zip(files), false)}`);
 }

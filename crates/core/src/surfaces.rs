@@ -384,9 +384,13 @@ impl<'a> Finder<'a> {
     fn find_cylinders(&mut self) {
         let mut seeds: Vec<(u32, u32)> = vec![];
         for (i, f) in self.facets.iter().enumerate() {
-            seeds.extend(
-                f.links.iter().filter(|l| i < l.0 as usize && is_smooth(l.1)).map(|l| (i as u32, l.0)),
-            );
+            // A flat face with many round ones around it would be tried too many times.
+            let is_similar = |l: &&(u32, f64, [u32; 2])| {
+                let area = self.facets[l.0 as usize].area;
+                area < DOMINANT * f.area && f.area < DOMINANT * area
+            };
+            let links = f.links.iter().filter(|l| i < l.0 as usize && is_smooth(l.1));
+            seeds.extend(links.filter(is_similar).map(|l| (i as u32, l.0)));
         }
         self.tried.fill(false);
         // The larger facets are more accurate.
@@ -648,15 +652,14 @@ impl<'a> Finder<'a> {
     fn cone(&self, seed: u32) -> Found {
         // The more compact the patch is, the better it defines the surface.
         let limit = DOMINANT * self.facets[seed as usize].area;
-        let is_near = |f: &Facet, angle: f64| is_smooth(angle) && f.area < limit;
+        let is_near = |l: &&(u32, f64, [u32; 2])| {
+            is_smooth(l.1) && self.is_free(l.0) && self.facets[l.0 as usize].area < limit
+        };
         let mut compact = vec![seed];
         let mut k = 0;
         while k < compact.len() && compact.len() < PATCH {
-            for &(next, angle, _) in &self.facets[compact[k] as usize].links {
-                if self.is_free(next)
-                    && !compact.contains(&next)
-                    && is_near(&self.facets[next as usize], angle)
-                {
+            for &(next, ..) in self.facets[compact[k] as usize].links.iter().filter(is_near) {
+                if !compact.contains(&next) {
                     compact.push(next);
                 }
             }
@@ -670,7 +673,7 @@ impl<'a> Finder<'a> {
         let mut smooth = vec![seed];
         while smooth.len() < PATCH {
             let links = smooth.iter().flat_map(|&m| &self.facets[m as usize].links);
-            let links = links.filter(|l| is_smooth(l.1) && self.is_free(l.0) && !smooth.contains(&l.0));
+            let links = links.filter(is_near).filter(|l| !smooth.contains(&l.0));
             let Some(next) = links.min_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) else { break };
             smooth.push(next.0);
         }
