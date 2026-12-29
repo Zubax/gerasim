@@ -26,6 +26,7 @@ import { toast } from "./ui.ts";
 
 /** Opacity of the parts that one can see through. */
 const TRANSLUCENT = 0.3;
+const BARELY_VISIBLE = 0.25;
 
 const current = (): PartSet => partSet(selection.values());
 
@@ -52,9 +53,14 @@ export function toggleTranslucent(parts = current()): void {
   setOpacity(parts, opacityOf(parts) === 1 ? TRANSLUCENT : 1);
 }
 
+/** Including the parts that can hardly be seen. */
 export function showAll(): void {
   checkpoint("look");
-  show(allParts());
+  const parts = allParts();
+  for (const [source, set] of parts) {
+    for (const part of set) if (source.opacity[part]! < BARELY_VISIBLE) source.opacity[part] = 1;
+  }
+  show(parts);
 }
 
 /** Hides everything else. */

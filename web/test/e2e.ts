@@ -66,7 +66,7 @@ await run(4179, async (page, url) => {
   const shot = (name: string) => takeShot(page, name);
   const status = () => page.textContent("#status").then((s) => s ?? "");
   const parts = () => page.locator(BODY).count();
-  const atRest = () => page.waitForFunction(() => document.querySelector("#status")!.textContent!.startsWith("At rest"), null, { timeout: 20000 });
+  const atRest = () => page.waitForFunction(() => document.querySelector<HTMLElement>("#status")!.hidden, null, { timeout: 20000 });
   await shot("empty");
 
   /** Everything that has to survive saving; the poses are rounded to what is allowed to change. */

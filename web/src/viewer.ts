@@ -162,11 +162,6 @@ export class Viewer {
     return this.navigation.camera;
   }
 
-  /** Name of the graphics interface in use. */
-  get backend(): string {
-    return "isWebGPUBackend" in this.renderer.backend ? "WebGPU" : "WebGL";
-  }
-
   async start(): Promise<void> {
     await this.renderer.init();
     this.renderer.shadowMap.enabled = true;
@@ -545,9 +540,7 @@ export class Viewer {
       }),
     );
     center.z -= drop;
-    const direction = this.camera.getWorldDirection(new Vector3());
-    const distance = 1.1 * distances.reduce((a, b) => Math.max(a, b), 0);
-    this.navigation.look(center.clone().addScaledVector(direction, -distance), center);
+    this.navigation.retreat(center, 1.1 * distances.reduce((a, b) => Math.max(a, b), 0));
   }
 
   private resize(): void {

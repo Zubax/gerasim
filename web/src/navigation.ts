@@ -172,11 +172,35 @@ export class Navigation {
 
   /** Places the camera and the center of rotation, which gets to the middle of the view. */
   look(position: Vector3, center: Vector3): void {
-    if (this.drag) this.drag.point = null; // It would bring the camera back.
-    this.distance = position.distanceTo(center);
     this.camera.position.copy(position);
     this.camera.lookAt(center);
+    this.retreat(center, position.distanceTo(center));
+  }
+
+  /** Same, but the camera is at the given distance and keeps its direction. */
+  retreat(center: Vector3, distance: number): void {
+    if (this.drag) this.drag.point = null; // It would bring the camera back.
+    this.distance = distance;
+    this.camera.position.copy(center).addScaledVector(this.direction, -distance);
     this.setCenter(center);
+  }
+
+  /** Looks along an axis from its positive side, or from the opposite one. The center stays where it is in the window. */
+  align(axis: "x" | "y" | "z", opposite: boolean): void {
+    // What is on the right, and what is at the top.
+    const [right, up] = {
+      x: [new Vector3(0, 1, 0), UP],
+      // The front is on the negative side.
+      y: [new Vector3(1, 0, 0), UP],
+      z: [new Vector3(1, 0, 0), new Vector3(0, 1, 0)],
+    }[axis] as [Vector3, Vector3];
+    if (opposite) right.negate();
+    const { position, quaternion } = this.camera;
+    const target = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(right, up, right.clone().cross(up)));
+    if (this.drag) this.drag.point = null;
+    position.sub(this.center).applyQuaternion(target.clone().multiply(quaternion.clone().invert())).add(this.center);
+    quaternion.copy(target);
+    this.setCenter(this.center.clone());
   }
 
   get state(): View {

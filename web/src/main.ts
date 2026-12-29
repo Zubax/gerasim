@@ -18,7 +18,13 @@ import { redo, undo } from "./history.ts";
 import { type IconName, icon } from "./icons.ts";
 import { importFiles } from "./importing.ts";
 import { showConflicts, toggleMating } from "./mating.ts";
-import { toggleMeasuring } from "./measuring.ts";
+import {
+  clickDimension,
+  deactivateMeasurement,
+  isOverDimension,
+  removeActiveMeasurement,
+  toggleMeasuring,
+} from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
 import { type Ray, wheelRotation } from "./navigation.ts";
 import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
@@ -82,6 +88,7 @@ const COMMANDS = {
   edges: () => setShowEdges(!viewer.showEdges),
   grid: () => setShowGrid(!viewer.showGrid),
   ortho: () => setOrthographic(!viewer.navigation.orthographic),
+  "show-all": showAll,
   fit: () => afterClicks(fit),
   help: helpDialog,
 };
@@ -98,12 +105,12 @@ function escape(): void {
   if (closeMenu()) return;
   if (isBusy()) release();
   else if (activeTool()) useTool(null);
-  else if (!deactivateCut()) select([]);
+  else if (!deactivateCut() && !deactivateMeasurement()) select([]);
 }
 
-/** Removes the cut that is being moved, or what is selected. */
+/** Removes the cut that is being moved, the highlighted dimension, or what is selected. */
 function remove(): void {
-  if (!removeActiveCut()) removeSelected();
+  if (!removeActiveCut() && !removeActiveMeasurement()) removeSelected();
 }
 
 /** The clicks are processed one after another, because the simulation answers later. */
@@ -151,6 +158,7 @@ function setUpPointer(): void {
     if (isHolding()) return;
     const tool = activeTool();
     if (tool) return tool.click(x, y);
+    if (clickDimension(x, y)) return;
     enqueue(x, y, async (ray, others) => {
       const item = await pickItem(ray, others, true);
       if (item !== undefined && item !== "selection") choose(item);
@@ -178,6 +186,7 @@ function setUpPointer(): void {
     if (e.buttons) return;
     dragHeld(e.clientX, e.clientY);
     activeTool()?.hover(e.clientX, e.clientY);
+    canvas.style.cursor = !isBusy() && !activeTool() && isOverDimension(e.clientX, e.clientY) ? "pointer" : "";
   });
   // The camera has moved, so there may be something else under the pointer.
   for (const type of ["pointerup", "wheel"] as const) {
@@ -237,6 +246,10 @@ function setUpKeyboard(): void {
       return;
     }
     if (e.repeat) return;
+    if (["KeyX", "KeyY", "KeyZ"].includes(code)) {
+      e.preventDefault();
+      return viewer.navigation.align(code.at(-1)!.toLowerCase() as "x" | "y" | "z", e.shiftKey);
+    }
     const actions: Record<string, () => void> = {
       Escape: escape,
       Space: togglePause,
@@ -342,11 +355,13 @@ viewer.onFrame = (dt) => {
 
 physics.onContacts = (contacts) => viewer.setContacts(showContacts ? contacts : new Float32Array());
 physics.onStats = (stats) => {
-  const state = isPaused() ? "Paused" : stats.idle ? "At rest" : `Speed ${Math.round(stats.speed * 100)}%`;
   showConflicts(stats.conflicts, stats.idle, isPaused());
   const share = stats.stepTime / stats.stepBudget;
-  const details = stats.idle ? [] : [`CPU ${Math.round(100 * Math.min(share, 1))}%`, `${stats.contacts} contacts`];
-  byId("status").textContent = [state, ...details, viewer.backend].join(" · ");
+  const [speed, load] = [stats.speed, Math.min(share, 1)].map((x) => `${Math.round(100 * x)}%`);
+  const status = byId("status");
+  status.textContent = isPaused() ? "Paused" : `Speed ${speed} · CPU ${load} · ${stats.contacts} contacts`;
+  // There is nothing to tell if everything is at rest.
+  status.hidden = stats.idle && !isPaused();
 };
 physics.onFailure = (message) => toast(`Simulation crashed, reload the page: ${message}`, "fatal");
 

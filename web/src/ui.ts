@@ -217,41 +217,53 @@ export function confirmDialog(question: string, action: string): Promise<boolean
   });
 }
 
-export function helpDialog(): void {
-  const rows: [string, string][] = [
-    ["Drag", "Orbit"],
-    ["Right or middle drag", "Pan and set the center"],
-    ["Middle click", "Set the center"],
-    ["Wheel", "Zoom"],
-    ["WASD, arrows", "Move"],
+/** What cannot be found out by trying or from the hints of the buttons. */
+const CONTROLS: Record<string, [keys: string, action: string][]> = {
+  View: [
+    ["X Y Z", "Right, front, top"],
+    ["Shift + X Y Z", "Left, back, bottom"],
+    ["O", "Orthographic"],
     ["F", "Fit"],
-    ["Click", "Select; again to select a component inside"],
-    ["Ctrl or Shift+click in the tree", "Select several"],
-    ["Right click", "Menu"],
-    ["H, Shift+H", "Hide or show, show all"],
-    ["T, I", "Translucent, isolate"],
-    ["P, L", "Split into components, fix"],
-    ["Delete", "Remove the active cut or what is selected"],
-    ["Shift+click", "Pick up, release"],
-    ["Wheel while holding", "Distance"],
-    ["QE, RF, ZX while holding", "Turn; with Shift, by 90°"],
-    ["G while holding", "Grip or hang"],
-    ["M, C", "Measure, cut"],
-    ["Alt while moving a cut", "Do not align it with anything"],
-    ["Shift+C, O, P, L", "Mate: coaxial, coplanar, parallel, lock"],
+    ["E G", "Edges, grid"],
+    ["W A S D", "Move"],
+  ],
+  Parts: [
+    ["Click\u00a0again", "Select what is inside"],
+    ["H", "Hide or show"],
+    ["Shift + H", "Show all"],
+    ["I T", "Isolate, translucent"],
+    ["P", "Split"],
+    ["L", "Fix"],
+  ],
+  Simulation: [
     ["Space", "Pause"],
-    ["N, E, G", "Contacts, edges, grid"],
-    ["O", "Orthographic projection"],
-    ["Ctrl+S, Ctrl+O", "Save, open"],
-    ["Ctrl+Z, Ctrl+Y", "Undo, redo"],
-    ["Escape", "Cancel"],
-  ];
+    ["N", "Contacts"],
+  ],
+  Moving: [
+    ["Shift + Click", "Pick up, release"],
+    ["Wheel", "Closer, farther"],
+    ["Q E R F Z X", "Turn; with Shift, by 90°"],
+    ["G", "Grip or hang"],
+  ],
+  Tools: [
+    ["M", "Measure"],
+    ["C", "Cut"],
+    ["Alt", "Move a cut without snapping"],
+    ["Shift + C O P L", "Coaxial, coplanar, parallel, lock"],
+  ],
+};
+
+export function helpDialog(): void {
+  const groups = Object.entries(CONTROLS).map(([title, rows]) => {
+    const keys = (text: string) => text.split(/ +/).flatMap((k) => [k === "+" ? k : el("kbd", null, k), " "]);
+    const list = rows.map(([k, v]) => el("tr", null, el("th", null, ...keys(k)), el("td", null, v)));
+    return el("section", null, el("h3", null, title), el("table", null, ...list));
+  });
   const close = el("button", { type: "submit", className: "primary" }, "Close");
-  const table = el("table", null, ...rows.map(([k, v]) => el("tr", null, el("th", null, k), el("td", null, v))));
   const dialog = el(
     "dialog",
     { className: "help" },
-    el("form", { method: "dialog" }, el("h2", null, "Controls"), table, el("menu", null, close)),
+    el("form", { method: "dialog" }, el("h2", null, "Controls"), el("div", { className: "groups" }, ...groups), el("menu", null, close)),
   );
   dialog.onclose = () => dialog.remove();
   document.body.append(dialog);

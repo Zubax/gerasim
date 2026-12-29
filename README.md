@@ -27,7 +27,8 @@ The browsers also insist on HTTPS unless it is served from localhost. Only their
 Press `?` in the application for the list of controls. The camera orbits a center marked with colored axes; set
 it with a middle click or by panning, which moves it to the dragged point. The essentials: shift-click picks a part up and
 releases it. The part hangs on the point it is held by; `Q E`, `R F`, `Z X` grip it firmly and turn it, `G`
-switches between the two, and the wheel moves it away or closer.
+switches between the two, and the wheel moves it away or closer. `X`, `Y`, and `Z` align the view with the axes, and the
+same with Shift do this from the opposite side.
 
 Mates are in the toolbar, one button for each kind. Click a face of the part that stays, then a face of the part
 that moves:
@@ -56,7 +57,8 @@ the flat faces of the parts, unless Alt is held. The button in the list applies 
 the area of a flat face. The next click turns this into the distance or the angle between the two features; click
 the same one again, or stop the tool, to keep the size. It snaps to
 corners, edges, their middles, centers of arcs, axes, flat faces, and the points where the extensions of nearby
-edges meet, such as corners that have been rounded or beveled. The measurements follow the parts.
+edges meet, such as corners that have been rounded or beveled. The measurements follow the parts. Click a dimension to
+highlight what it is about.
 
 The import dialog defines the mass (by density or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
@@ -121,7 +123,7 @@ almost as well as rigid ones while being soft enough for the method to converge 
 **Threads.** The contacts are searched for by several threads that share the memory of WebAssembly. The result does not
 depend on their number. The standard library of Rust has to be built from source for this, see `web/build-wasm.sh`.
 
-**Rendering.** WebGPU is used if the browser has it, otherwise WebGL 2; the status line tells which. The simulation
+**Rendering.** WebGPU is used if the browser has it, otherwise WebGL 2. The simulation
 runs on the CPU in either case.
 
 Units are millimeters, grams, and seconds; Z is up.

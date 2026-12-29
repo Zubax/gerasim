@@ -87,7 +87,7 @@ export function toggleGrip(): void {
 export function turnHeld(axis: Axis, angle: number): void {
   if (held) held.firm = true;
   const view = viewer.camera.getWorldDirection(new Vector3());
-  const right = view.clone().cross(new Vector3(0, 0, 1)).normalize();
+  const right = new Vector3(1, 0, 0).applyQuaternion(viewer.camera.quaternion);
   const vector = { up: new Vector3(0, 0, 1), right, view }[axis];
   // Exact turns are made about the nearest axis of the world, otherwise nothing would ever be aligned.
   if (Math.abs(angle) > 1) vector.copy(nearestAxis(vector));

@@ -123,8 +123,14 @@ dialog {
   text-align: center;
 }
 
+/** In line with the others, which have titles above. */
+#toolbar #help {
+  flex: none;
+  margin: 13px 14px 0 auto;
+}
+
 #logo {
-  margin: auto 14px auto auto;
+  margin: auto 14px auto 0;
   line-height: 0;
 }
 
@@ -149,6 +155,7 @@ dialog {
   border-color: transparent;
   background: none;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 #toolbar button:hover {
@@ -433,6 +440,11 @@ dialog {
   pointer-events: none;
 }
 
+#labels .label.selected {
+  z-index: 1;
+  outline: 2px solid var(--accent);
+}
+
 #menu {
   position: fixed;
   z-index: 10;
@@ -553,7 +565,34 @@ dialog h2 {
 }
 
 dialog.help {
-  width: 460px;
+  width: 760px;
+}
+
+.help .groups {
+  margin-top: 12px;
+  columns: 2;
+  column-gap: 32px;
+}
+
+.help section {
+  margin-bottom: 14px;
+  break-inside: avoid;
+}
+
+.help h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #f6f8fa;
+  font: inherit;
+  font-size: 12px;
 }
 
 .facts {
@@ -627,7 +666,7 @@ menu {
 
 .help table {
   width: 100%;
-  margin-top: 10px;
+  margin-top: 4px;
   border-collapse: collapse;
 }
 
@@ -640,7 +679,7 @@ menu {
 }
 
 .help th {
-  width: 48%;
+  width: 46%;
   padding-right: 12px;
-  font-weight: 500;
+  font-weight: 400;
 }

@@ -200,7 +200,17 @@ await run(4183, async (page, url) => {
   for (const value of ["0", "100"]) await page.locator("#properties input[type=range]").fill(value);
   await page.waitForTimeout(100);
   check((await opacities()) === "1,0,0,1,1", `the slider does not affect hidden parts: ${await opacities()}`);
-  await page.keyboard.press("Shift+H");
+  for (const [name, value] of [["base", "20"], ["back", "40"]] as const) {
+    await row(name).click();
+    await page.locator("#properties input[type=range]").fill(value);
+  }
+  await page.waitForTimeout(100);
+  check((await opacities()) === "0.2,0,0,0.4,0.4", `the opacity of several parts: ${await opacities()}`);
+  await page.click("#show-all");
+  await page.waitForTimeout(100);
+  check((await opacities()) === "1,1,1,0.4,0.4", `everything is visible again: ${await opacities()}`);
+  await row("back").click();
+  await page.locator("#properties input[type=range]").fill("100");
   await page.keyboard.press("Escape");
 
   // The edges, and the measurements, which snap to the features, including the corner that has been cut off.
@@ -263,6 +273,63 @@ await run(4183, async (page, url) => {
     for (let k = 0; k < 4; k++) await page.locator("#measurements").getByTitle("Remove").first().click();
   }
   await shot(page, "measurements");
+
+  // Clicking a dimension highlights what it is about, but not what is behind it.
+  const dimension = async (k: number) => (await page.locator("#labels .label").nth(k).boundingBox())!;
+  const highlighted = () => page.locator("#measurements li.selected .name, #labels .label.selected").allTextContents().then(String);
+  const clickLabel = async (k: number) => {
+    const { x, y, width, height } = await dimension(k);
+    await page.mouse.move(x + width / 2, y + height / 2);
+    check((await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.canvas.style.cursor)) === "pointer", "the dimension looks clickable");
+    await page.mouse.click(x + width / 2, y + height / 2);
+    await page.waitForTimeout(150);
+  };
+  const bare = await color([37, 50, 16]);
+  await clickLabel(3);
+  await shot(page, "dimension");
+  check((await highlighted()) === "35 mm,35 mm", `the dimension is highlighted: ${await highlighted()}`);
+  check(!(await rows()).some((r) => r.endsWith("selected")), "the part behind it is not selected");
+  check(differ(await color([37, 50, 16]), bare) > 5, "and so is the circle");
+  await clickLabel(0);
+  check((await highlighted()) === "20 mm,20 mm", "only one at a time");
+  await clickLabel(0);
+  check((await highlighted()) === "", "clicking again removes the highlight");
+  await clickLabel(3);
+  await click(top);
+  await page.waitForTimeout(200);
+  check((await highlighted()) === "" && (await rows()).some((r) => r.endsWith("selected")), "selecting a part removes it too");
+  await clickLabel(3);
+  await page.keyboard.press("Delete");
+  check((await measurements()).length === 3, "the highlighted dimension can be deleted");
+  await page.keyboard.press("Control+z");
+  await expectMeasured(4, "35 mm", "and brought back");
+
+  // The views along the axes; the center stays where it is.
+  const viewpoint = () =>
+    page.evaluate(() => {
+      const { camera, navigation } = (window as unknown as Exposed).gerasim.viewer;
+      const axis = (x: number, y: number, z: number) => camera.position.clone().set(x, y, z).applyQuaternion(camera.quaternion).toArray().map((c) => Math.round(c) + 0).join();
+      return { axes: [axis(0, 0, 1), axis(0, 1, 0)].join(" "), center: navigation.center.clone().project(camera).toArray().slice(0, 2) };
+    });
+  const initial = await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.navigation.state);
+  const { center } = await viewpoint();
+  for (const [key, expected] of Object.entries({
+    x: "1,0,0 0,0,1", "Shift+X": "-1,0,0 0,0,1", y: "0,-1,0 0,0,1", "Shift+Y": "0,1,0 0,0,1", z: "0,0,1 0,1,0", "Shift+Z": "0,0,-1 0,1,0",
+  })) {
+    await page.keyboard.press(key);
+    const { axes, center: moved } = await viewpoint();
+    const shift = Math.hypot(moved[0]! - center[0]!, moved[1]! - center[1]!);
+    check(axes === expected && shift < 1e-6, `the view ${key}: ${axes}, ${shift}`);
+  }
+  await page.keyboard.press("z");
+  await page.keyboard.press("f");
+  check((await viewpoint()).axes === "0,0,1 0,1,0", "fitting does not turn the view from the top");
+  await shot(page, "top");
+  await page.evaluate((state) => void ((window as unknown as Exposed).gerasim.viewer.navigation.state = state), initial);
+  await page.waitForTimeout(150);
+  await page.keyboard.press("?");
+  await shot(page, "controls");
+  await page.keyboard.press("Escape");
 
   const sections = async () => {
     // They are made when they are displayed for the first time.

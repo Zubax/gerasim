@@ -1,7 +1,7 @@
 // The tool that measures distances and angles, and the list of what has been measured.
 
 import { Vector3 } from "three/webgpu";
-import { type Body, type Source, opacityAt, refresh, select, structureChanged, viewer } from "./app.ts";
+import { type Body, type Source, numSelections, opacityAt, refresh, select, stateChanged, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
 import { checkpoint, continueStep } from "./history.ts";
 import { type Mark, makeMark } from "./marks.ts";
@@ -26,6 +26,10 @@ interface Entry {
 }
 
 const entries = new Set<Entry>();
+/** The one whose features are highlighted. */
+let active: { entry: Entry; clear: () => void } | null = null;
+/** See `numSelections`; the last thing that the user has selected is either a measurement or some parts. */
+let activeSince = 0;
 const HOVER = 0xe08600;
 const PICKED = 0x2f6fed;
 const COLOR = 0x7a1fa2;
@@ -192,8 +196,7 @@ export function addMeasurement(anchors: Entry["anchors"]): Entry {
     el("span", { className: "notes" }),
   );
   row.onclick = () => {
-    // Otherwise it would look like the keys are about this measurement.
-    select([]);
+    activate(entry);
     viewer.fit(anchors.flatMap(({ source, part }) => viewer.boxes(source.owners[part]!.id, new Set([part]))));
   };
   update(entry);
@@ -201,7 +204,64 @@ export function addMeasurement(anchors: Entry["anchors"]): Entry {
   return entry;
 }
 
+/** Highlights the features that the dimension is about. */
+function activate(entry: Entry | null): void {
+  active?.clear();
+  active = null;
+  entries.forEach(({ row, label }) => [row, label].forEach((e) => e.classList.remove("selected")));
+  if (!entry) return;
+  // Otherwise it would look like the keys are about the selected parts.
+  select([]);
+  activeSince = numSelections;
+  highlight(entry);
+}
+
+function highlight(entry: Entry): void {
+  const marks = entry.anchors.map((anchor, i) => showAnchor(anchor, i ? HOVER : PICKED));
+  active = { entry, clear: () => marks.forEach((clear) => clear()) };
+  [entry.row, entry.label].forEach((e) => e.classList.add("selected"));
+}
+
+/** Returns false if none is highlighted. */
+export function deactivateMeasurement(): boolean {
+  if (!active) return false;
+  activate(null);
+  return true;
+}
+
+/** Returns false if none is highlighted. */
+export function removeActiveMeasurement(): boolean {
+  if (!active) return false;
+  checkpoint("look");
+  remove(active.entry);
+  refresh();
+  return true;
+}
+
+/** The dimension displayed at the given point of the window. */
+function dimensionAt(x: number, y: number): Entry | undefined {
+  return [...entries].reverse().find(({ label }) => {
+    if (label.hidden || label.style.visibility === "hidden") return false;
+    const { left, right, top, bottom } = label.getBoundingClientRect();
+    return x >= left && x <= right && y >= top && y <= bottom;
+  });
+}
+
+export const isOverDimension = (x: number, y: number) => dimensionAt(x, y) !== undefined;
+
+/** Highlights the dimension or stops doing that; returns false if there is none. The labels do not get in the way of the mouse. */
+export function clickDimension(x: number, y: number): boolean {
+  const entry = dimensionAt(x, y);
+  if (entry) activate(active?.entry === entry ? null : entry);
+  return entry !== undefined;
+}
+
+stateChanged.connect(() => {
+  if (active && (activeSince !== numSelections || !active.entry.anchors.every(isShown))) activate(null);
+});
+
 function remove(entry: Entry): void {
+  if (active?.entry === entry) activate(null);
   entry.mark.dispose();
   entry.label.remove();
   entry.row.remove();
@@ -272,6 +332,10 @@ viewer.beforeRender.push(() => {
 
 structureChanged.connect(() => {
   for (const entry of entries) if (!entry.anchors.every(isPresent)) remove(entry);
+  if (!active) return;
+  // The parts may belong to other bodies now.
+  active.clear();
+  highlight(active.entry);
 });
 
 export function saveMeasurements(indexOf: (source: Source) => number) {
