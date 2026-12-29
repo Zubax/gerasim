@@ -173,14 +173,14 @@ impl Body {
     }
 
     /// Finds the free motion and guesses the actual one by extrapolation.
-    fn begin(&mut self, gravity: f64, dt: f64, previous_dt: f64) {
+    fn begin(&mut self, gravity: f64, dt: f64) {
         let gyroscopic = gyroscopic(&self.inertia(), self.spin, dt);
         let damping = RESISTANCE_DAMPING.min(RESISTANCE * GRAVITY / self.speed().max(f64::MIN_POSITIVE));
         let rest = 1.0 / (1.0 + damping * dt);
         self.free =
             Self::limited(self.velocity * rest - D3::Z * (gravity * dt), (self.spin + gyroscopic) * rest);
         let now = (self.velocity, self.spin);
-        let more = |now: D3, last: D3| now + (now - last) * (dt / previous_dt);
+        let more = |now: D3, last: D3| now + (now - last) * (dt * RATE);
         (self.velocity, self.spin) =
             Self::limited(more(self.velocity, self.last.0), more(self.spin, self.last.1));
         self.last = now;
@@ -274,8 +274,6 @@ pub struct Sim {
     cuts: Vec<(D3, f64)>,
     /// Duration of the current step, s.
     dt: f64,
-    /// The same of the previous one.
-    previous_dt: f64,
     /// See `MAX_TRAVEL`.
     max_travel: f32,
     bodies: Vec<Option<Body>>,
@@ -781,9 +779,6 @@ impl Sim {
     pub fn step(&mut self) {
         self.stats = Stats { converged: true, ..Default::default() };
         self.dt = 1.0 / RATE;
-        if self.previous_dt == 0.0 {
-            self.previous_dt = self.dt;
-        }
         self.max_travel = if self.num_contacts > MANY_CONTACTS { MAX_TRAVEL_MANY } else { MAX_TRAVEL };
         let mut parts = (self.travel() / self.max_travel).ceil().clamp(1.0, MAX_SUBSTEPS as f32) as usize;
         let mut left = 1.0;
@@ -878,7 +873,7 @@ impl Sim {
         for (id, body) in self.bodies.iter_mut().enumerate() {
             if let Some(body) = body.as_mut().filter(|b| b.awake()) {
                 let gravity = if held.contains(&(id as BodyId)) { 0.0 } else { GRAVITY };
-                body.begin(gravity, self.dt, self.previous_dt);
+                body.begin(gravity, self.dt);
             }
         }
         if let Some(grab) = &mut self.grab {
@@ -923,10 +918,12 @@ impl Sim {
             }
         }
 
-        self.previous_dt = self.dt;
+        let parts = 1.0 / (self.dt * RATE);
         for body in self.bodies.iter_mut().flatten() {
             body.past = (body.position, body.rotation);
             if body.awake() {
+                body.last.0 = body.velocity - (body.velocity - body.last.0) * parts;
+                body.last.1 = body.spin - (body.spin - body.last.1) * parts;
                 let (velocity, spin) = body.plausible();
                 let com = body.com() + velocity * self.dt;
                 body.rotation = (DQuat::from_scaled_axis(spin * self.dt) * body.rotation).normalize();
@@ -1075,7 +1072,7 @@ impl Sim {
             if body.asleep && !body.fixed && groups.contains(&body.group) {
                 body.asleep = false;
                 body.quiet = 0;
-                body.begin(GRAVITY, self.dt, self.dt);
+                body.begin(GRAVITY, self.dt);
             }
         }
     }
@@ -1180,11 +1177,7 @@ impl Sim {
     pub fn refresh(&mut self) {
         self.dt = 1.0 / RATE;
         let motion: Vec<_> = self.bodies.iter().flatten().map(|b| (b.velocity, b.spin, b.last)).collect();
-        self.bodies
-            .iter_mut()
-            .flatten()
-            .filter(|b| b.awake())
-            .for_each(|b| b.begin(GRAVITY, 1.0 / RATE, 1.0 / RATE));
+        self.bodies.iter_mut().flatten().filter(|b| b.awake()).for_each(|b| b.begin(GRAVITY, 1.0 / RATE));
         self.detect(None);
         self.solve(&[]);
         for (body, motion) in self.bodies.iter_mut().flatten().zip(motion) {

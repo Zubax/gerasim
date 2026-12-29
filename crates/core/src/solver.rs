@@ -28,7 +28,7 @@ const MAX_ITERATIONS: usize = 40;
 /// How many times the loads and the friction limits may be updated.
 const MAX_PASSES: usize = 4;
 /// Same if only the friction is wrong. The errors are taken into account at the next step.
-const FRICTION_PASSES: usize = 2;
+const FRICTION_PASSES: usize = 3;
 /// See `Solver::reserves`; relative to the body that has changed its speed the most.
 const SPARE_REACH: f64 = 0.02;
 /// The parts of the previous impulse of a contact that are expected again. The one along the normal lags behind the
