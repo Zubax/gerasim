@@ -622,6 +622,49 @@ await run(4183, async (page, url) => {
   check((await direction()) === original, `the turns that have been reverted are not steps: ${original}, ${await direction()}`);
   await page.evaluate((state) => void ((window as unknown as Exposed).gerasim.viewer.navigation.state = state), viewState);
   await page.waitForTimeout(150);
+  // The same if the body is turned, the ring is seen at an angle, and it is dragged far.
+  const far = await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    type Controls = { mode: string; object?: Object3D; eye: Object3D["position"]; dispatchEvent(e: { type: string }): void } & Record<string, unknown>;
+    let c: Controls | undefined;
+    viewer["scene"].traverse((o) => {
+      const { controls } = o as unknown as { controls?: Controls };
+      if (controls?.mode === "rotate" && controls.object) c = controls;
+    });
+    const { object } = c!;
+    const vector = () => object!.position.clone();
+    const [saved, start] = [object!.quaternion.clone(), object!.quaternion.clone().setFromAxisAngle(vector().set(1, 2, 3).normalize(), 0.7)];
+    const own = vector().set(1, 0, 0).applyQuaternion(start);
+    const side = vector().set(0, 1, 0).applyQuaternion(start);
+    const eye = own.clone().applyAxisAngle(side, 0.5);
+    const across = own.clone().cross(side);
+    // Points of the ring as they are seen in the plane that faces the viewer.
+    const seen = (angle: number) => {
+      const p = side.clone().multiplyScalar(Math.cos(angle)).addScaledVector(across, Math.sin(angle));
+      return p.addScaledVector(eye, -p.dot(eye));
+    };
+    const before = { axis: c!["axis"], eye: c!.eye.clone() };
+    Object.assign(c!, { axis: "X" });
+    c!.eye.copy(eye);
+    (c!["worldQuaternionStart"] as typeof start).copy(start);
+    (c!["pointStart"] as typeof eye).copy(seen(0));
+    window.dispatchEvent(new Event("blur"));
+    let worst = 0;
+    const alt = new PointerEvent("pointermove", { altKey: true });
+    viewer.canvas.dispatchEvent(alt);
+    for (const angle of [1, 2, 2.8, 2.7, 2.8, 2.75, 2.8, -2.8, 1.5]) {
+      (c!["pointEnd"] as typeof eye).copy(seen(angle));
+      for (let k = 0; k < 5; k++) c!.dispatchEvent({ type: "objectChange" });
+      const expected = start.clone().premultiply(start.clone().setFromAxisAngle(own, angle));
+      worst = Math.max(worst, expected.angleTo(object!.quaternion));
+    }
+    viewer.canvas.dispatchEvent(new PointerEvent("pointermove"));
+    c!.eye.copy(before.eye);
+    Object.assign(c!, { axis: before.axis });
+    object!.quaternion.copy(saved);
+    return worst;
+  });
+  check(far < 1e-3, `the ring does not run away: ${far}`);
   const turns = [await align("rotate", 0.07), await align("rotate", 0.2)];
   check(turns[0]! < 1e-3 && Math.abs(turns[1]! - 0.2) < 1e-3, `the plane sticks to the axis: ${turns}`);
   const turned = [await align("rotate", 0.23, 0.3), await align("rotate", 0.07, 0.3)];

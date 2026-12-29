@@ -110,28 +110,24 @@ const FACING = 0.8;
 
 /** The library turns the rings that face the viewer in a wrong way; they have to follow the pointer around the center. */
 function correctTurn(c: TransformControls): void {
-  const { axis, object, eye, rotationAxis, rotationAngle, worldQuaternion, pointStart, pointEnd } = c as unknown as {
+  const { axis, object, eye, worldQuaternionStart, pointStart, pointEnd } = c as unknown as {
     axis: "X" | "Y";
     object: Object3D;
     /** The direction to the viewer. */
     eye: Vector3;
-    /** What it has been turned by. */
-    rotationAxis: Vector3;
-    rotationAngle: number;
-    worldQuaternion: Quaternion;
-    /** Where the pointer was and is relative to the center. */
+    /** The orientation at the beginning. */
+    worldQuaternionStart: Quaternion;
+    /** Where the pointer was and is relative to the center, in the plane that faces the viewer. */
     pointStart: Vector3;
     pointEnd: Vector3;
   };
-  const own = new Vector3(+(axis === "X"), +(axis === "Y"), 0).applyQuaternion(worldQuaternion).normalize();
+  const own = new Vector3(+(axis === "X"), +(axis === "Y"), 0).applyQuaternion(worldQuaternionStart).normalize();
   const facing = own.dot(eye);
   if (Math.abs(facing) < FACING) return;
-  // These points are in the plane that faces the viewer, and the ones behind them on the ring are needed.
-  const onRing = (p: Vector3) => p.clone().addScaledVector(eye, -p.dot(own) / facing);
-  const [from, to] = [onRing(pointStart), onRing(pointEnd)];
+  // The points of the ring that are seen there.
+  const [from, to] = [pointStart, pointEnd].map((p) => p.clone().addScaledVector(eye, -p.dot(own) / facing)) as [Vector3, Vector3];
   const angle = Math.atan2(from.clone().cross(to).dot(own), from.dot(to));
-  object.quaternion.multiply(new Quaternion().setFromAxisAngle(rotationAxis, -rotationAngle));
-  object.quaternion.premultiply(new Quaternion().setFromAxisAngle(own, angle)).normalize();
+  object.quaternion.setFromAxisAngle(own, angle).multiply(worldQuaternionStart).normalize();
 }
 
 const [arrow, rings] = controls as [TransformControls, TransformControls];
