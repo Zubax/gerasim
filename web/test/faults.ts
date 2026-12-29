@@ -37,7 +37,7 @@ await run(4185, async (page, url) => {
     hasTouch: true,
   };
   const mobile = await visit(async (p) => p.on("request", (r) => requests.push(r.url())), phone);
-  await expect(mobile, "dialog", "does not work on phones");
+  await expect(mobile, "#refusal", "does not work on phones");
   await mobile.waitForTimeout(500);
   check(!requests.some((r) => r.includes(".wasm")), "the application is not downloaded there");
   await shot(mobile, "phone");
@@ -45,37 +45,47 @@ await run(4185, async (page, url) => {
 
   // Something is not supported by the browser.
   const old = await visit((p) => p.addInitScript(() => Reflect.deleteProperty(Promise, "withResolvers")));
-  await expect(old, ".toast", "this browser is too old");
+  await expect(old, "#refusal", "This browser is too old");
   const blind = await visit((p) =>
     p.addInitScript(() => {
       Object.defineProperty(navigator, "gpu", { value: undefined });
       HTMLCanvasElement.prototype.getContext = () => null;
     }),
   );
-  await expect(blind, ".toast", "graphics acceleration");
+  await expect(blind, "#refusal", "graphics acceleration");
+  check(!(await blind.locator("#toolbar").isVisible()), "nothing else is displayed");
+  await shot(blind, "refusal");
   const bare = await visit((p) => p.addInitScript(() => Reflect.deleteProperty(window, "WebAssembly")));
-  await expect(bare, ".toast", "WebAssembly is turned off");
+  await expect(bare, "#refusal", "WebAssembly is turned off");
   const ancient = await visit((p) => p.route(/assets\/index-.*\.js/, (r) => r.fulfill({ contentType: "text/javascript", body: "}" })));
-  await expect(ancient, "#toasts:not(:empty)", "this browser is too old");
+  await expect(ancient, "#refusal", "This browser is too old");
   for (const visitor of [old, blind, bare, ancient]) await visitor.context().close();
 
   // Something cannot be downloaded.
   const without = (path: RegExp) => visit((p) => p.route(path, (r) => r.abort()));
   for (const [path, expected] of [
-    [/assets\/index-.*\.js/, "the application cannot be downloaded"],
-    [/assets\/main-.*\.js/, "the application cannot be downloaded"],
-    [/assets\/index-.*\.css/, "the application cannot be downloaded"],
-    [/assets\/physics-.*\.js/, "the simulation cannot be downloaded"],
-    [/gerasim_wasm.*\.wasm/, "no connection to the server"],
+    [/assets\/index-.*\.js/, "The application cannot be downloaded"],
+    [/assets\/main-.*\.js/, "The application cannot be downloaded"],
+    [/assets\/index-.*\.css/, "The application cannot be downloaded"],
+    [/assets\/physics-.*\.js/, "The simulation cannot be downloaded"],
+    [/gerasim_wasm.*\.wasm/, "The connection to the server is lost"],
   ] as const) {
     const visitor = await without(path);
-    await expect(visitor, "#toasts:not(:empty)", expected);
+    await expect(visitor, "#refusal", expected);
     await visitor.context().close();
   }
+  const partial = await visit((p) =>
+    p.route(/gerasim_wasm.*\.wasm/, async (r) => {
+      const response = await r.fetch();
+      await r.fulfill({ response, body: (await response.body()).subarray(0, 100_000) });
+    }),
+  );
+  await expect(partial, "#refusal", "The connection to the server is lost");
+  await partial.context().close();
   const [file] = save({ block: box([20, 20, 10], [0, 0, 0]) });
   for (const [path, expected] of [
     [/assets\/import-.*\.js/, "the importer cannot be downloaded"],
-    [/occt-wasm.*\.wasm/, "cannot load the CAD kernel: no connection"],
+    [/occt-wasm.*\.wasm/, "cannot load the CAD kernel: the connection to the server is lost"],
   ] as const) {
     const visitor = await without(path);
     await isReady(visitor);
@@ -93,7 +103,7 @@ await run(4185, async (page, url) => {
   }).listen(0);
   await once(plain, "listening");
   const other = await visit(async () => {}, {}, `http://localhost:${(plain.address() as AddressInfo).port}/`);
-  await expect(other, ".toast", "cross-origin isolation");
+  await expect(other, "#refusal", "cross-origin isolation");
   await other.context().close();
   plain.close();
 
@@ -114,7 +124,7 @@ await run(4185, async (page, url) => {
   await page.locator(BODY).first().click();
   await page.keyboard.press("Delete");
 
-  // The work can be saved after the graphics card has been disconnected.
+  // The work can be saved after both the graphics card and the server have been disconnected.
   await page.setInputFiles("#files", file!);
   await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
   await page.locator(BODY).waitFor({ timeout: 20000 });
@@ -128,6 +138,7 @@ await run(4185, async (page, url) => {
     renderer.onDeviceLost({ api: "WebGPU", message: "test", reason: null, originalEvent: {} as never });
   });
   await expect(page, ".toast.fatal", "Save the scene and reload the page");
+  await page.context().setOffline(true);
   await page.evaluate(() => Reflect.deleteProperty(window, "showSaveFilePicker"));
   const [download] = await Promise.all([page.waitForEvent("download", { timeout: 20000 }), page.click("#save")]);
   check(download.suggestedFilename().endsWith(".gerasim"), "the scene is saved after that");
@@ -139,5 +150,8 @@ await run(4185, async (page, url) => {
     const { physics } = (window as unknown as { gerasim: { physics: PhysicsClient } }).gerasim;
     for (let k = 0; k < 3; k++) physics.call.moveGrab([] as never).catch(() => {});
   });
-  await expect(crashed, ".toast.fatal", "The simulation has crashed, reload the page");
+  await expect(crashed, ".toast.fatal", "The simulation has crashed. Reload the page");
+  await crashed.setInputFiles("#files", file!);
+  await crashed.click("dialog.import button.primary:enabled", { timeout: 20000 });
+  await expect(crashed, ".toast.error", "the simulation has crashed");
 });

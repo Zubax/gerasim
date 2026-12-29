@@ -4,6 +4,7 @@ import { addBody, addSource, bodies, forgetBody, hideActive, inOrder, physics, s
 import { removeCuts, restoreCuts } from "./cuts.ts";
 import { release } from "./holding.ts";
 import { importing } from "./importing.ts";
+import { workerError } from "./loading.ts";
 import { captureLook, clearHistory } from "./history.ts";
 import { removeMeasurements, restoreMeasurements } from "./measuring.ts";
 import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
@@ -34,14 +35,21 @@ declare global {
   }
 }
 
+const makeWorker = () => new Worker(new URL("./workers/scene.ts", import.meta.url), { type: "module" });
+
+/** It is downloaded in advance, because the connection may be lost by the time when the user wants to save the work. */
+let spare: Worker | null = makeWorker();
+spare.onerror = () => (spare = null);
+
 function processScene(request: SceneRequest): Promise<SceneReply> {
-  const worker = new Worker(new URL("./workers/scene.ts", import.meta.url), { type: "module" });
+  const worker = spare ?? makeWorker();
+  spare = null;
   return new Promise<SceneReply>((resolve, reject) => {
     worker.onmessage = ({ data }: MessageEvent<SceneReply>) => {
       if ("error" in data) reject(new Error(data.error));
       else resolve(data);
     };
-    worker.onerror = (e) => reject(new Error(e.message || "no connection to the server, or not enough memory"));
+    worker.onerror = (e) => reject(new Error(workerError(e, "a part of the application")));
     worker.postMessage(request);
   }).finally(() => worker.terminate());
 }
@@ -51,6 +59,8 @@ export async function saveScene(): Promise<void> {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   if (bodies.size === 0) return toast("Nothing to save", "info");
   if (!sceneReady()) return;
+  // The browser clears the file as soon as it is chosen.
+  if (physics.hasCrashed) return toast("Cannot save: the simulation has crashed");
   // The location has to be requested right away, otherwise the browser does not permit it.
   let handle: FileSystemFileHandle | undefined;
   try {

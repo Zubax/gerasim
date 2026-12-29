@@ -158,6 +158,10 @@ dialog {
   white-space: nowrap;
 }
 
+#toolbar[inert] {
+  opacity: 0.5;
+}
+
 #toolbar button:hover {
   background: #eef2f7;
 }
@@ -569,6 +573,15 @@ dialog {
   color: var(--ink);
 }
 
+#refusal {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
 #prompt {
   position: fixed;
   bottom: 44px;
@@ -625,10 +638,6 @@ dialog {
   padding: 16px;
   color: inherit;
   background: white;
-}
-
-dialog:focus {
-  outline: none;
 }
 
 dialog::backdrop {

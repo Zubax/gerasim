@@ -93,7 +93,7 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/workers/import.ts` | Import of one file, distributed over a pool of CAD kernels. |
 | `web/src/workers/kernel.ts`, `web/src/kernel.ts` | One of these kernels: its worker and the tessellation as such. |
 | `web/src/workers/physics.ts`, `web/src/physics.ts` | Real-time loop, which publishes the poses through shared memory, and its client. |
-| `web/src/workers/helper.ts`, `web/src/loading.ts` | Additional threads of the simulation; loading of WebAssembly. |
+| `web/src/workers/helper.ts`, `web/src/loading.ts` | Additional threads of the simulation; loading of WebAssembly, and what to tell the user about errors. |
 | `web/src/model.ts`, `protocol.ts` | Imported models with the recognition of faces; messages between the threads. |
 | `web/src/viewer.ts`, `materials.ts`, `navigation.ts` | Rendering and the camera. |
 | `web/src/render.ts`, `section.ts` | Meshes to be displayed, which consist of many parts; surfaces of the cuts. |
@@ -105,7 +105,7 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/cuts.ts`, `alignment.ts`, `holding.ts`, `marks.ts` | The planes and what they stick to, the hand, and the lines and points on top of the view. |
 | `web/src/history.ts`, `world.ts` | Undo and redo; the bodies and the mates at some moment, which can be brought back. |
 | `web/src/scene.ts`, `web/src/workers/scene.ts` | The format of the saved scenes. |
-| `web/src/ui.ts`, `icons.ts`, `main.ts`, `boot.ts` | Dialogs, the handling of the input, and the check of the browser before everything else. |
+| `web/src/ui.ts`, `icons.ts`, `main.ts`, `boot.ts`, `web/index.html` | Dialogs, the handling of the input, and the check of the browser before everything else. |
 
 **Import.** OpenCASCADE cannot tessellate a complex 200 MB model within the 4 GB available to WebAssembly,
 and it takes a minute to try. The core splits the file into pieces of about a megabyte, which are processed

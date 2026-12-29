@@ -7,13 +7,21 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 3l11 6v14l-11 6-11-6V9z' fill='%23fc0706'/><path d='M5 9l11 6 11-6M16 15v14' stroke='white' stroke-width='2' fill='none'/></svg>" />
     <link rel="stylesheet" href="/src/style.css" />
     <script>
+      /** Shows this instead of the application. */
+      function refuse(title, reason) {
+        if (document.readyState === "loading") return addEventListener("DOMContentLoaded", () => refuse(title, reason));
+        if (document.getElementById("refusal")) return;
+        for (const node of document.body.children) node.style.display = "none";
+        const card = document.createElement("main");
+        card.id = "refusal";
+        for (const [tag, text] of [["h1", title], ["p", reason]]) card.appendChild(document.createElement(tag)).textContent = text;
+        document.body.append(card);
+      }
       // The rest reports its problems itself, unless it cannot be loaded or is not understood by the browser.
       addEventListener("error", (e) => {
         const isMissing = e.target.tagName === "SCRIPT" || e.target.rel === "stylesheet";
-        if (!isMissing && (e.target !== window || document.body.dataset.booted)) return;
-        const problem = isMissing ? "the application cannot be downloaded, reload the page" : "this browser is too old, update it";
-        document.getElementById("empty").hidden = true;
-        document.getElementById("toasts").textContent = `Cannot start: ${problem}`;
+        if (isMissing) refuse("Cannot start", "The application cannot be downloaded. Reload the page.");
+        else if (e.target === window && !document.body.dataset.booted) refuse("Cannot start", "This browser is too old, update it.");
       }, true);
     </script>
     <script type="module" src="/src/boot.ts"></script>
@@ -23,7 +31,7 @@
       <div id="labels"></div>
     </main>
 
-    <header id="toolbar" role="toolbar" aria-label="Tools">
+    <header id="toolbar" role="toolbar" aria-label="Tools" inert>
       <div class="group" role="group" aria-labelledby="file-title">
         <span id="file-title">File</span>
         <div>

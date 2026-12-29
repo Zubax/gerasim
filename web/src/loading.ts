@@ -6,10 +6,16 @@ export function explain(error: unknown): string {
   return error instanceof RangeError && /memory|allocat|array/i.test(message) ? "not enough memory" : message;
 }
 
+/** There is no message if a worker cannot be downloaded. */
+export function workerError(event: ErrorEvent, name: string): string {
+  return event.message || `${name} cannot be downloaded, check the connection and try again`;
+}
+
 /** The connection may also be lost while the file is being received. */
 export function loadModule(url: string): Promise<WebAssembly.Module> {
   return receive(url).catch((error: unknown) => {
-    throw error instanceof TypeError ? new Error("no connection to the server") : error;
+    const isInterrupted = error instanceof TypeError || error instanceof WebAssembly.CompileError;
+    throw isInterrupted ? new Error("the connection to the server is lost") : error;
   });
 }
 

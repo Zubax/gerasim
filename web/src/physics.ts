@@ -1,6 +1,7 @@
 // Main-thread side of the physics worker.
 
 import type { PhysicsApi, PhysicsModule, PhysicsStats } from "./protocol.ts";
+import { workerError } from "./loading.ts";
 import { POSE_SIZE, SHARED_SIZE, sharedPoses } from "./protocol.ts";
 
 type Reply = { id: number; result?: unknown; error?: string };
@@ -31,6 +32,9 @@ export class PhysicsClient {
   private lastSequence = -1;
   private lastCount = 0;
   private nextCall = 0;
+  private isReady = false;
+  /** Nothing can be done after that. */
+  hasCrashed = false;
 
   constructor() {
     const buffer = new SharedArrayBuffer(SHARED_SIZE);
@@ -41,6 +45,7 @@ export class PhysicsClient {
     worker.onmessage = ({ data }: MessageEvent<Event>) => {
       if ("ready" in data) {
         this.addHelpers(data.ready);
+        this.isReady = true;
         markReady();
       } else if ("failure" in data) markFailed(new Error(data.failure));
       else if ("stats" in data) this.onStats(data.stats);
@@ -52,15 +57,15 @@ export class PhysicsClient {
         else reject(new Error(data.error));
       }
     };
-    // There is no message if it cannot be downloaded.
     worker.onerror = (e) => {
-      markFailed(new Error(e.message || "the simulation cannot be downloaded, reload the page"));
-      if (e.message) this.fail(e.message);
+      markFailed(new Error(workerError(e, "the simulation")));
+      if (this.isReady) this.fail(e.message);
     };
     worker.postMessage({ shared: buffer });
     this.call = new Proxy({} as Physics, {
       get: (_, method: string) => (...args: unknown[]) =>
         new Promise((resolve, reject) => {
+          if (this.hasCrashed) return reject(new Error("the simulation has crashed"));
           const id = this.nextCall++;
           this.pending.set(id, { resolve, reject });
           worker.postMessage({ id, method, args });
@@ -70,8 +75,9 @@ export class PhysicsClient {
 
   /** The first error is the cause of the others. */
   private fail(message: string): void {
+    if (this.hasCrashed) return;
+    this.hasCrashed = true;
     this.onFailure(message);
-    this.onFailure = () => {};
   }
 
   /** Some of the cores are left for the rest of the application. */

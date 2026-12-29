@@ -4,7 +4,7 @@ import kernelUrl from "occt-wasm/dist/occt-wasm.wasm?url";
 import { type Source, addBody, addDetails, addSource, bodies, inOrder, physics, structureChanged, viewer } from "./app.ts";
 import { importDialog } from "./dialog.ts";
 import { checkpoint } from "./history.ts";
-import { loadModule } from "./loading.ts";
+import { loadModule, workerError } from "./loading.ts";
 import { isPaused, updatePoses } from "./playback.ts";
 import type { ImportEvent, ImportRequest } from "./protocol.ts";
 import { isSceneBusy } from "./saving.ts";
@@ -57,7 +57,9 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
   const previous = turn;
   const { promise, resolve: pass } = Promise.withResolvers<void>();
   turn = promise;
+  let finished = false;
   const finish = () => {
+    finished = true;
     background.delete(worker);
     importing.delete(worker);
     worker.terminate();
@@ -66,6 +68,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
   };
   let failed = false;
   const fail = (message: string) => {
+    if (finished) return; // Or cancelled by the user.
     failed = true;
     finish();
     dialog.close();
@@ -75,7 +78,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
   const choice = dialog.choice;
   let source: Source | undefined;
   let ready = Promise.resolve();
-  worker.onerror = (e) => fail(e.message || "the importer cannot be downloaded, try again");
+  worker.onerror = (e) => fail(workerError(e, "the importer"));
   worker.onmessage = ({ data }: MessageEvent<ImportEvent>) => {
     switch (data.type) {
       case "summary":

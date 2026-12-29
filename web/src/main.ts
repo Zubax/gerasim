@@ -397,7 +397,7 @@ physics.onStats = (stats) => {
   // There is nothing to tell if everything is at rest.
   status.hidden = stats.idle && !isPaused();
 };
-physics.onFailure = (message) => toast(`The simulation has crashed, reload the page: ${message}`, "fatal");
+physics.onFailure = (message) => toast(`The simulation has crashed. Reload the page (${message})`, "fatal");
 viewer.onLost = () => toast("The connection to the graphics card is lost. Save the scene and reload the page", "fatal");
 viewer.onError = (message) => toast(`The graphics card does not cope, the view may be wrong: ${message}`);
 
@@ -412,6 +412,7 @@ export async function start(): Promise<void> {
   setUpButtons();
   setUpDivider();
   byId("empty").firstElementChild!.textContent = "Drop STEP files here";
+  byId("toolbar").inert = false;
   document.body.dataset["ready"] = "true";
 }
 

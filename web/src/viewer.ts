@@ -181,7 +181,12 @@ export class Viewer {
     await this.renderer.init().catch((e: Error) => {
       throw new Error(`the graphics do not work: ${e.message}`);
     });
-    this.renderer.onDeviceLost = () => this.onLost();
+    // The renderer has to stop too.
+    const stop = this.renderer.onDeviceLost;
+    this.renderer.onDeviceLost = (info) => {
+      stop.call(this.renderer, info);
+      this.onLost();
+    };
     // This is an object despite what the types say.
     this.renderer.onError = (error: unknown) => {
       const { message } = error as { message: string };

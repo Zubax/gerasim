@@ -2,7 +2,7 @@
 // assembles the results into bodies.
 
 import { borders } from "../features.ts";
-import { explain, loadModule } from "../loading.ts";
+import { explain, loadModule, workerError } from "../loading.ts";
 import type { MeshOptions } from "../kernel.ts";
 import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type NodeInfo, type Vec3 } from "../model.ts";
 import type { BodyPlan, Extent, ImportEvent, ImportRequest, PartRef, RenderMesh, Split, TreeNode } from "../protocol.ts";
@@ -533,7 +533,7 @@ class Run {
         else if ("retry" in data) worker.postMessage(file.extract(new Uint32Array([chunk[data.retry]!])));
         else resolve(data.meshes);
       };
-      worker.onerror = (e) => reject(new Error(e.message || "the CAD kernel cannot be downloaded, try again"));
+      worker.onerror = (e) => reject(new Error(workerError(e, "the CAD kernel")));
       worker.postMessage(job, [job.step.buffer]);
     });
   }
