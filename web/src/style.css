@@ -213,7 +213,8 @@ dialog {
 }
 
 #side #properties {
-  flex: none;
+  /* Only if the others cannot become any smaller. */
+  flex: 0 0.01 auto;
   max-height: none;
 }
 

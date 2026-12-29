@@ -227,6 +227,11 @@ function makeMassFields(chosen: Body[]) {
     const input = el("input", { type: "number", min: "0", step: "any" });
     input.oninput = () => (edited = input);
     input.onblur = () => (edited = null);
+    input.onkeydown = (e) => {
+      if (e.key !== "Escape") return;
+      edited = null;
+      update();
+    };
     input.onchange = () => {
       edited = null;
       if (input.valueAsNumber > 0) void setMass(chosen, { value: input.valueAsNumber, total });

@@ -85,16 +85,16 @@ export function materialOf(density: number | undefined): string {
 }
 
 /**
- * The materials whose names contain all of the words, in the same groups, and the one that is the most likely to be meant.
- * It is `exact` if there is no other choice or if this is its name.
+ * The materials whose names contain all of the words, in the same groups, and the one that is the most likely to be meant,
+ * if anything. It is `exact` if there is no other choice or if this is its name.
  */
 export function findMaterials(text: string) {
-  const wordsOf = (s: string) => s.toLowerCase().replace("aluminium", "aluminum").replaceAll("-", "").split(/[^a-z0-9]+/).filter(Boolean);
+  const wordsOf = (s: string) => s.toLowerCase().replace("aluminium", "aluminum").replaceAll("-", "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const words = wordsOf(text);
   const groups = Object.entries(DENSITIES).map(([title, group]) => {
     return { title, names: Object.keys(group).filter((name) => words.every((w) => wordsOf(name).some((n) => n.includes(w)))) };
   });
-  const names = groups.flatMap((g) => g.names);
+  const names = words.length ? groups.flatMap((g) => g.names) : [];
   const same = names.find((name) => wordsOf(name).join() === words.join());
   const likely = same ?? names.find((name) => words.every((w) => wordsOf(name).includes(w))) ?? names[0];
   return { groups: groups.filter((g) => g.names.length), likely, exact: same !== undefined || names.length === 1 };

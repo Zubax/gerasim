@@ -72,7 +72,7 @@ export function materialField(onChoice: (density: number, confirmed: boolean) =>
   let name = "";
   let found: { name: string; density: number; row: HTMLElement }[] = [];
   let active: (typeof found)[number] | undefined;
-  /** What the user has typed if it is unambiguous; there is no need to confirm it then. */
+  /** What the user has typed, if it is unambiguous, or moved to; there is no need to confirm it. */
   let typed: typeof active;
 
   const activate = (item: typeof active) => {
@@ -114,7 +114,7 @@ export function materialField(onChoice: (density: number, confirmed: boolean) =>
     });
     list.showPopover();
     list.scrollTop = 0;
-    activate(text ? found.find((f) => f.name === likely) : undefined);
+    activate(found.find((f) => f.name === likely));
     typed = exact ? active : undefined;
   };
 
@@ -130,8 +130,10 @@ export function materialField(onChoice: (density: number, confirmed: boolean) =>
   input.onkeydown = (e) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     const index = active ? found.indexOf(active) : step === 1 ? -1 : 0;
-    if (step) activate(found.at((index + step) % found.length));
-    else if (e.key === "Enter") active && leave(active);
+    if (step) {
+      activate(found.at((index + step) % found.length));
+      typed = active;
+    } else if (e.key === "Enter") active && leave(active);
     else if (e.key === "Escape") leave();
     else return;
     // This must not close the dialog or affect anything else.

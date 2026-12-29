@@ -16,7 +16,7 @@ for (const [text, expected] of Object.entries({
 })) {
   check(findMaterials(text).likely === expected, `${text}: ${findMaterials(text).likely}`);
 }
-check(findMaterials("something else").likely === undefined, "nothing is found");
+for (const text of ["something else", "сталь", "", "("]) check(findMaterials(text).likely === undefined, `nothing is meant by "${text}"`);
 
 await run(4184, async (page, url) => {
   await openApplication(page, url);
@@ -57,6 +57,11 @@ await run(4184, async (page, url) => {
   await search.fill("steel");
   await density.click();
   check((await density.inputValue()) === "7850", "the exact name is preferred");
+  await search.fill("pet");
+  await search.press("ArrowDown");
+  await search.press("Tab");
+  check((await density.inputValue()) === "1270", "what is highlighted with the arrows is chosen");
+  await density.fill("7850");
   await search.fill("al");
   await density.click();
   check((await density.inputValue()) === "7850", "what is ambiguous has no effect");
@@ -89,6 +94,10 @@ await run(4184, async (page, url) => {
   await field("mass-field").fill("10.8");
   await field("mass-field").press("Enter");
   await expect("10.8 g + 7.85 g,Aluminum (6061),2700,10.8", "the mass is changed");
+  await field("density-field").fill("5000");
+  await field("density-field").press("Escape");
+  await page.waitForTimeout(100);
+  await expect("10.8 g + 7.85 g,Aluminum (6061),2700,10.8", "the change is cancelled");
   await field("density-field").fill("0");
   await field("density-field").press("Enter");
   await expect("10.8 g + 7.85 g,Aluminum (6061),2700,10.8", "the density cannot be zero");
