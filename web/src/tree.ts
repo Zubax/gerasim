@@ -202,7 +202,9 @@ function updateProperties(): void {
     shown = key;
     massFields = null;
     const [first] = selection.values();
-    const title = selection.size === 1 ? first!.source.tree[first!.node]!.name : `${selection.size} selected`;
+    const isOne = whole.length === 1 && whole[0]!.pieces.length === selection.size;
+    const names = isOne ? whole[0]!.pieces.map((p) => p.name).join(" + ") : `${selection.size} selected`;
+    const title = selection.size === 1 ? first!.source.tree[first!.node]!.name : names;
     const content: HTMLElement[] = [el("h2", { title }, title)];
     if (areAllWhole(parts)) {
       massFields = makeMassFields(whole);

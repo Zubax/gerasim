@@ -38,7 +38,6 @@ that moves:
   entrance, such that it can be inserted. Two such mates align a connector.
 - *Coplanar* puts two flat faces against each other or at a distance.
 - *Parallel* aligns the directions of axes and faces.
-- *Lock* joins the parts as they are.
 
 Click a mate in the list to highlight its faces; Delete removes it.
 
@@ -46,8 +45,10 @@ If one of the parts would end up under the ground, both of them are raised to ma
 
 The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue),
 which consist of parts; the number at the top is that of the bodies. Click a part in the view to select its body,
-and click again to select the component inside of it, one level deeper each time; Ctrl-click selects several bodies. *Split* divides a body into the
-components of the next level, which can be divided further; they keep their motion, mates, and measurements. The
+and click again to select the component inside of it, one level deeper each time; Ctrl-click selects several bodies. *Glue* makes one body of
+the selected ones, even if they are from different files; they stay where they are and keep their materials. *Split* is the
+opposite: it takes apart what has been glued last, or otherwise divides a body into the components of the next level, which
+can be divided further. The bodies keep their motion, mates, and measurements in either case. The
 context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be fixed and
 removed. *Show all* shows everything that is hidden or almost transparent.
 
@@ -165,6 +166,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run e2e -- [a.step b.step]                        # the built application in Chrome
     npm run inspect                                       # the same for the tree, cuts, and measurements
     npm run masses                                        # the same for the masses and the materials
+    npm run glue                                          # the same for gluing and splitting
     npm run faults                                        # what the user is told if something is wrong
     npm run split -- a.step solids                        # speed of an assembly divided into loose bodies
 

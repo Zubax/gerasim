@@ -1,0 +1,222 @@
+// Tests how bodies are glued together and split again.
+
+import { readFileSync } from "node:fs";
+import { decode } from "../src/scene.ts";
+import { BODY, type Exposed, box, check, kernel, run, save, saveText, shot } from "./browser.ts";
+
+/** A post on a plate, and a peg with a head. They are placed such that nothing touches anything. */
+function makeModels(): string[] {
+  const document = kernel.createXCAFDocument();
+  const root = document.addShape(kernel.makeCompound([]), { name: "stand", assembly: true });
+  document.addChild(root, box([60, 40, 5], [0, 0, 0]), { name: "plate" });
+  document.addChild(root, box([10, 10, 30], [5, 5, 5]), { name: "post" });
+  const peg = kernel.makeCompound([box([6, 6, 20], [0, 0, 0]), box([12, 12, 4], [-3, -3, 20])]);
+  return [saveText("stand.step", document.exportSTEP()), ...save({ peg })];
+}
+
+await run(4186, async (page) => {
+  const [stand, peg] = makeModels();
+  const bodies = () => page.locator("#part-count").textContent().then(Number);
+  const expectBodies = async (count: number, what: string) => {
+    for (let k = 0; k < 60 && (await bodies()) !== count; k++) await page.waitForTimeout(50);
+    check((await bodies()) === count, `${what}: ${await bodies()}`);
+  };
+  const load = async (file: string, split: string, count: number) => {
+    await page.setInputFiles("#files", file);
+    await page.locator("dialog.import button.primary:enabled").waitFor({ timeout: 20000 });
+    await page.locator("dialog.import").getByText(split).click();
+    await page.click("dialog.import button.primary");
+    await expectBodies(count, "imported");
+    await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 20000 });
+  };
+  const rows = () =>
+    page.locator(BODY).evaluateAll((all) =>
+      all.map((row) => [row.querySelector(".name")!.textContent, row.querySelector(".glue") ? "glued" : "", ...["selected", "fixed"].filter((c) => row.classList.contains(c))].filter(Boolean).join(" ")).join(", "),
+    );
+  const expectRows = async (expected: string, what: string) => {
+    for (let k = 0; k < 40 && (await rows()) !== expected; k++) await page.waitForTimeout(50);
+    check((await rows()) === expected, `${what}: ${await rows()}`);
+  };
+  const row = (name: string) => page.locator(BODY, { has: page.locator(".name", { hasText: name }) });
+  /** Where some points of every piece are, in the order of importing. */
+  const places = () =>
+    page.evaluate(() => {
+      const { pieces } = (window as unknown as Exposed).gerasim.viewer;
+      const all = [...pieces.values()].map(({ group, boxes }) => {
+        group.updateWorldMatrix(true, false);
+        const { min, max } = [...boxes.values()][0]!;
+        return [min, max].flatMap((p) => p.clone().applyMatrix4(group.matrixWorld).toArray());
+      });
+      // They are recognized by the shapes, because they are made again.
+      const size = ([a, b, c, d, e, f]: number[]) => Math.hypot(a! - d!, b! - e!, c! - f!);
+      return all.sort((a, b) => size(a) - size(b));
+    });
+  const distance = (a: number[][], b: number[][]) => Math.max(...a.flatMap((p, i) => p.map((x, k) => Math.abs(x - b[i]![k]!))));
+  /** The simulation may be slow to answer. */
+  const expectPlaces = async (expected: number[][], what: string) => {
+    await page.waitForTimeout(100);
+    const found = await places();
+    check(found.length === expected.length && distance(found, expected) < 2e-3, `${what}: ${distance(found, expected).toFixed(5)} mm`);
+  };
+  const field = (name: string) => page.locator(`#properties .${name} input`);
+  const isEnabled = async () => [await page.isEnabled("#glue"), await page.isEnabled("#split")].join();
+  const material = async (name: string, text: string) => {
+    await row(name).click();
+    await field("material").fill(text);
+    await field("material").press("Enter");
+    await page.waitForTimeout(100);
+  };
+
+  // Everything stays where it is while the parts are being glued.
+  await page.keyboard.press("Space");
+  await load(stand!, "Per solid", 2);
+  await load(peg!, "Single", 3);
+  check((await isEnabled()) === "false,false", "there is nothing to glue");
+  await material("plate", "steel");
+  await material("post", "abs");
+  check((await isEnabled()) === "false,false", "there is nothing to glue it to, and nothing to split");
+  await row("peg").click();
+  check((await isEnabled()) === "false,true", "what consists of several parts can be split");
+  // Let them fall, such that the parts of one file do not fit together anymore.
+  await page.keyboard.press("Space");
+  await page.waitForFunction(() => document.querySelector<HTMLElement>("#status")!.hidden, null, { timeout: 20000 });
+  await page.keyboard.press("Space");
+  const start = await places();
+  const masses = () => page.locator(`${BODY} .mass`).allTextContents().then(String);
+  const before = await masses();
+  await page.keyboard.press("Control+a");
+  check((await isEnabled()) === "true,true", "several bodies can be glued");
+  await page.click("#glue");
+  await expectBodies(1, "all of them are glued");
+  await expectRows("plate glued selected, post glued selected, peg glued selected", "every piece stays in its file");
+  await expectPlaces(start, "nothing has moved");
+  await shot(page, "glued");
+  check((await masses()) === before, `the masses are the same: ${await masses()}`);
+  check((await field("material").inputValue()) === "" && (await field("density-field").getAttribute("placeholder")) === "Various", "the materials are different");
+
+  // A click selects the whole body first, and then what is inside of it.
+  await page.keyboard.press("Escape");
+  await row("post").click();
+  await expectRows("plate glued selected, post glued selected, peg glued selected", "the whole body is selected");
+  await row("post").click();
+  await expectRows("plate glued, post glued selected, peg glued", "only the piece is");
+  check((await isEnabled()) === "false,false", "it cannot be split off on its own");
+
+  // It moves as a whole, and it can be split at another place.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Space");
+  await page.keyboard.down("Shift");
+  const spot = await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    const area = viewer.canvas.getBoundingClientRect();
+    const { min, max } = viewer.boxes([...viewer.pieces.keys()][0]!)[0]!;
+    const at = min.clone().lerp(max, 0.6).setZ(max.z).project(viewer.camera);
+    return [area.x + ((at.x + 1) / 2) * area.width, area.y + ((1 - at.y) / 2) * area.height] as const;
+  });
+  await page.mouse.click(...spot);
+  await page.keyboard.up("Shift");
+  await page.waitForSelector("#prompt:not([hidden])", { timeout: 3000 });
+  await page.keyboard.press("Shift+KeyR");
+  await page.mouse.move(spot[0] + 60, spot[1] - 150, { steps: 10 });
+  await page.waitForTimeout(1200);
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(200);
+  const lifted = await places();
+  check(distance(lifted, start) > 10, "the body has been moved");
+  const spread = (all: number[][]) => all.flatMap((p, i) => all.slice(i + 1).map((q) => Math.hypot(...[0, 1, 2].map((k) => p[k]! - q[k]!))));
+  const drift = Math.max(...spread(lifted).map((d, i) => Math.abs(d - spread(start)[i]!)));
+  check(drift < 1e-2, `the pieces have not moved relative to each other: ${drift.toFixed(5)} mm`);
+  await shot(page, "glued-lifted");
+  await page.keyboard.press("Escape");
+  await expectRows("plate glued selected, post glued selected, peg glued selected", "the whole body stays selected");
+  await page.keyboard.press("p");
+  await expectBodies(3, "split again");
+  await expectRows("plate selected, post selected, peg selected", "these are the same bodies");
+  await expectPlaces(lifted, "nothing has moved");
+  check((await masses()) === before, `the masses are the same: ${await masses()}`);
+  await row("plate").click();
+  check((await field("material").inputValue()) === "Steel", "so are the materials");
+
+  // Glued step by step, and split in the opposite order.
+  await page.keyboard.press("l");
+  await row("post").click({ modifiers: ["Control"] });
+  await page.keyboard.press("Shift+G");
+  await expectRows("plate glued selected fixed, post glued selected fixed, peg", "what is glued to a fixed body is fixed too");
+  await row("peg").click({ modifiers: ["Control"] });
+  await page.keyboard.press("Shift+G");
+  await expectBodies(1, "glued once more");
+
+  // This can be saved.
+  await page.evaluate(() => Reflect.deleteProperty(window, "showSaveFilePicker"));
+  const [download] = await Promise.all([page.waitForEvent("download", { timeout: 20000 }), page.click("#save")]);
+  const path = await download.path();
+  const scene = await decode(new Blob([readFileSync(path)]));
+  const densities = scene.bodies[0]!.pieces.map((p) => Math.round(p.density)).join();
+  check(scene.bodies.length === 1 && densities === "7850,1040,1000", `the densities are saved: ${densities}`);
+  const undo = async (count: number, expected: string, what: string) => {
+    await page.click("#undo");
+    await expectBodies(count, "undone");
+    await expectRows(expected, what);
+    await expectPlaces(lifted, "nothing has moved");
+  };
+  await page.keyboard.press("Escape");
+  await undo(2, "plate glued fixed, post glued fixed, peg", "the last glue is undone");
+  await undo(3, "plate fixed, post, peg", "so is the first one");
+  check((await masses()) === before, `the masses are the same: ${await masses()}`);
+  for (const count of [2, 1]) {
+    await page.click("#redo");
+    await expectBodies(count, "done again");
+  }
+  await expectPlaces(lifted, "nothing has moved");
+  await page.setInputFiles("#scene-file", saveText("glued.gerasim", readFileSync(path)));
+  await page.click("dialog.confirm button.primary", { timeout: 10000 });
+  await page.waitForFunction(() => !document.querySelector("dialog.confirm") && !document.querySelector(".toast.info"), null, { timeout: 10000 });
+  await expectRows("plate glued fixed, post glued fixed, peg glued fixed", "opened");
+  await expectPlaces(lifted, "nothing has moved");
+  await row("peg").click();
+  await page.keyboard.press("p");
+  await expectRows("plate glued selected fixed, post glued selected fixed, peg selected", "the last glue is split first");
+  await page.keyboard.press("p");
+  await expectBodies(4, "everything is split by one level");
+  await page.keyboard.press("Escape");
+  await row("plate").click();
+  check((await field("material").inputValue()) === "Steel", "the materials are the same");
+  check((await page.locator(`${BODY}.fixed`).count()) === 1, "only the plate has been fixed on its own");
+
+  // The mates stay with their parts, unless both of these are in the same body.
+  const mates = () => page.locator("#mates .name").allTextContents().then(String);
+  await page.locator(BODY).last().click();
+  await page.keyboard.press("Delete");
+  await expectBodies(3, "removed");
+  await page.keyboard.press("Escape");
+  const top = (name: number) =>
+    page.evaluate((index) => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      viewer.fit();
+      const area = viewer.canvas.getBoundingClientRect();
+      const sorted = [...viewer.pieces.keys()].map((id) => viewer.boxes(id)[0]!).sort((a, b) => b.getSize(b.min.clone()).length() - a.getSize(a.min.clone()).length());
+      const { min, max } = sorted[index]!;
+      const at = max.clone().lerp(min, 0.1).setZ(max.z).project(viewer.camera);
+      return [area.x + ((at.x + 1) / 2) * area.width, area.y + ((1 - at.y) / 2) * area.height] as const;
+    }, name);
+  await page.keyboard.press("Shift+P");
+  await page.waitForTimeout(100);
+  for (const k of [0, 1]) {
+    await page.mouse.click(...(await top(k)));
+    await page.waitForTimeout(300);
+  }
+  await page.waitForSelector("#mates li", { timeout: 5000 }).catch(() => {});
+  const names = (await mates()).replace("Parallel: ", "").split(", ");
+  check(names.length === 2, `mated: ${await mates()}`);
+  const third = page.locator(BODY).filter({ hasNot: page.locator(".name", { hasText: new RegExp(`^(${names.join("|")})$`) }) });
+  await row(names[0]!).click();
+  await third.first().click({ modifiers: ["Control"] });
+  await page.keyboard.press("Shift+G");
+  await expectBodies(2, "glued to something else");
+  check((await mates()) === `Parallel: ${names}`.replace(",", ", "), `the mate is kept: ${await mates()}`);
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Shift+G");
+  await expectBodies(1, "glued to each other");
+  check((await mates()) === "", "the mate is not needed anymore");
+  check((await page.locator(".toast.error, .toast.fatal").count()) === 0, "no error messages");
+});
