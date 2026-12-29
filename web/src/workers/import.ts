@@ -12,6 +12,8 @@ import moduleUrl from "../wasm/gerasim_wasm_bg.wasm?url";
 import type { KernelInit, KernelJob, KernelReply } from "./kernel.ts";
 
 const DEFAULT_COLOR: Color = [0.72, 0.74, 0.77, 1];
+/** Typical number of triangles per face, which is used until the faces are known. */
+const TRIANGLES_PER_FACE = 20;
 /** The details are sent to the viewer in portions of this many triangles. */
 const DETAIL_PORTION = 400_000;
 
@@ -83,7 +85,7 @@ function summarize(): void {
     summary: {
       components: groups(assembly, "components").length,
       solids: groups(assembly, "solids").length,
-      faces: items.reduce((n, item) => n + (item.detail ? 0 : item.faces), 0),
+      faces: triangles ? triangles.num_triangles() / TRIANGLES_PER_FACE : items.reduce((n, item) => n + (item.detail ? 0 : item.faces), 0),
       scale,
       single: items.length < 2,
       tolerance: model.tolerance,
@@ -115,8 +117,8 @@ function classify(detailThickness: number): void {
 
 function readModel(): ModelInfo {
   const info: ModelInfo = JSON.parse((triangles ?? file).info());
-  // The user is going to see this many digits.
-  return { ...info, tolerance: Number(info.tolerance.toPrecision(2)) };
+  // The user is going to see this many digits. If there is nothing to choose, this is a measured value, which must be exact.
+  return triangles ? info : { ...info, tolerance: Number(info.tolerance.toPrecision(2)) };
 }
 
 /** Tessellates everything that collides. */
@@ -132,6 +134,8 @@ async function tessellate(tolerance: number, detailThickness: number): Promise<R
 }
 
 function readMeshes(file: MeshFile): Map<number, ItemMesh> {
+  file.recognize();
+  model = readModel();
   return new Map(
     model.items.map(({ faces }, i) => {
       const mesh = file.mesh(i);

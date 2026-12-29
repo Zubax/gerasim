@@ -7,6 +7,6 @@ mod stress;
 #[test]
 fn random_scenes() {
     for (name, scene) in stress::KINDS {
-        assert_eq!(stress::failures(scene, 1000), [], "{name}");
+        assert_eq!(stress::failures(scene, 1000), [0; 0], "{name}");
     }
 }

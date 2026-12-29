@@ -8,6 +8,7 @@ use crate::zip::Archive;
 use glam::{DMat3, DMat4, DQuat};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
+use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -99,6 +100,25 @@ impl<'a> Attributes<'a> {
     }
 }
 
+/// What PrusaSlicer 3 knows about the objects.
+#[derive(Deserialize)]
+struct Project {
+    objects: Vec<ProjectObject>,
+}
+
+#[derive(Deserialize)]
+struct ProjectObject {
+    id: u32,
+    volumes: Vec<ProjectVolume>,
+}
+
+#[derive(Deserialize)]
+struct ProjectVolume {
+    id: u32,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
 /// Reads the model; its items are the solids of its objects.
 pub fn parse(data: &[u8]) -> Result<Model, String> {
     if !Archive::is_archive(data) {
@@ -118,7 +138,7 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
         }
     }
     reader.read_notes(&archive, &root)?;
-    let mut model = Model::default();
+    let mut model = Model { palette: std::mem::take(&mut reader.palette), ..Default::default() };
     let mut items = std::mem::take(&mut reader.items);
     if items.is_empty() {
         let used: HashSet<&Key> =
@@ -220,6 +240,18 @@ impl Reader3mf {
     /// The slicers keep the names and the roles of the parts in their own files. The ones based on the same program use
     /// similar formats.
     fn read_notes(&mut self, archive: &Archive, root: &str) -> Result<(), String> {
+        // The format may change, in which case there is nothing to be known.
+        let project = archive.read("Metadata/PrusaSlicer3_project.json")?;
+        let project: Option<Project> = project.and_then(|text| serde_json::from_slice(&text).ok());
+        for ProjectObject { id, volumes } in project.into_iter().flat_map(|p| p.objects) {
+            let note = |v: ProjectVolume| Note {
+                component: Some(v.id),
+                triangles: None,
+                name: String::new(),
+                role: Role::parse(&v.kind),
+            };
+            self.apply_notes(key(root, id), String::new(), volumes.into_iter().map(note).collect());
+        }
         for path in ["Metadata/model_settings.config", "Metadata/Slic3r_PE_model.config"] {
             let Some(text) = archive.read(path)? else { continue };
             // The object that is being described, its name, and its parts.
@@ -458,7 +490,7 @@ impl Reader3mf {
                 .entry(key)
                 .or_insert_with(|| {
                     if is_rigid {
-                        return model.add_items(&object.triangles, &self.palette);
+                        return model.add_items(&object.triangles);
                     }
                     let mut triangles = object.triangles.clone();
                     triangles.verts.iter_mut().for_each(|v| *v = linear * *v);
@@ -466,7 +498,7 @@ impl Reader3mf {
                     if linear.determinant() < 0.0 {
                         triangles.tris.iter_mut().for_each(|t| t.swap(1, 2));
                     }
-                    model.add_items(&triangles, &self.palette)
+                    model.add_items(&triangles)
                 })
                 .clone();
         }

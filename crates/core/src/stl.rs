@@ -17,6 +17,8 @@ pub struct Stl {
 
 impl Stl {
     pub fn parse(data: &[u8]) -> Result<Self, String> {
+        // The text may begin with a byte order mark.
+        let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
         let stl = if is_text(data) { Self::parse_text(data)? } else { Self::parse_binary(data)? };
         let triangles = || stl.solids.iter().map(|(_, t)| t);
         if triangles().any(|t| t.verts.iter().any(|v| !v.is_finite())) {
@@ -100,12 +102,16 @@ impl Stl {
     pub fn model(&self, scale: f64) -> Model {
         let mut model = Model::default();
         let is_single = self.solids.len() == 1;
-        for (name, solid) in &self.solids {
+        for (k, (name, solid)) in self.solids.iter().enumerate() {
             let mut solid = solid.clone();
             solid.verts.iter_mut().for_each(|v| *v *= scale);
             solid.noise *= scale;
-            let items = model.add_items(&solid, &[]);
-            let name = if is_single { String::new() } else { name.clone() };
+            let items = model.add_items(&solid);
+            let name = match name.as_str() {
+                _ if is_single => String::new(),
+                "" => format!("Solid {}", k + 1),
+                name => name.into(),
+            };
             model.add_node(name, None, DMat4::IDENTITY, items);
         }
         model
@@ -163,7 +169,7 @@ impl Precision {
         // They have probably been stored with a single precision before.
         let stored = largest * f32::EPSILON as f64 / 2.0;
         // Nobody rounds the numbers more than this, so they must be exact.
-        if self.significant < 5 {
+        if self.significant < 5 && self.decimals < 3 {
             return stored;
         }
         let whole = largest.log10().floor() as i32 + 1;

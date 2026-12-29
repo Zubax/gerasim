@@ -35,6 +35,7 @@ function volumeOf({ positions: p, indices }: ItemMesh): number {
 
 function read(data: Uint8Array, isStl = true): Loaded {
   const file = new MeshFile(data, isStl);
+  file.recognize();
   const info: ModelInfo = JSON.parse(file.info());
   const meshes = info.items.map(({ faces }, i): ItemMesh => {
     const { positions, normals, indices, faceStarts } = file.mesh(i);
@@ -81,6 +82,7 @@ const shapes: Record<string, [string, () => ShapeHandle]> = {
   "a sphere": ["1 other", () => cad.makeSphere(10)],
   "a torus": ["1 other", () => cad.makeTorus(10, 3)],
   "a rounded box": ["8 other, 6 plane, 12 r2.00", () => { const c = cube(); return cad.fillet(c, edges(c), 2); }],
+  "a thin rounded box": ["8 other, 6 plane, 12 r1.00", () => { const c = cad.makeBox(20, 15, 5); return cad.fillet(c, edges(c), 1); }],
   "a rounded cylinder": ["2 other, 2 plane, 1 r8.00", () => rounded(cad.makeCylinder(8, 20), (c, e) => cad.fillet(c, e, 2))],
   "a chamfered cylinder": ["2 cone, 2 plane, 1 r8.00", () => rounded(cad.makeCylinder(8, 20), (c, e) => cad.chamfer(c, e, 2))],
 };
@@ -134,16 +136,18 @@ const clipped = polygon(24, 5).flatMap((p, i, all) => {
 });
 const hollow = [...box, ...inverted(prism(square.map(([x, y]) => [x / 2 + 2, y / 2 + 2]), 5, [0, 0, 2]))];
 const circle = polygon(48, 5);
-const cone = circle.flatMap(([x, y], i): Vec3[][] => {
-  const [u, v] = circle[(i + 1) % circle.length]!;
-  return [[[x, y, 0], [u, v, 0], [0, 0, 10]], [[0, 0, 0], [u, v, 0], [x, y, 0]]];
-});
+const cone = (n: number) =>
+  polygon(n, 5).flatMap(([x, y], i, all): Vec3[][] => {
+    const [u, v] = all[(i + 1) % n]!;
+    return [[[x, y, 0], [u, v, 0], [0, 0, 10]], [[0, 0, 0], [u, v, 0], [x, y, 0]]];
+  });
 const tube = [...prism(circle, 50), ...inverted(prism(circle.map(([x, y]) => [0.8 * x, 0.8 * y]), 50))].filter((t) => t.some((p) => p[2] !== t[0]![2]));
 const annulus = circle.flatMap(([x, y], i): Vec3[][] => {
   const [u, v] = circle[(i + 1) % circle.length]!;
   return [[[x, y, 0], [0.8 * u, 0.8 * v, 0], [u, v, 0]], [[x, y, 0], [0.8 * x, 0.8 * y, 0], [0.8 * u, 0.8 * v, 0]]];
 });
 const raised = inverted(annulus).map((t) => t.map(([x, y]): Vec3 => [x!, y!, 50]));
+const stray: Vec3[] = [[20, 0, 0], [20.5, 0, 0], [20, 0.5, 0]];
 const corner: [number, number][] = [[0, 0], [10, 0], [10, 5], [5, 5], [5, 10], [0, 10]];
 const summary = ({ info, meshes, volumes }: Loaded) =>
   meshes.map((mesh, i) => `${info.items[i]!.solid ? "solid" : "surface"} ${describe(mesh)}, ${volumes[i]!.toFixed(0)} mm³`).join(" and ");
@@ -159,7 +163,10 @@ for (const [name, triangles, expected] of [
   ["a tube", [...tube, ...annulus, ...raised], "solid 2 plane, 1 r4.00, 1 r5.00, 1410 mm³"],
   ["a tube without an end", [...tube, ...annulus], "surface"],
   ["a concave hole", prism(corner, 40).filter((t) => t.some((p) => p[2] !== 40)), "solid 8 plane, 3000 mm³"],
-  ["a pointed cone", cone, "solid 1 cone, 1 plane, 261 mm³"],
+  ["a pointed cone", cone(48), "solid 1 cone, 1 plane, 261 mm³"],
+  ["a smooth cone", cone(300), "solid 1 cone, 1 plane, 262 mm³"],
+  ["a box that is there twice", [...box, ...box], "solid 6 plane, 1000 mm³"],
+  ["a box with a stray triangle", [...box, stray], "solid 6 plane, 1000 mm³"],
   ["an ellipse", prism(polygon(120, 5).map(([x, y]) => [1.5 * x, y]), 10), "solid 1 other, 2 plane, 1178 mm³"],
   ["a box in the cavity of another one", [...box, ...inverted(prism(square.map(([x, y]) => [x / 2 + 2, y / 2 + 2]), 5, [0, 0, 2])), ...prism(square.map(([x, y]) => [x / 5 + 3, y / 5 + 3]), 2, [0, 0, 3])], "solid 12 plane, 875 mm³ and solid 6 plane, 8 mm³"],
   ["boxes with a common side", [...box, ...prism(square, 5, [0, 0, 10])], "solid 6 plane, 1000 mm³ and solid 6 plane, 500 mm³"],
@@ -173,9 +180,68 @@ for (const [name, triangles, expected] of [
   const found = summary(read(stl(triangles.map((t) => [...t]), "solid")));
   check(expected === "surface" ? found.startsWith("surface") : found === expected, `${name}: ${found}`);
 }
+// The numbers may be rounded.
+const [sin, cos] = [Math.sin(0.7), Math.cos(0.7)];
+const tilted = prism(clipped.map(([x, y]) => [8 * x, 8 * y]), 3).map((t) => t.map(([x, y, z]): Vec3 => [x! * cos - z! * sin, y! * cos - (x! * sin + z! * cos) * sin, y! * sin + (x! * sin + z! * cos) * cos]));
+for (const digits of [3, 4, 5]) {
+  const lines = tilted.map((t) => `facet normal 0 0 0\nouter loop\n${t.map((p) => `vertex ${p.map((x) => x.toFixed(digits)).join(" ")}\n`).join("")}endloop\nendfacet\n`);
+  const found = describe(read(new TextEncoder().encode(`\uFEFFsolid\n${lines.join("")}endsolid\n`)).meshes[0]!);
+  check(found === "3 plane, 1 r40.00", `a tilted cylinder with ${digits} decimals: ${found}`);
+}
+
+/** A bar along X whose ridge is divided on one side only, so there is a triangle without an area. The other one is turned over. */
+function bar(isUpper: boolean): Vec3[][] {
+  const [a, b, c, d]: Vec3[] = [[-20, -5, 0], [20, -5, 0], [20, 5, 0], [-20, 5, 0]] as [Vec3, Vec3, Vec3, Vec3];
+  const ridge = [-20, -7, 6, 20].map((x): Vec3 => [x, 0, 5]);
+  const [first, last] = [ridge[0]!, ridge.at(-1)!];
+  const out = [[a!, d!, c!], [a!, c!, b!], [a!, b!, last], [a!, last, first], [c!, d!, first], [a!, first, d!], [b!, c!, last]];
+  for (let i = 1; i < ridge.length; i++) out.push([c!, ridge[i - 1]!, ridge[i]!]);
+  return isUpper ? out.map((t) => t.map(([x, y, z]): Vec3 => [y, x, -z])) : out;
+}
+const bars = new World();
+const [lower, upper] = [false, true].map((isUpper) => {
+  const { meshes, info } = read(stl(bar(isUpper)));
+  const { positions, indices, faceStarts } = meshes[0]!;
+  bars.add_part(positions, indices, faceStarts, IDENTITY, info.tolerance, !info.items[0]!.solid);
+  return bars.add_body(1000, false, new Float64Array([0, 0, isUpper ? 10.3 : 0]))!;
+}) as [number, number];
+bars.set_fixed(lower, true);
+const upright = (id: number) => new Float32Array([0, 0, bars.origin(id)[2]!, 0, 0, 1]);
+bars.add_mate("coaxial", lower, upright(lower), false, upper, upright(upper), false);
+for (let i = 0; i < 1200 && !bars.idle; i++) bars.step();
+const crossing = bars.state(upper)[2]! + bars.origin(upper)[2]!;
+check(Math.abs(crossing - 10) < 0.01, `a ridge rests on another one: ${crossing.toFixed(3)}`);
+
 const { edges: lines, corners } = featuresOf(read(cad.exportStl(cad.cut(cube(), hole(4)), 0.1)).meshes[0]!);
 const kinds = ["line", "arc", "curve"].map((kind) => lines.filter((e) => e.kind === kind).length);
 check(corners.length === 8 && kinds.join() === "12,2,0", `a drilled box has ${corners.length} corners, and ${kinds} edges`);
+
+const oval = (rx: number, ry: number, n: number) => polygon(n, 1).map(([x, y]): [number, number] => [x * rx, y * ry]);
+{
+  const world = new World();
+  // The hole is a quarter of a ring repeated four times.
+  const outer = oval(20, 20, 40);
+  const inner = oval(5, 3.5, 40);
+  const ring = outer.flatMap((p, i): Vec3[][] => {
+    const k = (i + 1) % outer.length;
+    const [q, r, s] = [outer[k]!, inner[k]!, inner[i]!];
+    const at = ([x, y]: [number, number], z: number): Vec3 => [x, y, z];
+    const flat = (z: number) => [[at(p, z), at(q, z), at(r, z)], [at(p, z), at(r, z), at(s, z)]];
+    const wall = ([a, b]: [[number, number], [number, number]]) => [[at(a, 0), at(b, 0), at(b, 10)], [at(a, 0), at(b, 10), at(a, 10)]];
+    return [...inverted(flat(0)), ...flat(10), ...wall([p, q]), ...wall([r, s])];
+  });
+  const add = (triangles: Vec3[][], z: number) => {
+    const { meshes, info } = read(stl(triangles));
+    const { positions, indices, faceStarts } = meshes[0]!;
+    world.add_part(positions, indices, faceStarts, IDENTITY, info.tolerance, false);
+    return world.add_body(1000, false, new Float64Array([0, 0, z]))!;
+  };
+  const [a, b] = [add(ring, 0), add(prism(oval(4.99, 3.49, 100), 20), 10.5)];
+  world.set_fixed(a, true);
+  for (let i = 0; i < 1200 && !world.idle; i++) world.step();
+  const height = world.state(b)[2]! + world.origin(b)[2]!;
+  check(height < 0.01, `an oval pin enters an oval hole: ${height.toFixed(3)}`);
+}
 
 const text = (...names: string[]) =>
   names.map((name, i) => `solid ${name}\n${prism(square, 10, [20 * i, 0, 0]).map((t) => `facet normal 0 0 0\nouter loop\n${t.map((p) => `vertex ${p.join(" ")}\n`).join("")}endloop\nendfacet\n`).join("")}endsolid ${name}\n`).join("");
@@ -183,6 +249,8 @@ const encode = (s: string) => new TextEncoder().encode(s);
 const named = read(encode(text("left one", "right")));
 check(named.info.nodes.map((n) => n.name).join() === "left one,right", `the solids have names: ${named.info.nodes.map((n) => n.name)}`);
 check(!named.file.is_truncated(), "a complete file");
+const unnamed = read(encode(text("", ""))).info.nodes.map((n) => n.name);
+check(unnamed.join() === "Solid 1,Solid 2", `or numbers: ${unnamed}`);
 check(read(encode(text("a").slice(0, 900))).file.is_truncated(), "the end of a text file is missing");
 check(read(stl(box).slice(0, 400)).file.is_truncated(), "the end of a binary file is missing");
 const tiny = read(stl(box.map((t) => t.map((p) => p.map((x) => x / 1000) as Vec3))));
@@ -256,6 +324,9 @@ const names = sliced.info.nodes.map(({ name, items }) => `${name}: ${items}`).jo
 check(names === "Case: ; Shell: 0; Row: ; First: 1; Third: 2", `the parts: ${names}`);
 check(sliced.file.num_negative() === 2, `${sliced.file.num_negative()} negative volumes`);
 
+const project = JSON.stringify({ objects: [{ id: 4, volumes: [{ id: 1, type: "ModelPart" }, { id: 2, type: "NegativeVolume" }] }], project: {} });
+const latest = read(zip({ "3D/3dmodel.model": parts, "Metadata/PrusaSlicer3_project.json": project }), false);
+check(latest.file.num_negative() === 2 && latest.info.items.length === 4, `the newest format: ${latest.info.items.length} solids`);
 // Several parts may have the same shape.
 const twins = read(
   zip({

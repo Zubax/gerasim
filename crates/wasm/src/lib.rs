@@ -194,6 +194,11 @@ impl MeshFile {
         }
     }
 
+    /// Finds the faces, which takes a while.
+    pub fn recognize(&mut self) {
+        self.model.recognize();
+    }
+
     /// Number of shapes that were supposed to be subtracted from the others.
     pub fn num_negative(&self) -> u32 {
         self.model.num_negative
@@ -204,7 +209,7 @@ impl MeshFile {
         self.stl.as_ref().is_some_and(|s| s.is_truncated)
     }
 
-    /// Same as that of a STEP file.
+    /// Same as that of a STEP file. There are no faces until they are recognized.
     pub fn info(&self) -> Result<String, JsError> {
         let m = &self.model;
         let (lo, hi) = m.extent();
@@ -217,7 +222,7 @@ impl MeshFile {
                     name: "",
                     solid: i.closed,
                     shapes: 1,
-                    faces: i.surfaces.len() as u32,
+                    faces: i.mesh.face_starts.len().saturating_sub(1) as u32,
                     color: None,
                     face_colors: &i.face_colors,
                     probe: None,
@@ -234,9 +239,15 @@ impl MeshFile {
         Ok(serde_json::to_string(&info)?)
     }
 
-    pub fn mesh(&self, item: u32) -> FaceMesh {
-        let mesh::Mesh { positions, normals, indices, face_starts } =
-            self.model.items[item as usize].mesh.clone();
+    /// Number of triangles before the faces are recognized.
+    pub fn num_triangles(&self) -> usize {
+        self.model.items.iter().map(|i| i.triangles.tris.len()).sum()
+    }
+
+    /// Takes the mesh away.
+    pub fn mesh(&mut self, item: u32) -> FaceMesh {
+        let mesh = std::mem::take(&mut self.model.items[item as usize].mesh);
+        let mesh::Mesh { positions, normals, indices, face_starts } = mesh;
         FaceMesh { positions, normals, indices, face_starts }
     }
 }

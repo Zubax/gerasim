@@ -29,6 +29,7 @@ dependencies = [
  "miniz_oxide",
  "quick-xml",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

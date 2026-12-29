@@ -5,12 +5,13 @@
 
 use glam::{DMat3, Mat3};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 pub type V3 = glam::Vec3;
 pub type D3 = glam::DVec3;
 
 /// Vertices closer than this are considered identical.
-const WELD: f32 = 1.0e-4;
+pub(crate) const WELD: f64 = 1.0e-4;
 /// Adjacent faces whose normals differ by less than this angle (radians) are coplanar.
 const FLAT_ANGLE: f32 = 2.0e-3;
 /// Concave edges with a smaller angle, radians, are presumed to belong to a curved surface.
@@ -164,7 +165,8 @@ impl Part {
             return;
         }
         self.surface = false;
-        let (verts, remap) = weld(&self.verts);
+        let (verts, remap) = weld(self.verts.iter().map(|v| v.as_dvec3()), WELD);
+        let verts: Vec<V3> = verts.iter().map(|v| v.as_vec3()).collect();
         let tris: Vec<[u32; 3]> = self.tris.iter().map(|t| t.map(|i| remap[i as usize])).collect();
         // There may be several separate shells.
         let mut parent: Vec<u32> = (0..verts.len() as u32).collect();
@@ -293,7 +295,8 @@ impl CollisionMesh {
     }
 
     fn add_part(&mut self, part_index: u32, part: &Part, num_patches: &mut u32) {
-        let (mut verts, remap) = weld(&part.verts);
+        let (verts, remap) = weld(part.verts.iter().map(|v| v.as_dvec3()), WELD);
+        let mut verts: Vec<V3> = verts.iter().map(|v| v.as_vec3()).collect();
         let mut idx: Vec<[u32; 3]> = vec![];
         let mut normals: Vec<V3> = vec![];
         let mut sources: Vec<u32> = vec![];
@@ -812,18 +815,42 @@ impl Moments {
     }
 }
 
+/// Much faster than the standard one, which is meant for the keys that somebody may have chosen on purpose.
+#[derive(Default)]
+struct QuickHasher(u64);
+
+impl Hasher for QuickHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        // The table uses the lowest bits, which are the least mixed ones.
+        self.0 ^ self.0 >> 32
+    }
+}
+
+type QuickMap<K, V> = HashMap<K, V, BuildHasherDefault<QuickHasher>>;
+
 /// Merges the vertices that are at the same place, because tessellators emit every CAD face separately.
 /// Returns the unique vertices and the new index of each of the original ones.
-fn weld(verts: &[V3]) -> (Vec<V3>, Vec<u32>) {
-    let mut unique: Vec<V3> = vec![];
-    let mut grid: HashMap<[i64; 3], u32> = HashMap::new();
-    let mut find = |v: V3| {
-        let q = |x: f32| (x as f64 / WELD as f64).round() as i64;
-        let key = [q(v.x), q(v.y), q(v.z)];
+pub(crate) fn weld(verts: impl IntoIterator<Item = D3>, tolerance: f64) -> (Vec<D3>, Vec<u32>) {
+    let mut unique: Vec<D3> = vec![];
+    let mut grid: QuickMap<[i64; 3], u32> = QuickMap::default();
+    // There may be several vertices near a point, but the same point always becomes the same one.
+    let mut known: QuickMap<[u64; 3], u32> = QuickMap::default();
+    let mut find = |v: D3| {
+        let key = v.to_array().map(|x| (x / tolerance).round() as i64);
         for d in 0..27 {
-            let k = [key[0] + d % 3 - 1, key[1] + d / 3 % 3 - 1, key[2] + d / 9 - 1];
+            // The most likely one comes first.
+            let shift = [0, 1, -1];
+            let k = [key[0] + shift[d % 3], key[1] + shift[d / 3 % 3], key[2] + shift[d / 9]];
             if let Some(&i) = grid.get(&k)
-                && unique[i as usize].distance(v) <= WELD
+                && unique[i as usize].distance(v) <= tolerance
             {
                 return i;
             }
@@ -832,6 +859,21 @@ fn weld(verts: &[V3]) -> (Vec<V3>, Vec<u32>) {
         grid.insert(key, unique.len() as u32 - 1);
         unique.len() as u32 - 1
     };
-    let remap = verts.iter().map(|&v| find(v)).collect();
+    // Zero may be negative.
+    let bits = |v: D3| v.to_array().map(|x| (x + 0.0).to_bits());
+    let remap = verts.into_iter().map(|v| *known.entry(bits(v)).or_insert_with(|| find(v))).collect();
     (unique, remap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_point_is_welded_to_the_same_vertex() {
+        // The second one is close to both of the others.
+        let points = [0.0, 0.9, 1.8, 0.9].map(|x| D3::new(x * WELD, 0.0, 0.0));
+        let (unique, remap) = weld(points, WELD);
+        assert_eq!((unique.len(), remap), (2, vec![0, 0, 1, 0]));
+    }
 }

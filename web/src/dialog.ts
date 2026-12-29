@@ -116,7 +116,12 @@ export function importDialog(name: string, format: Format, { classify, rescale }
   thickness.input.addEventListener("change", () => {
     if (thickness.input.valueAsNumber >= 0) classify(thickness.input.valueAsNumber);
   });
-  for (const { input, scale } of units) input.onchange = () => rescale(scale);
+  for (const { input, scale } of units) {
+    input.onchange = () => {
+      facts.textContent = "Loading…";
+      rescale(scale);
+    };
+  }
   // The suggested values are not known yet, and there is nothing to change.
   const early = [tolerance, thickness, ...units].map((field) => field.input);
   early.forEach((input) => (input.disabled = true));

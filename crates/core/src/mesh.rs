@@ -1,14 +1,12 @@
 //! Models that consist of nothing but triangles. They are divided into solids, whose faces are recognized, so that the
 //! rest of the application does not see much difference between them and the ones made by the CAD kernel.
 
-use crate::geom::D3;
+use crate::geom::{D3, WELD, weld};
 use crate::step::{Color, Node};
-use crate::surfaces::{Face, Surface, recognize};
+use crate::surfaces::{Face, recognize};
 use glam::{DMat4, DVec2};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Vertices closer than this are the same, mm.
-const WELD: f64 = 1.0e-4;
 /// The holes are closed if their total area is less than this fraction of what is there. Otherwise, this is a surface
 /// rather than a solid.
 const MAX_OPENING: f64 = 0.1;
@@ -16,6 +14,10 @@ const MAX_OPENING: f64 = 0.1;
 const MIN_VOLUME: f64 = 1.0e-7;
 /// Anything smaller than this is debris left by the program that has made the model unless there is nothing larger, mm.
 const DEBRIS: f64 = 0.05;
+/// So are the surfaces whose area is less than this fraction of the total if there are any solids.
+const STRAY: f64 = 1.0e-3;
+/// Triangles whose height is less than this have no area, mm.
+const FLAT: f64 = 1.0e-5;
 
 /// Triangles as they are in the file, mm.
 #[derive(Clone, Debug, Default)]
@@ -42,12 +44,14 @@ pub struct Mesh {
 #[derive(Clone, Debug)]
 pub struct Item {
     pub closed: bool,
-    pub mesh: Mesh,
-    pub surfaces: Vec<Surface>,
-    pub face_colors: Vec<(u32, Color)>,
+    /// They are here until the faces are recognized.
+    pub triangles: Triangles,
     pub lo: D3,
     pub hi: D3,
-    /// Largest distance between the triangles and the round faces that they approximate, mm.
+    /// The rest is not known until then.
+    pub mesh: Mesh,
+    pub face_colors: Vec<(u32, Color)>,
+    /// Largest distance between the triangles and the curved surfaces that they approximate, mm.
     pub deviation: f64,
 }
 
@@ -55,6 +59,7 @@ pub struct Item {
 pub struct Model {
     pub nodes: Vec<Node>,
     pub items: Vec<Item>,
+    pub palette: Vec<Color>,
     /// Number of shapes that are supposed to be subtracted from the others, which are not there.
     pub num_negative: u32,
 }
@@ -67,10 +72,15 @@ impl Model {
     }
 
     /// Divides the triangles into solids; returns their indices.
-    pub fn add_items(&mut self, triangles: &Triangles, palette: &[Color]) -> Vec<u32> {
+    pub fn add_items(&mut self, triangles: &Triangles) -> Vec<u32> {
         let first = self.items.len() as u32;
-        self.items.extend(divide(triangles).iter().map(|(t, closed)| Item::new(t, *closed, palette)));
+        self.items.extend(divide(triangles).into_iter().map(|(t, closed)| Item::new(t, closed)));
         (first..self.items.len() as u32).collect()
+    }
+
+    /// Finds the faces. This takes much longer than everything else.
+    pub fn recognize(&mut self) {
+        self.items.iter_mut().for_each(|i| i.recognize(&self.palette));
     }
 
     /// Bounding box, mm.
@@ -88,30 +98,26 @@ impl Model {
         (lo, hi)
     }
 
-    /// Largest distance between the triangles and the round faces that they approximate, mm.
+    /// Largest distance between the triangles and the curved surfaces that they approximate, mm.
     pub fn deviation(&self) -> f64 {
         self.items.iter().map(|i| i.deviation).fold(0.0, f64::max)
     }
 }
 
 impl Item {
-    fn new(solid: &Triangles, closed: bool, palette: &[Color]) -> Self {
-        let Triangles { verts, tris, colors, noise } = solid;
-        let faces = recognize(verts, tris, colors, *noise);
+    fn new(triangles: Triangles, closed: bool) -> Self {
+        let used = || triangles.tris.iter().flatten().map(|&v| triangles.verts[v as usize]);
+        let (lo, hi) = (used().fold(D3::INFINITY, D3::min), used().fold(D3::NEG_INFINITY, D3::max));
+        Self { closed, triangles, lo, hi, mesh: Mesh::default(), face_colors: vec![], deviation: 0.0 }
+    }
+
+    fn recognize(&mut self, palette: &[Color]) {
+        let Triangles { verts, tris, colors, noise } = std::mem::take(&mut self.triangles);
+        let faces = recognize(&verts, &tris, &colors, noise);
         let color = |face: &Face| palette.get((colors[face.tris[0] as usize] as usize).wrapping_sub(1));
-        let face_colors = (0..).zip(&faces).filter_map(|(i, f)| Some((i, *color(f)?))).collect();
-        let corners = |t: u32| tris[t as usize].map(|v| verts[v as usize]);
-        let depths = |f: &Face| f.tris.iter().map(|&t| f.surface.depth(corners(t))).fold(0.0, f64::max);
-        let used = || tris.iter().flatten().map(|&v| verts[v as usize]);
-        Self {
-            closed,
-            mesh: Mesh::new(verts, tris, &faces),
-            face_colors,
-            lo: used().fold(D3::INFINITY, D3::min),
-            hi: used().fold(D3::NEG_INFINITY, D3::max),
-            deviation: faces.iter().map(depths).fold(0.0, f64::max),
-            surfaces: faces.into_iter().map(|f| f.surface).collect(),
-        }
+        self.face_colors = (0..).zip(&faces).filter_map(|(i, f)| Some((i, *color(f)?))).collect();
+        self.deviation = faces.iter().map(|f| f.deviation).fold(0.0, f64::max);
+        self.mesh = Mesh::new(&verts, &tris, &faces);
     }
 }
 
@@ -144,31 +150,6 @@ impl Mesh {
         }
         mesh
     }
-}
-
-/// Merges the vertices that are at the same place. Returns the unique ones and the new index of each of the original
-/// ones.
-fn weld(verts: &[D3], tolerance: f64) -> (Vec<D3>, Vec<u32>) {
-    let mut unique: Vec<D3> = vec![];
-    let mut grid: HashMap<[i64; 3], u32> = HashMap::with_capacity(verts.len() / 4);
-    let mut find = |v: D3| {
-        let key = v.to_array().map(|x| (x / tolerance).round() as i64);
-        for d in 0..27 {
-            // The most likely one comes first.
-            let shift = [0, 1, -1];
-            let k = [key[0] + shift[d % 3], key[1] + shift[d / 3 % 3], key[2] + shift[d / 9]];
-            if let Some(&i) = grid.get(&k)
-                && unique[i as usize].distance(v) <= tolerance
-            {
-                return i;
-            }
-        }
-        unique.push(v);
-        grid.insert(key, unique.len() as u32 - 1);
-        unique.len() as u32 - 1
-    };
-    let remap = verts.iter().map(|&v| find(v)).collect();
-    (unique, remap)
 }
 
 /// One of the sides of a triangle: its ends in the ascending order, the triangle, and whether it goes from the first
@@ -233,20 +214,33 @@ struct Shell {
 
 /// Divides the triangles into solids; the second value tells whether it is closed.
 fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
-    let (verts, remap) = weld(&all.verts, WELD.max(3.0 * all.noise));
+    let (verts, remap) = weld(all.verts.iter().copied(), WELD.max(3.0 * all.noise));
+    // Some files have everything twice.
+    let mut known: HashSet<[u32; 3]> = HashSet::with_capacity(all.tris.len());
     let mut colors = vec![];
     let mut tris: Vec<[u32; 3]> = vec![];
     for (i, t) in all.tris.iter().enumerate() {
         let [a, b, c] = t.map(|v| remap[v as usize]);
-        if a != b && b != c && c != a {
+        let first = a.min(b).min(c);
+        let rotated = if first == a {
+            [a, b, c]
+        } else if first == b {
+            [b, c, a]
+        } else {
+            [c, a, b]
+        };
+        if a != b && b != c && c != a && known.insert(rotated) {
             tris.push([a, b, c]);
             colors.push(all.colors.get(i).copied().unwrap_or(0));
         }
     }
-    let mut shells = find_shells(&verts, &tris, &colors);
+    let mut shells = find_shells(&verts, &tris, &colors, all.noise);
+    let area = |s: &Shell| s.tris.iter().map(|t| cross(&verts, *t).length() / 2.0).sum::<f64>();
+    let total: f64 = shells.iter().map(area).sum();
+    let limit = if shells.iter().any(|s| s.closed) { STRAY * total } else { 0.0 };
     shells.retain(|s| {
-        let area: f64 = s.tris.iter().map(|t| cross(&verts, *t).length() / 2.0).sum();
-        area > 0.0 && (!s.closed || s.volume.abs() > MIN_VOLUME * area.powf(1.5))
+        let area = area(s);
+        if s.closed { s.volume.abs() > MIN_VOLUME * area.powf(1.5) } else { area > limit }
     });
     if shells.iter().any(|s| s.lo.distance(s.hi) > DEBRIS) {
         shells.retain(|s| s.lo.distance(s.hi) > DEBRIS);
@@ -312,7 +306,7 @@ fn contains(verts: &[D3], tris: &[[u32; 3]], point: D3) -> bool {
     tris.iter().filter(is_hit).count() % 2 == 1
 }
 
-fn find_shells(verts: &[D3], tris: &[[u32; 3]], colors: &[u32]) -> Vec<Shell> {
+fn find_shells(verts: &[D3], tris: &[[u32; 3]], colors: &[u32], noise: f64) -> Vec<Shell> {
     let mut sides: Vec<Side> = Vec::with_capacity(tris.len() * 3);
     for (i, t) in tris.iter().enumerate() {
         for k in 0..3 {
@@ -377,6 +371,7 @@ fn find_shells(verts: &[D3], tris: &[[u32; 3]], colors: &[u32]) -> Vec<Shell> {
             }
         }
         shell.close(verts, holes);
+        shell.remove_flat(verts, FLAT + noise);
         let origin = verts[shell.tris[0][0] as usize];
         for t in &shell.tris {
             let [a, b, c] = t.map(|v| verts[v as usize]);
@@ -417,6 +412,53 @@ impl Shell {
                 let patch = hole.fill(verts);
                 self.colors.extend(patch.iter().map(|_| color));
                 self.tris.extend(patch);
+            }
+        }
+    }
+}
+
+/// The longest side of a triangle, along with the opposite vertex, unless it is higher than the given limit.
+fn flat_side(verts: &[D3], t: [u32; 3], limit: f64) -> Option<[u32; 3]> {
+    let side = |k: usize| [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+    let length = |[a, b, _]: [u32; 3]| verts[a as usize].distance(verts[b as usize]);
+    let longest = (0..3).map(side).max_by(|p, q| length(*p).total_cmp(&length(*q)))?;
+    (cross(verts, t).length() < limit * length(longest)).then_some(longest)
+}
+
+impl Shell {
+    /// Gets rid of the triangles that have no area, which are there because a vertex is on a side of another triangle. If
+    /// they are left, nothing knows that the triangles on both sides of them are adjacent. So the other triangle is
+    /// divided instead.
+    fn remove_flat(&mut self, verts: &[D3], limit: f64) {
+        let is_flat = |t: &[u32; 3]| flat_side(verts, *t, limit).is_some();
+        let mut queue: Vec<u32> = (0..).zip(&self.tris).filter(|(_, t)| is_flat(t)).map(|(i, _)| i).collect();
+        if queue.is_empty() {
+            return;
+        }
+        let sides = |[a, b, c]: [u32; 3]| [(a, b), (b, c), (c, a)];
+        let mut owners: HashMap<(u32, u32), u32> = HashMap::with_capacity(self.tris.len() * 3);
+        for (i, t) in (0..).zip(&self.tris) {
+            owners.extend(sides(*t).map(|s| (s, i)));
+        }
+        // It may take several steps if many vertices are on the same line, but there is no guarantee that it ends.
+        for _ in 0..20 * queue.len() {
+            let Some(i) = queue.pop() else { break };
+            let Some([a, b, c]) = flat_side(verts, self.tris[i as usize], limit) else { continue };
+            let Some(&other) = owners.get(&(b, a)) else { continue };
+            let Some(&d) = self.tris[other as usize].iter().find(|v| **v != a && **v != b) else { continue };
+            // The edge between them is replaced with the one between the opposite vertices.
+            if c == d || owners.contains_key(&(c, d)) || owners.contains_key(&(d, c)) {
+                continue;
+            }
+            owners.remove(&(a, b));
+            owners.remove(&(b, a));
+            for (index, t) in [(i, [c, a, d]), (other, [d, b, c])] {
+                self.tris[index as usize] = t;
+                self.colors[index as usize] = self.colors[other as usize];
+                owners.extend(sides(t).map(|s| (s, index)));
+                if is_flat(&t) {
+                    queue.insert(0, index);
+                }
             }
         }
     }

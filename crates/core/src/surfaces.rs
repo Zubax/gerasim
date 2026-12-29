@@ -29,6 +29,9 @@ const MIN_PIECES: usize = 6;
 /// Something whose facets are this many times larger than the adjacent ones is a separate face even if it is tangent to
 /// them.
 const DOMINANT: f64 = 6.0;
+/// How many times longer the facets of a round face may be than the adjacent ones to be parts of the same surface that is
+/// curved in two directions.
+const MAX_RATIO: f64 = 2.0;
 /// Same for the width of a flat face.
 const DOMINANT_WIDTH: f64 = 4.0;
 
@@ -57,6 +60,8 @@ pub struct Round {
 pub struct Face {
     pub surface: Surface,
     pub tris: Vec<u32>,
+    /// Largest distance between the triangles and the curved surface that they approximate, mm.
+    pub deviation: f64,
 }
 
 impl Surface {
@@ -68,15 +73,6 @@ impl Surface {
             Self::Round(round) => (round.radius_at(p).abs() > 1.0e-4).then(|| round.normal(p)),
             Self::Other => None,
         }
-    }
-
-    /// Largest distance between a flat triangle and the surface that it approximates, as far as it is known.
-    pub fn depth(&self, triangle: [D3; 3]) -> f64 {
-        let Self::Round(round) = self else { return 0.0 };
-        let [a, b, c] = triangle;
-        // The vertices are on the surface, and these are the farthest from them.
-        let middles = [(a + b + c) / 3.0, (a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0];
-        middles.iter().map(|p| -round.height(*p)).fold(0.0, f64::max)
     }
 }
 
@@ -114,7 +110,32 @@ pub fn recognize(verts: &[D3], tris: &[[u32; 3]], colors: &[u32], noise: f64) ->
         .map(|(round, members)| (Surface::Round(round), members));
     let collect = |members: Vec<u32>| members.iter().flat_map(|&m| facets[m as usize].tris.clone()).collect();
     let all = faces.chain(other_faces(&facets, &owner));
-    all.map(|(surface, members)| Face { surface, tris: collect(members) }).collect()
+    all.map(|(surface, members)| {
+        let deviation = deviation(verts, &facets, &surface, &members);
+        Face { surface, tris: collect(members), deviation }
+    })
+    .collect()
+}
+
+/// The facets are chords, and the angle between two of them is that of an arc of about the same length.
+fn deviation(verts: &[D3], facets: &[Facet], surface: &Surface, members: &[u32]) -> f64 {
+    // Maybe the others are supposed to be angular.
+    let limit = match surface {
+        Surface::Plane(_) => return 0.0,
+        Surface::Round(_) => f64::INFINITY,
+        Surface::Other => 0.1,
+    };
+    let own: HashSet<u32> = members.iter().copied().collect();
+    let mut largest = 0.0;
+    for f in members.iter().map(|&m| &facets[m as usize]) {
+        for &(_, angle, ends) in f.links.iter().filter(|l| own.contains(&l.0)) {
+            let [p, q] = ends.map(|v| verts[v as usize]);
+            let direction = (q - p).normalize_or_zero();
+            let width = |v: &u32| (verts[*v as usize] - p).reject_from_normalized(direction).length();
+            largest = f64::max(largest, f.verts.iter().map(width).fold(0.0, f64::max) * angle.abs() / 8.0);
+        }
+    }
+    largest.min(limit)
 }
 
 fn is_smooth(angle: f64) -> bool {
@@ -175,51 +196,67 @@ fn find_facets(verts: &[D3], tris: &[[u32; 3]], colors: &[u32], tolerance: f64) 
     };
     let mut owner = vec![u32::MAX; tris.len()];
     let mut facets: Vec<Facet> = vec![];
+    // The last facet that the triangle or the vertex has been considered for.
+    let (mut seen, mut used) = (vec![u32::MAX; tris.len()], vec![u32::MAX; verts.len()]);
+    let mut stamp = 0;
     for seed in order {
         if owner[seed as usize] != u32::MAX {
             continue;
         }
-        let id = facets.len() as u32;
-        let normal = crosses[seed as usize].normalize_or(D3::Z);
-        let offset = normal.dot(verts[tris[seed as usize][0] as usize]);
-        owner[seed as usize] = id;
-        let (mut members, mut k) = (vec![seed], 0);
-        while k < members.len() {
-            for &next in &neighbors[members[k] as usize] {
-                let i = next as usize;
-                if owner[i] != u32::MAX || colors[i] != colors[seed as usize] {
-                    continue;
+        let first = tris[seed as usize].map(|v| verts[v as usize]);
+        let mut normal = crosses[seed as usize].normalize_or(D3::Z);
+        let mut center = (first[0] + first[1] + first[2]) / 3.0;
+        let (mut members, mut own) = (vec![seed], tris[seed as usize].to_vec());
+        // The plane of one triangle is not known well enough to tell what is far from it.
+        for _ in 0..8 {
+            let count = members.len();
+            (members, own) = (vec![seed], vec![]);
+            let mut k = 0;
+            while let Some(&t) = members.get(k) {
+                for &v in &tris[t as usize] {
+                    if std::mem::replace(&mut used[v as usize], stamp) != stamp {
+                        own.push(v);
+                    }
                 }
-                let is_thin = height(next) < 4.0 * tolerance;
-                let is_parallel = crosses[i].normalize_or_zero().dot(normal) > FLAT_ANGLE.cos();
-                let is_near =
-                    tris[i].iter().all(|&v| (normal.dot(verts[v as usize]) - offset).abs() < tolerance);
-                if is_near && (is_parallel || is_thin) {
-                    owner[i] = id;
-                    members.push(next);
+                for &next in &neighbors[t as usize] {
+                    let i = next as usize;
+                    if owner[i] != u32::MAX || colors[i] != colors[seed as usize] {
+                        continue;
+                    }
+                    if std::mem::replace(&mut seen[i], stamp) == stamp || next == seed {
+                        continue;
+                    }
+                    let is_parallel = crosses[i].normalize_or_zero().dot(normal) > FLAT_ANGLE.cos();
+                    let is_near =
+                        tris[i].iter().all(|&v| normal.dot(verts[v as usize] - center).abs() < tolerance);
+                    if is_near && (is_parallel || height(next) < 4.0 * tolerance) {
+                        members.push(next);
+                    }
                 }
+                k += 1;
             }
-            k += 1;
+            stamp += 1;
+            if members.len() == count {
+                break;
+            }
+            let sum: D3 = members.iter().map(|&t| crosses[t as usize]).sum();
+            normal = sum.normalize_or(normal);
+            center = own.iter().map(|&v| verts[v as usize]).sum::<D3>() / own.len() as f64;
         }
-        let sum: D3 = members.iter().map(|&t| crosses[t as usize]).sum();
-        let mut own: Vec<u32> = members.iter().flat_map(|&t| tris[t as usize]).collect();
+        let id = facets.len() as u32;
+        members.iter().for_each(|&t| owner[t as usize] = id);
         own.sort_unstable();
-        own.dedup();
-        let normal = sum.normalize_or(normal);
-        let offset = own.iter().map(|&v| normal.dot(verts[v as usize])).sum::<f64>() / own.len() as f64;
-        let (area, color) = (sum.length() / 2.0, colors[seed as usize]);
-        let center = own.iter().map(|&v| verts[v as usize]).sum::<D3>() / own.len() as f64;
         let size = own.iter().map(|&v| verts[v as usize].distance(center)).fold(0.0, f64::max);
         facets.push(Facet {
             normal,
-            offset,
-            area,
+            offset: normal.dot(center),
+            area: members.iter().map(|&t| crosses[t as usize]).sum::<D3>().length() / 2.0,
             perimeter: 0.0,
             center,
             size,
             tris: members,
             verts: own,
-            color,
+            color: colors[seed as usize],
             links: vec![],
         });
     }
@@ -330,19 +367,13 @@ impl<'a> Finder<'a> {
             self.doubtful.extend(shape.map(|shape| (shape, members)));
             return false;
         };
-        // This may be the rest of a face that has been found already.
-        let links = members.iter().flat_map(|&m| &self.facets[m as usize].links);
-        let mut adjacent: Vec<usize> = links.filter_map(|l| self.owner[l.0 as usize]).collect();
-        adjacent.sort_unstable();
-        adjacent.dedup();
-        let is_same = |i: &usize| members.iter().all(|&m| self.is_on(m, &self.faces[*i].0, 1.0));
-        let index = adjacent.into_iter().find(is_same).unwrap_or(self.faces.len());
-        members.iter().for_each(|&m| self.owner[m as usize] = Some(index));
-        match self.faces.get_mut(index) {
-            Some((_, others)) => others.extend(members),
-            None => self.faces.push((shape, members)),
-        }
+        self.push(shape, members);
         true
+    }
+
+    fn push(&mut self, shape: Round, members: Vec<u32>) {
+        members.iter().for_each(|&m| self.owner[m as usize] = Some(self.faces.len()));
+        self.faces.push((shape, members));
     }
 
     fn is_free(&self, facet: u32) -> bool {
@@ -440,7 +471,7 @@ impl<'a> Finder<'a> {
     /// Improves the parameters such that the vertices are on the surface.
     fn fit(&self, members: &[u32], start: Round, is_cone: bool) -> Option<Round> {
         let mut verts: Vec<u32> =
-            members.iter().flat_map(|&m| &self.facets[m as usize].verts).copied().collect();
+            self.largest(members).iter().flat_map(|&m| &self.facets[m as usize].verts).copied().collect();
         verts.sort_unstable();
         verts.dedup();
         let stride = verts.len().div_ceil(500);
@@ -492,22 +523,21 @@ impl<'a> Finder<'a> {
             && self.is_round(&members, &shape)
             && !self.is_continued(&members, &shape)
             && shape.is_curved();
-        if is_found && !is_cone {
-            // A narrow part of a cone is almost a cylinder.
-            let wider = self.fit(&members, shape, true).and_then(|cone| self.extend(&members, cone, true));
-            if let Some((Some(cone), all)) = wider
-                && all.len() > members.len() * 5 / 4
-            {
-                return Some((Some(cone), all));
-            }
-        }
         Some((is_found.then_some(shape), members))
+    }
+
+    /// The facets without the tiny pieces of the adjacent faces that may be near the surface too.
+    fn largest(&self, members: &[u32]) -> Vec<u32> {
+        let area = |m: u32| self.facets[m as usize].area;
+        let limit = 0.05 * members.iter().map(|&m| area(m)).fold(0.0, f64::max);
+        members.iter().copied().filter(|&m| area(m) >= limit).collect()
     }
 
     /// If only a part of another surface is near this one, then its vertices are as far from it as they may be.
     fn is_exact(&self, members: &[u32], shape: &Round) -> bool {
         let tolerance = self.tolerance(shape.radius);
-        let heights = members.iter().flat_map(|&m| self.points(m)).map(|p| shape.height(p).abs());
+        let heights = self.largest(members).into_iter().flat_map(|m| self.points(m));
+        let heights = heights.map(|p| shape.height(p).abs());
         let mut heights: Vec<f64> = heights.collect();
         let count = heights.len();
         // The others are in the middle of the chords.
@@ -547,38 +577,50 @@ impl<'a> Finder<'a> {
 
     /// Several flat faces may touch the same circle too, such as those of a symmetric ridge.
     fn is_round(&self, members: &[u32], shape: &Round) -> bool {
-        if members.len() >= MANY_FACETS {
-            return self.turn(members, shape) > 0.1;
+        let area = |m: u32| self.facets[m as usize].area;
+        let members = self.largest(members);
+        // The facets of a cone meet at its apex, and just a few of them are almost on a cylinder.
+        let mut shared = self.facets[members[0] as usize].verts.clone();
+        shared.retain(|v| members.iter().all(|&m| self.facets[m as usize].verts.contains(v)));
+        if shape.slope == 0.0 && !shared.is_empty() {
+            return false;
         }
         let own: HashSet<u32> = members.iter().copied().collect();
-        // They have to be parallel strips.
+        // They have to be parallel strips. Their tiny irregularities do not count.
         let is_strip = |m: u32| {
-            let links = self.facets[m as usize].links.iter().filter(|l| own.contains(&l.0));
-            links.map(|(.., ends)| ends.map(|v| self.verts[v as usize])).all(|[p, q]| {
-                let direction = (q - p).normalize_or_zero();
-                direction.cross(shape.generator((p + q) / 2.0)).length()
-                    < 0.01 + 4.0 * self.noise / p.distance(q)
+            let f = &self.facets[m as usize];
+            f.links.iter().filter(|l| own.contains(&l.0)).all(|&(.., ends)| {
+                let [p, q] = ends.map(|v| self.verts[v as usize]);
+                let across = (q - p).reject_from_normalized(shape.generator((p + q) / 2.0)).length();
+                across < 0.01 * f.size + 4.0 * self.noise
             })
         };
         let width = |m: u32| {
             let across = |p: D3| (p - shape.point).reject_from_normalized(shape.axis);
-            let points = || self.points(m).map(across);
+            // There is no direction at the apex.
+            let points = || self.points(m).map(across).filter(|p| p.length() > 1.0e-3 * shape.radius);
             points().flat_map(|p| points().map(move |q| p.angle_between(q))).fold(0.0, f64::max)
         };
         let mut widths: Vec<f64> = members.iter().map(|&m| width(m)).collect();
         widths.sort_by(f64::total_cmp);
-        // The ones at the ends may have been cut off by something.
-        let step = widths[widths.len() - 1];
-        let equal = widths.iter().filter(|w| **w > 0.95 * step).count();
+        let step = widths[widths.len() / 2];
+        // None of them is an adjacent flat face.
+        let is_uniform = widths[widths.len() - 1] < 3.0 * step;
+        if members.len() >= MANY_FACETS {
+            return is_uniform && self.turn(&members, shape) > 0.1;
+        }
+        // The ones at the ends may have been cut off by something, and some may include tiny pieces of the adjacent faces.
+        let error = 0.05 * step + 4.0 * self.noise / shape.radius;
+        let equal = widths.iter().filter(|w| (**w - step).abs() < error).count();
+        let is_uniform = is_uniform && members.len() - equal <= (members.len() / 3).max(2);
         // The most curved parts of an ellipse are like that too, but then the surface goes on in the same way.
         let sides = members.iter().flat_map(|&m| &self.facets[m as usize].links);
         let sides = sides.filter(|l| !own.contains(&l.0) && self.is_side(l.2, shape));
         let is_similar = |l: &&(u32, f64, [u32; 2])| {
-            let size = |f: u32| self.facets[f as usize].area;
-            is_smooth(l.1) && l.1.abs() > 0.7 * step && size(l.0) < 3.0 * size(members[0])
+            is_smooth(l.1) && l.1.abs() > 0.7 * step && area(l.0) < 3.0 * area(members[0])
         };
         let fewest = if sides.filter(is_similar).count() > 1 { 2 * MIN_FACETS } else { MIN_FACETS };
-        equal >= fewest && equal + 2 >= members.len() && members.iter().all(|&m| is_strip(m))
+        is_uniform && equal >= fewest && members.iter().all(|&m| is_strip(m))
     }
 
     /// Finds a cylinder given two of its facets.
@@ -588,7 +630,15 @@ impl<'a> Finder<'a> {
         // They meet along a line that is parallel to the axis.
         let axis = (self.verts[ends[1] as usize] - self.verts[ends[0] as usize]).try_normalize()?;
         let across = f.normal.cross(g.normal).try_normalize()?;
-        if across.dot(axis).abs() < 0.999 {
+        // At least one of them has another strip on the other side.
+        let is_strip = |l: &&(u32, f64, [u32; 2])| {
+            let [p, q] = l.2.map(|v| self.verts[v as usize]);
+            l.0 != a
+                && l.0 != b
+                && is_smooth(l.1)
+                && (q - p).cross(axis).length() < 0.02 * p.distance(q) + 4.0 * self.noise
+        };
+        if across.dot(axis).abs() < 0.999 || !f.links.iter().chain(&g.links).any(|l| is_strip(&l)) {
             return None;
         }
         self.extend(&[a, b], self.circle(&[a, b], axis)?, false)
@@ -637,27 +687,20 @@ impl<'a> Finder<'a> {
         let area: f64 = facets().map(|f| f.area).sum();
         let mean = facets().map(|f| f.normal * f.area).sum::<D3>() / area;
         let spread = facets().map(|f| product(f.normal - mean) * f.area).fold(DMat3::ZERO, |a, b| a + b);
-        let [flat, _, turn] = eigenvectors(spread);
+        let axis = smallest_eigenvector(spread);
         // The planes of the facets pass near the apex, and their normals make about the same angle with the axis.
         let origin = self.points(members[0]).next()?;
         let matrix = facets().map(|f| product(f.normal) * f.area).fold(DMat3::ZERO, |a, b| a + b);
         let right = facets().map(|f| f.normal * f.area * (f.offset - f.normal.dot(origin))).sum::<D3>();
         let apex = origin + matrix.inverse() * right;
-        let cone = || {
-            let center = members.iter().flat_map(|&m| self.points(m)).sum::<D3>()
-                / facets().map(|f| f.verts.len()).sum::<usize>() as f64;
-            let along = (center - apex).dot(flat);
-            let radius = (center - apex).reject_from_normalized(flat).length();
-            let shape =
-                Round { point: apex + flat * along, axis: flat, radius, slope: radius / along, hole: false };
-            (apex.is_finite() && shape.slope.is_finite()).then_some(shape)
-        };
-        let cylinder = || self.circle(members, turn.cross(mean).try_normalize()?);
-        let start = [cone(), cylinder()].into_iter().flatten();
-        let mut found =
-            start.filter_map(|s| self.extend(members, self.fit(members, s, true)?, true)).peekable();
-        let first = found.peek().cloned();
-        found.find(|(shape, _)| shape.is_some()).or(first)
+        let center = facets().map(|f| f.center).sum::<D3>() / members.len() as f64;
+        let along = (center - apex).dot(axis);
+        let radius = (center - apex).reject_from_normalized(axis).length();
+        let start = Round { point: apex + axis * along, axis, radius, slope: radius / along, hole: false };
+        if !apex.is_finite() || !start.slope.is_finite() {
+            return None;
+        }
+        self.extend(members, self.fit(members, start, true)?, true)
     }
 
     /// Adds the round faces that continue smoothly beyond their ends with facets of about the same size unless they are
@@ -667,8 +710,7 @@ impl<'a> Finder<'a> {
         doubtful.sort_by_key(|(_, members)| std::cmp::Reverse(members.len()));
         for (shape, members) in doubtful {
             if members.iter().all(|&m| self.is_free(m)) {
-                members.iter().for_each(|&m| self.owner[m as usize] = Some(self.faces.len()));
-                self.faces.push((shape, members));
+                self.push(shape, members);
             }
         }
         let ends: Vec<Ends> = self.faces.iter().map(|(shape, members)| self.ends(members, shape)).collect();
@@ -705,8 +747,8 @@ impl<'a> Finder<'a> {
         // Everything, and only what is smooth, for each of the ends.
         let (mut total, mut smooth) = ([0.0; 2], [0.0; 2]);
         let (mut convex, mut concave) = (0.0, 0.0);
-        for f in members.iter().map(|&m| &self.facets[m as usize]) {
-            for &(next, angle, ends) in f.links.iter().filter(|l| !own.contains(&l.0)) {
+        for &m in members {
+            for &(next, angle, ends) in self.facets[m as usize].links.iter().filter(|l| !own.contains(&l.0)) {
                 let [p, q] = ends.map(|v| self.verts[v as usize]);
                 let middle = (p + q) / 2.0;
                 // It is tangent to whatever is adjacent to its straight sides.
@@ -721,8 +763,14 @@ impl<'a> Finder<'a> {
                 }
                 smooth[end] += length;
                 *if angle > 0.0 { &mut convex } else { &mut concave } += length;
-                let ratio = self.facets[next as usize].area / f.area;
-                if ratio < DOMINANT && ratio * DOMINANT > 1.0 {
+                let direction = (q - p).normalize_or_zero();
+                let reach = |f: u32| {
+                    self.points(f)
+                        .map(|v| (v - p).reject_from_normalized(direction).length())
+                        .fold(0.0, f64::max)
+                };
+                let area = |f: u32| self.facets[f as usize].area;
+                if area(next) < DOMINANT * area(m) && reach(next) * MAX_RATIO > reach(m) {
                     similar.push((next, length));
                 }
             }
@@ -808,7 +856,9 @@ fn fit_round(points: &[D3], start: Round, is_cone: bool) -> Option<Round> {
         let found = cost(&next);
         if found < best {
             // Weak damping is what lets it follow the parameters that have little effect on so few points.
-            let is_done = damping <= MIN_DAMPING && best - found < 1.0e-3 * best;
+            // Otherwise, there is no such surface.
+            let is_settled = damping <= MIN_DAMPING || found > 1.0e-8 * points.len() as f64;
+            let is_done = is_settled && best - found < 1.0e-3 * best;
             (shape, best) = (next, found);
             damping = (damping * 0.1).max(MIN_DAMPING);
             // This is much less than any rounding errors.
@@ -864,8 +914,8 @@ fn fit_circle(points: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
     Some(([mean[0] + x, mean[1] + y], (zz / n + x * x + y * y).sqrt()))
 }
 
-/// Eigenvectors of a symmetric matrix from the smallest one to the largest one, by the method of Jacobi.
-fn eigenvectors(m: DMat3) -> [D3; 3] {
+/// Of a symmetric matrix, by the method of Jacobi.
+fn smallest_eigenvector(m: DMat3) -> D3 {
     let mut a = m.to_cols_array_2d();
     let mut v = DMat3::IDENTITY.to_cols_array_2d();
     for _ in 0..16 {
@@ -888,9 +938,8 @@ fn eigenvectors(m: DMat3) -> [D3; 3] {
             }
         }
     }
-    let mut order = [0, 1, 2];
-    order.sort_by(|&i, &j| a[i][i].total_cmp(&a[j][j]));
-    order.map(|k| D3::new(v[0][k], v[1][k], v[2][k]).normalize_or(D3::Z))
+    let k = (0..3).min_by(|&i, &j| a[i][i].total_cmp(&a[j][j])).unwrap();
+    D3::new(v[0][k], v[1][k], v[2][k]).normalize_or(D3::Z)
 }
 
 /// Joins the facets that are neither on a cylinder nor on a cone if they make a smooth surface.
