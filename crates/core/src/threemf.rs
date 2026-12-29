@@ -275,24 +275,38 @@ impl Reader3mf {
             object.name = name;
         }
         let (mut parts, mut added) = (vec![], vec![]);
-        for note in notes {
-            let name = Some(note.name).filter(|n| !n.is_empty());
-            if let Some((first, last)) = note.triangles {
-                let all = &object.triangles;
-                let Some(tris) = all.tris.get(first..=last) else { return };
-                let triangles = Triangles {
-                    verts: all.verts.clone(),
-                    tris: tris.to_vec(),
-                    colors: all.colors[first..=last].to_vec(),
-                    noise: all.noise,
-                };
-                let part = Object { name: name.unwrap_or_default(), triangles, ..Default::default() };
-                parts.push((part, note.role));
-            } else {
-                for component in object.components.iter_mut().filter(|c| Some(c.object.1) == note.component) {
-                    (component.name, component.role) = (name.clone(), note.role);
-                }
+        // There may be several components with the same shape, whose notes are in the same order.
+        let mut counts: HashMap<u32, usize> = HashMap::new();
+        for component in &mut object.components {
+            let id = component.object.1;
+            let own: Vec<&Note> = notes.iter().filter(|n| n.component == Some(id)).collect();
+            let count = counts.entry(id).or_default();
+            if let Some(note) = own.get(*count).or(own.last()) {
+                component.name = Some(note.name.clone()).filter(|n| !n.is_empty());
+                component.role = note.role;
             }
+            *count += 1;
+        }
+        for note in notes {
+            let Some((first, last)) = note.triangles else { continue };
+            let all = &object.triangles;
+            let Some(tris) = all.tris.get(first..=last) else { return };
+            // Only take the vertices that it needs.
+            let mut indices: HashMap<u32, u32> = HashMap::new();
+            let mut triangles = Triangles {
+                colors: all.colors[first..=last].to_vec(),
+                noise: all.noise,
+                ..Default::default()
+            };
+            for t in tris {
+                triangles.tris.push(t.map(|v| {
+                    *indices.entry(v).or_insert_with(|| {
+                        triangles.verts.push(all.verts[v as usize]);
+                        triangles.verts.len() as u32 - 1
+                    })
+                }));
+            }
+            parts.push((Object { name: note.name, triangles, ..Default::default() }, note.role));
         }
         // There is nothing to divide otherwise.
         if parts.len() > 1 {

@@ -61,6 +61,10 @@ const rounded = (shape: ShapeHandle, round: (shape: ShapeHandle, edges: ShapeHan
   round(shape, edges(shape).filter((e) => cad.curveType(e) === "circle"));
 /** The tessellation is remembered by the kernel, so the shapes have to be made again every time. */
 const shapes: Record<string, [string, () => ShapeHandle]> = {
+  "a tapered shaft": ["1 cone, 2 plane, 1 r5.00", () => cad.fuse(cad.makeCylinder(5, 5), cad.translate(cad.makeCone(5, 4, 5), 0, 0, 5))],
+  "a taper between cylinders": ["1 cone, 2 plane, 1 r4.00, 1 r5.00", () =>
+    cad.fuse(cad.fuse(cad.makeCylinder(5, 5), cad.translate(cad.makeCone(5, 4, 5), 0, 0, 5)), cad.translate(cad.makeCylinder(4, 5), 0, 0, 10))],
+  "a pointed shaft": ["1 cone, 1 plane, 1 r3.00", () => cad.fuse(cad.makeCylinder(3, 10), cad.translate(cad.makeCone(3, 0, 12), 0, 0, 10))],
   "a box": ["6 plane", cube],
   "a cylinder": ["2 plane, 1 r5.00", () => cad.makeCylinder(5, 10)],
   "a thin cylinder": ["2 plane, 1 r0.50", () => cad.makeCylinder(0.5, 30)],
@@ -128,6 +132,19 @@ const clipped = polygon(24, 5).flatMap((p, i, all) => {
   const middle = p[0] < limit !== q[0] < limit ? [[limit, p[1] + ((q[1] - p[1]) * (limit - p[0])) / (q[0] - p[0])] as [number, number]] : [];
   return [...(p[0] < limit ? [p] : []), ...middle];
 });
+const hollow = [...box, ...inverted(prism(square.map(([x, y]) => [x / 2 + 2, y / 2 + 2]), 5, [0, 0, 2]))];
+const circle = polygon(48, 5);
+const cone = circle.flatMap(([x, y], i): Vec3[][] => {
+  const [u, v] = circle[(i + 1) % circle.length]!;
+  return [[[x, y, 0], [u, v, 0], [0, 0, 10]], [[0, 0, 0], [u, v, 0], [x, y, 0]]];
+});
+const tube = [...prism(circle, 50), ...inverted(prism(circle.map(([x, y]) => [0.8 * x, 0.8 * y]), 50))].filter((t) => t.some((p) => p[2] !== t[0]![2]));
+const annulus = circle.flatMap(([x, y], i): Vec3[][] => {
+  const [u, v] = circle[(i + 1) % circle.length]!;
+  return [[[x, y, 0], [0.8 * u, 0.8 * v, 0], [u, v, 0]], [[x, y, 0], [0.8 * x, 0.8 * y, 0], [0.8 * u, 0.8 * v, 0]]];
+});
+const raised = inverted(annulus).map((t) => t.map(([x, y]): Vec3 => [x!, y!, 50]));
+const corner: [number, number][] = [[0, 0], [10, 0], [10, 5], [5, 5], [5, 10], [0, 10]];
 const summary = ({ info, meshes, volumes }: Loaded) =>
   meshes.map((mesh, i) => `${info.items[i]!.solid ? "solid" : "surface"} ${describe(mesh)}, ${volumes[i]!.toFixed(0)} mm³`).join(" and ");
 for (const [name, triangles, expected] of [
@@ -136,12 +153,19 @@ for (const [name, triangles, expected] of [
   ["a box that is inside out", inverted(box), "solid 6 plane, 1000 mm³"],
   ["a box with triangles in different directions", box.map((t, i) => (i % 3 ? t : inverted([t])[0]!)), "solid 6 plane, 1000 mm³"],
   ["a box without a side", box.filter((t) => t.some((p) => p[2] === 0)), "surface"],
-  ["a box with a cavity", [...box, ...inverted(prism(square.map(([x, y]) => [x / 2 + 2, y / 2 + 2]), 5, [0, 0, 2]))], "solid 12 plane, 875 mm³"],
+  ["a box with a cavity", hollow, "solid 12 plane, 875 mm³"],
+  ["the same if one of the triangles is inside out", [inverted([hollow[0]!])[0]!, ...hollow.slice(1)], "solid 12 plane, 875 mm³"],
+  ["the same if everything is inside out", inverted(hollow), "solid 12 plane, 875 mm³"],
+  ["a tube", [...tube, ...annulus, ...raised], "solid 2 plane, 1 r4.00, 1 r5.00, 1410 mm³"],
+  ["a tube without an end", [...tube, ...annulus], "surface"],
+  ["a concave hole", prism(corner, 40).filter((t) => t.some((p) => p[2] !== 40)), "solid 8 plane, 3000 mm³"],
+  ["a pointed cone", cone, "solid 1 cone, 1 plane, 261 mm³"],
+  ["an ellipse", prism(polygon(120, 5).map(([x, y]) => [1.5 * x, y]), 10), "solid 1 other, 2 plane, 1178 mm³"],
   ["a box in the cavity of another one", [...box, ...inverted(prism(square.map(([x, y]) => [x / 2 + 2, y / 2 + 2]), 5, [0, 0, 2])), ...prism(square.map(([x, y]) => [x / 5 + 3, y / 5 + 3]), 2, [0, 0, 3])], "solid 12 plane, 875 mm³ and solid 6 plane, 8 mm³"],
   ["boxes with a common side", [...box, ...prism(square, 5, [0, 0, 10])], "solid 6 plane, 1000 mm³ and solid 6 plane, 500 mm³"],
   ["boxes with a common edge", [...box, ...prism(square, 10, [10, 10, 0])], "solid 6 plane, 1000 mm³ and solid 6 plane, 1000 mm³"],
   ["a hexagon", prism(polygon(6, 5), 10), "solid 8 plane, 650 mm³"],
-  ["an octagon", prism(polygon(8, 5), 10), "solid 10 plane, 707 mm³"],
+  ["a decagon", prism(polygon(10, 5), 10), "solid 12 plane, 735 mm³"],
   ["a polygon with 12 sides", prism(polygon(12, 5), 10), "solid 2 plane, 1 r5.00, 750 mm³"],
   ["a cylinder that is cut across its facets", prism(clipped, 10), "solid 3 plane, 1 r5.00, 600 mm³"],
   ["a shallow ridge", prism([[0, 0], [20, 0], [20, 5], [14, 7], [6, 7], [0, 5]], 10), "solid 8 plane, 1280 mm³"],
@@ -231,6 +255,19 @@ const sliced = read(zip({ "3D/3dmodel.model": parts, "Metadata/model_settings.co
 const names = sliced.info.nodes.map(({ name, items }) => `${name}: ${items}`).join("; ");
 check(names === "Case: ; Shell: 0; Row: ; First: 1; Third: 2", `the parts: ${names}`);
 check(sliced.file.num_negative() === 2, `${sliced.file.num_negative()} negative volumes`);
+
+// Several parts may have the same shape.
+const twins = read(
+  zip({
+    "3D/3dmodel.model": model(
+      `<object id="1">${meshOf(rod)}</object><object id="2"><components><component objectid="1"/><component objectid="1" transform="1 0 0 0 1 0 0 0 1 5 0 0"/></components></object>`,
+      '<item objectid="2"/>',
+    ),
+    "Metadata/model_settings.config": `<config><object id="2">${note("1", "Pin", "normal_part")}${note("1", "Hole", "negative_part")}</object></config>`,
+  }),
+  false,
+);
+check(twins.info.nodes.at(-1)!.name === "Pin" && twins.file.num_negative() === 1, "each of the parts of the same shape has its own role");
 
 for (const [files, expected] of [
   [{ "3D/3dmodel.model": model("", "") }, "there are no triangles in the file"],

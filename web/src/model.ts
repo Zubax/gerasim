@@ -115,7 +115,7 @@ export function fitSurface(mesh: ItemMesh, face: number): Surface {
     const radii = vertices.map((i) => Math.hypot(...cross(subtract(point(i), origin), direction)));
     const radius = Math.max(...radii);
     // If the mesh has not been made by the CAD kernel, then some of the vertices may be in the middle of a chord.
-    const isCylinder = Math.abs(slope) < 1e-5 || radii.every((r) => radius - r < 2e-3 + 2e-5 * radius);
+    const isCylinder = Math.abs(slope) < 1e-5 || (Math.abs(slope) < 1e-3 && radii.every((r) => radius - r < 2e-3 + 2e-5 * radius));
     return { kind: "axis", point: origin, direction, ...(isCylinder && { radius }) };
   }
   return other;

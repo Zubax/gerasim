@@ -11,8 +11,8 @@ use glam::DMat3;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Facets that make a larger angle than this with each other belong to different faces, rad. Regular polygons with up to
-/// eight sides are not round.
-const MAX_STEP: f64 = 0.72;
+/// ten sides are not round. The contacts and the edges are treated in the same way, see `SMOOTH_ANGLE` and `CORNER_ANGLE`.
+const MAX_STEP: f64 = 0.6;
 /// Same for the surfaces that are neither flat nor round.
 const MAX_BEND: f64 = 0.5;
 /// Facets that make a smaller angle than this are parts of the same plane if their vertices agree, rad.
@@ -86,6 +86,9 @@ struct Facet {
     offset: f64,
     area: f64,
     perimeter: f64,
+    /// Mean of the vertices, and the distance to the farthest one.
+    center: D3,
+    size: f64,
     tris: Vec<u32>,
     verts: Vec<u32>,
     color: u32,
@@ -103,8 +106,12 @@ pub fn recognize(verts: &[D3], tris: &[[u32; 3]], colors: &[u32], noise: f64) ->
         finder.find_cylinders();
         finder.find_others();
     }
+    finder.add_doubtful();
     let Finder { faces, owner, .. } = finder;
-    let faces = faces.into_iter().map(|(round, members)| (Surface::Round(round), members));
+    let faces = faces
+        .into_iter()
+        .filter(|(_, members)| !members.is_empty())
+        .map(|(round, members)| (Surface::Round(round), members));
     let collect = |members: Vec<u32>| members.iter().flat_map(|&m| facets[m as usize].tris.clone()).collect();
     let all = faces.chain(other_faces(&facets, &owner));
     all.map(|(surface, members)| Face { surface, tris: collect(members) }).collect()
@@ -201,11 +208,15 @@ fn find_facets(verts: &[D3], tris: &[[u32; 3]], colors: &[u32], tolerance: f64) 
         let normal = sum.normalize_or(normal);
         let offset = own.iter().map(|&v| normal.dot(verts[v as usize])).sum::<f64>() / own.len() as f64;
         let (area, color) = (sum.length() / 2.0, colors[seed as usize]);
+        let center = own.iter().map(|&v| verts[v as usize]).sum::<D3>() / own.len() as f64;
+        let size = own.iter().map(|&v| verts[v as usize].distance(center)).fold(0.0, f64::max);
         facets.push(Facet {
             normal,
             offset,
             area,
             perimeter: 0.0,
+            center,
+            size,
             tris: members,
             verts: own,
             color,
@@ -278,8 +289,27 @@ struct Finder<'a> {
     /// Round faces that have been found, and their indices for each of the facets.
     faces: Vec<(Round, Vec<u32>)>,
     owner: Vec<Option<usize>>,
+    /// The ones that may be parts of something curved in two directions.
+    doubtful: Vec<(Round, Vec<u32>)>,
     /// Facets that seemed to be on a round face, but they were not.
     tried: Vec<bool>,
+}
+
+/// What is beyond the ends of a round face.
+struct Ends {
+    /// Both of them are smooth.
+    is_blended: bool,
+    /// The adjacent facets of about the same size with smooth edges in between, and the lengths of these edges.
+    similar: Vec<(u32, f64)>,
+    /// Length of all of the edges at the ends.
+    length: f64,
+}
+
+impl Ends {
+    /// Whether it may continue there.
+    fn is_similar(&self) -> bool {
+        self.similar.iter().map(|(_, length)| length).sum::<f64>() > 0.3 * self.length
+    }
 }
 
 /// A round face, or the facets that are not worth trying again if there is no surface.
@@ -288,13 +318,16 @@ type Found = Option<(Option<Round>, Vec<u32>)>;
 impl<'a> Finder<'a> {
     fn new(verts: &'a [D3], facets: &'a [Facet], noise: f64) -> Self {
         let (owner, tried) = (vec![None; facets.len()], vec![false; facets.len()]);
-        Self { verts, facets, noise, roughness: 1.0, faces: vec![], owner, tried }
+        Self { verts, facets, noise, roughness: 1.0, faces: vec![], owner, doubtful: vec![], tried }
     }
 
     fn add(&mut self, found: Found) -> bool {
         let Some((shape, members)) = found else { return false };
-        let Some(shape) = shape else {
+        // The adjacent faces may not be known yet, so come back to it later if they matter.
+        let is_sure = |shape: &Round| !self.ends(&members, shape).is_similar();
+        let Some(shape) = shape.filter(is_sure) else {
             members.iter().for_each(|&m| self.tried[m as usize] = true);
+            self.doubtful.extend(shape.map(|shape| (shape, members)));
             return false;
         };
         // This may be the rest of a face that has been found already.
@@ -383,7 +416,7 @@ impl<'a> Finder<'a> {
     /// of the facets have been found.
     fn is_on(&self, facet: u32, shape: &Round, slack: f64) -> bool {
         let f = &self.facets[facet as usize];
-        let center = self.points(facet).sum::<D3>() / f.verts.len() as f64;
+        let Facet { center, size, .. } = *f;
         let tolerance = self.tolerance(shape.radius_at(center).abs()) * slack;
         let depth = shape.depth(center) + tolerance;
         let heights = || self.points(facet).map(|p| shape.height(p));
@@ -392,7 +425,6 @@ impl<'a> Finder<'a> {
             return false;
         }
         let facing = shape.normal(center).dot(f.normal);
-        let size = self.points(facet).map(|p| p.distance(center)).fold(0.0, f64::max);
         let count = heights().filter(|h| *h > -tolerance).count();
         if count == f.verts.len() {
             // The narrow ones may be tilted a lot.
@@ -432,8 +464,8 @@ impl<'a> Finder<'a> {
 
     /// Finds the rest of a round face.
     fn extend(&self, seeds: &[u32], start: Round, is_cone: bool) -> Found {
-        let center = self.points(seeds[0]).sum::<D3>() / self.facets[seeds[0] as usize].verts.len() as f64;
-        let is_inward = start.normal(center).dot(self.facets[seeds[0] as usize].normal) < 0.0;
+        let f = &self.facets[seeds[0] as usize];
+        let is_inward = start.normal(f.center).dot(f.normal) < 0.0;
         let start = Round { hole: start.hole != is_inward, ..start };
         let grow = |shape: &Round, slack: f64, limit: usize| {
             let is_valid = seeds.iter().all(|&m| self.is_on(m, shape, slack));
@@ -458,7 +490,7 @@ impl<'a> Finder<'a> {
         }
         let is_found = self.is_exact(&members, &shape)
             && self.is_round(&members, &shape)
-            && !self.is_blended(&members, &shape)
+            && !self.is_continued(&members, &shape)
             && shape.is_curved();
         if is_found && !is_cone {
             // A narrow part of a cone is almost a cylinder.
@@ -476,10 +508,41 @@ impl<'a> Finder<'a> {
     fn is_exact(&self, members: &[u32], shape: &Round) -> bool {
         let tolerance = self.tolerance(shape.radius);
         let heights = members.iter().flat_map(|&m| self.points(m)).map(|p| shape.height(p).abs());
-        let mut heights: Vec<f64> = heights.filter(|h| *h < tolerance).collect();
+        let mut heights: Vec<f64> = heights.collect();
+        let count = heights.len();
+        // The others are in the middle of the chords.
+        heights.retain(|h| *h < tolerance);
         let middle = heights.len() / 2;
-        !heights.is_empty()
+        heights.len() > count / 2
             && *heights.select_nth_unstable_by(middle, f64::total_cmp).1 < 0.15 * tolerance + 1.5 * self.noise
+    }
+
+    /// Whether the facets beyond the straight sides gradually depart from the surface, so it is only an approximation of
+    /// another one, such as an elliptical cylinder.
+    fn is_continued(&self, members: &[u32], shape: &Round) -> bool {
+        const SLACK: f64 = 8.0;
+        let tolerance = SLACK * self.tolerance(shape.radius);
+        let is_near =
+            |f: u32| self.points(f).all(|p| shape.height(p).abs() < tolerance) && self.is_on(f, shape, SLACK);
+        let mut seen: HashSet<u32> = members.iter().copied().collect();
+        let mut all = members.to_vec();
+        let mut k = 0;
+        while let Some(&m) = all.get(k) {
+            for &(next, _, ends) in &self.facets[m as usize].links {
+                if self.is_side(ends, shape) && !seen.contains(&next) && is_near(next) {
+                    seen.insert(next);
+                    all.push(next);
+                }
+            }
+            k += 1;
+        }
+        all.len() > members.len() * 9 / 8 + 4
+    }
+
+    /// Whether an edge goes along the surface rather than around it.
+    fn is_side(&self, ends: [u32; 2], shape: &Round) -> bool {
+        let [p, q] = ends.map(|v| self.verts[v as usize]);
+        (q - p).angle_between(shape.generator((p + q) / 2.0)).sin().abs() < 0.5
     }
 
     /// Several flat faces may touch the same circle too, such as those of a symmetric ridge.
@@ -505,11 +568,17 @@ impl<'a> Finder<'a> {
         let mut widths: Vec<f64> = members.iter().map(|&m| width(m)).collect();
         widths.sort_by(f64::total_cmp);
         // The ones at the ends may have been cut off by something.
-        let equal = widths.iter().filter(|w| **w > 0.95 * widths[widths.len() - 1]).count();
-        members.len() >= MIN_FACETS
-            && equal + 2 >= members.len()
-            && equal >= MIN_FACETS
-            && members.iter().all(|&m| is_strip(m))
+        let step = widths[widths.len() - 1];
+        let equal = widths.iter().filter(|w| **w > 0.95 * step).count();
+        // The most curved parts of an ellipse are like that too, but then the surface goes on in the same way.
+        let sides = members.iter().flat_map(|&m| &self.facets[m as usize].links);
+        let sides = sides.filter(|l| !own.contains(&l.0) && self.is_side(l.2, shape));
+        let is_similar = |l: &&(u32, f64, [u32; 2])| {
+            let size = |f: u32| self.facets[f as usize].area;
+            is_smooth(l.1) && l.1.abs() > 0.7 * step && size(l.0) < 3.0 * size(members[0])
+        };
+        let fewest = if sides.filter(is_similar).count() > 1 { 2 * MIN_FACETS } else { MIN_FACETS };
+        equal >= fewest && equal + 2 >= members.len() && members.iter().all(|&m| is_strip(m))
     }
 
     /// Finds a cylinder given two of its facets.
@@ -591,26 +660,79 @@ impl<'a> Finder<'a> {
         found.find(|(shape, _)| shape.is_some()).or(first)
     }
 
-    /// Whether a round face continues smoothly beyond its ends with facets of about the same size, so it is a part of
-    /// something that is curved in two directions. The bands of a sphere or a torus are cones.
-    fn is_blended(&self, members: &[u32], shape: &Round) -> bool {
+    /// Adds the round faces that continue smoothly beyond their ends with facets of about the same size unless they are
+    /// parts of something that is curved in two directions. For example, the bands of a sphere or a torus are cones.
+    fn add_doubtful(&mut self) {
+        let mut doubtful = std::mem::take(&mut self.doubtful);
+        doubtful.sort_by_key(|(_, members)| std::cmp::Reverse(members.len()));
+        for (shape, members) in doubtful {
+            if members.iter().all(|&m| self.is_free(m)) {
+                members.iter().for_each(|&m| self.owner[m as usize] = Some(self.faces.len()));
+                self.faces.push((shape, members));
+            }
+        }
+        let ends: Vec<Ends> = self.faces.iter().map(|(shape, members)| self.ends(members, shape)).collect();
+        let mut is_removed: Vec<bool> = ends.iter().map(|e| e.is_blended).collect();
+        // If only one of the ends is like that, it depends on what is there.
+        loop {
+            let is_lost = |i: usize| {
+                let is_face = |f: &u32| self.owner[*f as usize].is_some_and(|o| !is_removed[o]);
+                let known: f64 = ends[i].similar.iter().filter(|(f, _)| is_face(f)).map(|(_, l)| l).sum();
+                let all: f64 = ends[i].similar.iter().map(|(_, l)| l).sum();
+                ends[i].is_similar() && known < 0.5 * all
+            };
+            let lost: Vec<usize> = (0..ends.len()).filter(|&i| !is_removed[i] && is_lost(i)).collect();
+            if lost.is_empty() {
+                break;
+            }
+            lost.into_iter().for_each(|i| is_removed[i] = true);
+        }
+        for owner in &mut self.owner {
+            *owner = owner.filter(|o| !is_removed[*o]);
+        }
+        for ((_, members), is_removed) in self.faces.iter_mut().zip(is_removed) {
+            if is_removed {
+                members.clear();
+            }
+        }
+    }
+
+    fn ends(&self, members: &[u32], shape: &Round) -> Ends {
         let own: HashSet<u32> = members.iter().copied().collect();
-        let (mut total, mut smooth) = (0.0, 0.0);
+        let center =
+            members.iter().map(|&m| self.facets[m as usize].center).sum::<D3>() / members.len() as f64;
+        let mut similar = vec![];
+        // Everything, and only what is smooth, for each of the ends.
+        let (mut total, mut smooth) = ([0.0; 2], [0.0; 2]);
+        let (mut convex, mut concave) = (0.0, 0.0);
         for f in members.iter().map(|&m| &self.facets[m as usize]) {
             for &(next, angle, ends) in f.links.iter().filter(|l| !own.contains(&l.0)) {
                 let [p, q] = ends.map(|v| self.verts[v as usize]);
+                let middle = (p + q) / 2.0;
                 // It is tangent to whatever is adjacent to its straight sides.
-                let straight = shape.generator((p + q) / 2.0);
-                if (q - p).angle_between(straight).sin().abs() < 0.5 {
+                if self.is_side(ends, shape) {
                     continue;
                 }
+                let length = p.distance(q);
+                let end = ((middle - center).dot(shape.axis) > 0.0) as usize;
+                total[end] += length;
+                if angle.abs() > MAX_BEND {
+                    continue;
+                }
+                smooth[end] += length;
+                *if angle > 0.0 { &mut convex } else { &mut concave } += length;
                 let ratio = self.facets[next as usize].area / f.area;
-                let is_similar = ratio < DOMINANT && ratio * DOMINANT > 1.0;
-                total += p.distance(q);
-                smooth += if is_similar && angle.abs() < MAX_BEND { p.distance(q) } else { 0.0 };
+                if ratio < DOMINANT && ratio * DOMINANT > 1.0 {
+                    similar.push((next, length));
+                }
             }
         }
-        smooth > 0.3 * total
+        let length = total[0] + total[1];
+        let is_smooth = (0..2).all(|k| total[k] > 0.2 * length && smooth[k] > 0.6 * total[k]);
+        // A cone between two cylinders is bent in different directions at its ends.
+        let is_step = f64::min(convex, concave) > 0.1 * (convex + concave);
+        let ends = Ends { is_blended: false, similar, length };
+        Ends { is_blended: is_smooth && !is_step && ends.is_similar(), ..ends }
     }
 
     /// The angle about the axis between the outermost vertices.

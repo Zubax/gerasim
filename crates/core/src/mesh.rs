@@ -4,7 +4,7 @@
 use crate::geom::D3;
 use crate::step::{Color, Node};
 use crate::surfaces::{Face, Surface, recognize};
-use glam::DMat4;
+use glam::{DMat4, DVec2};
 use std::collections::{BTreeMap, HashMap};
 
 /// Vertices closer than this are the same, mm.
@@ -252,10 +252,10 @@ fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
         shells.retain(|s| s.lo.distance(s.hi) > DEBRIS);
     }
 
-    // The cavities are inside out. They belong to the smallest solids that they are in.
-    let hosts: Vec<Option<usize>> = shells.iter().map(|s| find_host(&verts, &shells, s)).collect();
+    let hosts = find_hosts(&verts, &shells);
     for (shell, host) in shells.iter_mut().zip(&hosts) {
-        if shell.volume < 0.0 && host.is_none() {
+        // The cavities are inside out.
+        if shell.closed && (shell.volume > 0.0) == host.is_some() {
             shell.tris.iter_mut().for_each(|t| t.swap(1, 2));
         }
     }
@@ -280,17 +280,23 @@ fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
     solids
 }
 
-/// The solid that a cavity is in.
-fn find_host(verts: &[D3], shells: &[Shell], cavity: &Shell) -> Option<usize> {
-    if !cavity.closed || cavity.volume >= 0.0 {
-        return None;
+/// The solids that the cavities are in. They are oriented differently, but it is not known which way is right.
+fn find_hosts(verts: &[D3], shells: &[Shell]) -> Vec<Option<usize>> {
+    let mut order: Vec<usize> = (0..shells.len()).filter(|&i| shells[i].closed).collect();
+    order.sort_by(|&i, &j| shells[j].volume.abs().total_cmp(&shells[i].volume.abs()));
+    let mut hosts = vec![None; shells.len()];
+    for (k, &i) in order.iter().enumerate() {
+        let shell = &shells[i];
+        let is_around = |s: &Shell| {
+            let is_larger = s.lo.cmple(shell.lo).all() && s.hi.cmpge(shell.hi).all();
+            is_larger && contains(verts, &s.tris, verts[shell.tris[0][0] as usize])
+        };
+        // There may be another solid in a cavity.
+        let nearest = order[..k].iter().rev().find(|&&j| is_around(&shells[j]));
+        let is_cavity = |j: &&usize| hosts[**j].is_none() && shells[**j].volume * shell.volume < 0.0;
+        hosts[i] = nearest.filter(is_cavity).copied();
     }
-    let point = verts[cavity.tris[0][0] as usize];
-    let is_around = |s: &Shell| {
-        s.closed && s.volume > -cavity.volume && s.lo.cmple(cavity.lo).all() && s.hi.cmpge(cavity.hi).all()
-    };
-    let around = shells.iter().enumerate().filter(|(_, s)| is_around(s) && contains(verts, &s.tris, point));
-    around.min_by(|(_, a), (_, b)| a.volume.total_cmp(&b.volume)).map(|(i, _)| i)
+    hosts
 }
 
 /// Whether the point is inside of a closed surface.
@@ -344,6 +350,13 @@ fn find_shells(verts: &[D3], tris: &[[u32; 3]], colors: &[u32]) -> Vec<Shell> {
             }
             k += 1;
         }
+        // Most of them are right.
+        let area = |&(t, _): &(u32, bool)| cross(verts, tris[t as usize]).length();
+        let total: f64 = members.iter().map(area).sum();
+        let flipped: f64 = members.iter().filter(|m| m.1).map(area).sum();
+        if flipped > total / 2.0 {
+            members.iter_mut().for_each(|m| m.1 = !m.1);
+        }
         members.sort_unstable();
         // The open sides from their ends to their starts, which is how the missing triangles go.
         let mut holes: Vec<([u32; 2], u32)> = vec![];
@@ -380,30 +393,104 @@ fn find_shells(verts: &[D3], tris: &[[u32; 3]], colors: &[u32]) -> Vec<Shell> {
 
 impl Shell {
     /// Closes the holes unless they are too large. Many programs leave a few of them.
-    fn close(&mut self, verts: &[D3], mut holes: Vec<([u32; 2], u32)>) {
-        let area: f64 = self.tris.iter().map(|t| cross(verts, *t).length() / 2.0).sum();
-        let (mut missing, mut patches, mut colors) = (0.0, vec![], vec![]);
-        while let Some(([start, mut end], color)) = holes.pop() {
-            let mut sum = D3::ZERO;
-            let is_side = end != start;
+    fn close(&mut self, verts: &[D3], mut sides: Vec<([u32; 2], u32)>) {
+        let mut holes: Vec<(Hole, u32)> = vec![];
+        while let Some(([start, mut end], color)) = sides.pop() {
+            let mut border = vec![start];
             while end != start {
-                let Some(i) = holes.iter().rposition(|([a, _], _)| *a == end) else { break };
-                let ([_, next], _) = holes.swap_remove(i);
-                if next != start {
-                    sum += cross(verts, [start, end, next]);
-                    patches.push([start, end, next]);
-                    colors.push(color);
-                }
-                end = next;
+                border.push(end);
+                let Some(i) = sides.iter().rposition(|([a, _], _)| *a == end) else {
+                    self.closed = false;
+                    return;
+                };
+                end = sides.swap_remove(i).0[1];
             }
-            missing += sum.length() / 2.0;
-            // It has not come back to where it started.
-            self.closed &= is_side && end == start;
+            holes.push((Hole::new(verts, border), color));
         }
-        self.closed &= missing < MAX_OPENING * area;
+        let area: f64 = self.tris.iter().map(|t| cross(verts, *t).length() / 2.0).sum();
+        let missing: f64 = holes.iter().map(|(h, _)| h.normal.length() / 2.0).sum();
+        // If one of them is in another one, then it is not clear what is missing.
+        let is_nested = holes.iter().any(|(h, _)| holes.iter().any(|(other, _)| h.surrounds(verts, other)));
+        self.closed = missing < MAX_OPENING * area && !is_nested;
         if self.closed {
-            self.tris.extend(patches);
-            self.colors.extend(colors);
+            for (hole, color) in holes {
+                let patch = hole.fill(verts);
+                self.colors.extend(patch.iter().map(|_| color));
+                self.tris.extend(patch);
+            }
         }
+    }
+}
+
+/// A closed line that something is missing inside of.
+struct Hole {
+    border: Vec<u32>,
+    /// Its length is twice the area.
+    normal: D3,
+}
+
+impl Hole {
+    fn new(verts: &[D3], border: Vec<u32>) -> Self {
+        let normal = border.windows(2).map(|w| cross(verts, [border[0], w[0], w[1]])).sum();
+        Self { border, normal }
+    }
+
+    /// Projects the points onto the plane of the hole.
+    fn project(&self, p: D3) -> DVec2 {
+        let (x, y) = self.normal.normalize_or(D3::Z).any_orthonormal_pair();
+        DVec2::new(p.dot(x), p.dot(y))
+    }
+
+    fn surrounds(&self, verts: &[D3], other: &Self) -> bool {
+        let [origin, point] = [self, other].map(|h| verts[h.border[0] as usize]);
+        let size = self.normal.length().sqrt();
+        let is_near = (point - origin).dot(self.normal.normalize_or_zero()).abs() < 0.1 * size;
+        if self.border[0] == other.border[0] || self.normal.dot(other.normal) >= 0.0 || !is_near {
+            return false;
+        }
+        let point = self.project(point);
+        let border: Vec<DVec2> =
+            self.border.iter().map(|&v| self.project(verts[v as usize]) - point).collect();
+        // Count the sides that are to the right of the point.
+        let crosses = |i: usize| {
+            let (p, q) = (border[i], border[(i + 1) % border.len()]);
+            (p.y > 0.0) != (q.y > 0.0) && p.x - p.y * (q.x - p.x) / (q.y - p.y) > 0.0
+        };
+        (0..border.len()).filter(|&i| crosses(i)).count() % 2 == 1
+    }
+
+    /// Cuts off the corners one by one, starting from the sharpest ones.
+    fn fill(&self, verts: &[D3]) -> Vec<[u32; 3]> {
+        let mut rest: Vec<(u32, DVec2)> =
+            self.border.iter().map(|&v| (v, self.project(verts[v as usize]))).collect();
+        let mut out = vec![];
+        while rest.len() >= 3 {
+            let n = rest.len();
+            let corner = |i: usize| [(i + n - 1) % n, i, (i + 1) % n].map(|k| rest[k].1);
+            let sharpness = |i: usize| {
+                let [a, b, c] = corner(i);
+                let (u, v) = (b - a, c - b);
+                u.perp_dot(v).atan2(u.dot(v))
+            };
+            let is_free = |i: usize| {
+                let [a, b, c] = corner(i);
+                let is_inside = |p: DVec2| {
+                    p != a
+                        && p != b
+                        && p != c
+                        && [(a, b), (b, c), (c, a)]
+                            .iter()
+                            .all(|(p1, p2)| (*p2 - *p1).perp_dot(p - *p1) >= 0.0)
+                };
+                !rest.iter().any(|(_, p)| is_inside(*p))
+            };
+            let mut order: Vec<(f64, usize)> = (0..n).map(|i| (sharpness(i), i)).collect();
+            order.sort_by(|p, q| q.0.total_cmp(&p.0));
+            // The border may cross itself, and then nothing is right.
+            let i = order.iter().find(|(s, i)| *s > 0.0 && is_free(*i)).unwrap_or(&order[0]).1;
+            out.push([(i + n - 1) % n, i, (i + 1) % n].map(|k| rest[k].0));
+            rest.remove(i);
+        }
+        out
     }
 }
