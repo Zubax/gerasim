@@ -30,6 +30,9 @@ const FRICTION: f64 = 0.3;
 /// Stiffness of the contacts relative to the masses that they have to stop or to carry. This is the inverse of the
 /// fraction of the relative motion that remains after a pass of the solver, which corrects the rest later.
 const CONTACT_STIFFNESS: f64 = 300.0;
+/// If a body turns more than this during a step, rad, then the features that are in contact now are not going to be by the
+/// end of it, so it does not matter how their normals turn.
+const MAX_NORMAL_TURN: f64 = 0.3;
 /// Speed that a contact may give to the bodies if its load suddenly disappears, mm/s.
 const MAX_REBOUND: f64 = 1.0;
 /// Error of the contacts over a step that is worth updating their loads, mm.
@@ -1325,7 +1328,10 @@ impl Sim {
                 // The normal turns too.
                 let speed_of =
                     |k: usize| self.body(key[k]).map_or(D3::ZERO, |b| b.velocity + b.spin.cross(arms[k]));
-                let spin = |k: usize| self.body(key[k]).map_or(D3::ZERO, |b| b.spin);
+                let spin = |k: usize| {
+                    let spin = self.body(key[k]).map_or(D3::ZERO, |b| b.spin);
+                    spin * (1.0 - spin.length() * dt / MAX_NORMAL_TURN).max(0.0)
+                };
                 let shapes = self.body(key[1]).map(|b| [&*a.mesh, &*b.mesh]);
                 let turn = match c.support(shapes) {
                     None => D3::ZERO,
