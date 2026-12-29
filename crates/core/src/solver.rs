@@ -27,6 +27,10 @@ pub const FIXED: u32 = u32::MAX;
 const MAX_ITERATIONS: usize = 40;
 /// How many times the loads and the friction limits may be updated.
 const MAX_PASSES: usize = 4;
+/// If the speeds have changed during a pass by less than this fraction of the acceptable error, it was the last one.
+const STEADY: f64 = 1.0;
+/// See `Solver::reserves`; relative to the body that has changed its speed the most.
+const SPARE_REACH: f64 = 0.02;
 /// The parts of the previous impulse of a contact that are expected again. The one along the normal lags behind the
 /// displacement that causes it, so round parts would swing on their contacts forever if it was much larger. The bodies
 /// would creep without the one of the friction, which lags too, but the rolling resistance is stronger than that, see
@@ -174,10 +178,10 @@ pub struct Solver {
     changes: Vec<f64>,
     /// A contact cannot come into play until the changes of the speeds of both of its bodies amount to this.
     margins: Vec<f64>,
-    /// The contacts whose margins are less than `reserve`; the others do not have to be looked at until the changes reach
-    /// it.
+    /// The contacts whose margins are less than the reserves of their bodies; the others do not have to be looked at until
+    /// the changes of any of the bodies reach its reserve.
     near: Vec<u32>,
-    reserve: f64,
+    reserves: Vec<f64>,
     /// The contacts that may be active.
     probes: Vec<Probe>,
     /// The largest distance from the center of mass to the contacts.
@@ -238,13 +242,20 @@ impl Solver {
 
         let mut stats = Stats::default();
         for pass in 1..=MAX_PASSES {
+            let before = if pass > 1 { self.velocities.clone() } else { vec![] };
             stats.converged = self.minimize(bodies, contacts, rows, &mut stats.iterations);
             contacts.iter_mut().for_each(|c| c.impulse = DVec3::ZERO);
             for &i in &self.near {
                 let c = &mut contacts[i as usize];
                 c.impulse = response(c, &self.loads[i as usize], relative(&self.velocities, c));
             }
-            if pass == MAX_PASSES || !self.update(bodies, contacts, violation, max_stiffness) {
+            // How much the loads have been affecting the speeds of the contact points.
+            let change = |(((v, old), arm), _): (((&V6, &V6), &f64), &Free)| {
+                (v[0] - old[0]).length() + (v[1] - old[1]).length() * arm
+            };
+            let changes = self.velocities.iter().zip(&before).zip(&self.arms).zip(bodies.iter()).map(change);
+            let is_steady = pass > 1 && changes.fold(0.0, f64::max) < STEADY * violation;
+            if pass == MAX_PASSES || is_steady || !self.update(bodies, contacts, violation, max_stiffness) {
                 break;
             }
         }
@@ -300,7 +311,8 @@ impl Solver {
         let tolerance =
             if bodies.len() > MANY_BODIES { TOLERANCE + RELATIVE_TOLERANCE * fastest } else { TOLERANCE };
         // The list of the near contacts may be too long.
-        self.reserve = 0.0;
+        self.reserves.clear();
+        self.reserves.resize(bodies.len() + 1, 0.0);
         for _ in 0..MAX_ITERATIONS {
             self.assemble(bodies, contacts, rows);
             // This is an upper bound on the error because the constraints can only make it smaller.
@@ -469,11 +481,19 @@ impl Solver {
         for ((r, d), arm) in reach.iter_mut().zip(&self.delta).zip(&self.arms) {
             *r += d[0].length() + d[1].length() * arm;
         }
-        let farthest = 2.0 * reach.iter().copied().fold(0.0, f64::max);
-        if farthest > self.reserve {
-            self.reserve = 1.5 * farthest;
+        if reach.iter().zip(&self.reserves).any(|(reach, reserve)| reach > reserve) {
+            // Some spare room for all of them, so that this does not have to be done again soon.
+            let spare = SPARE_REACH * reach.iter().copied().fold(0.0, f64::max);
+            self.reserves.clear();
+            self.reserves.extend(reach.iter().map(|r| 2.0 * r + spare));
+            let reserves = &self.reserves;
+            let is_near = |(ends, margin): (&[u32; 2], &f64)| {
+                *margin < reserves[ends[0] as usize] + reserves[ends[1] as usize]
+            };
             self.near.clear();
-            self.near.extend((0..).zip(&self.margins).filter(|(_, m)| **m < self.reserve).map(|(i, _)| i));
+            self.near.extend(
+                (0..).zip(self.ends.iter().zip(&self.margins)).filter(|(_, c)| is_near(*c)).map(|(i, _)| i),
+            );
         }
         for &i in &self.near {
             let i = i as usize;
