@@ -506,8 +506,9 @@ impl Query<'_> {
             let here = is_inside(q - t2.n * dist);
             let shift = crossing(dist, moves.map(|m| (m, m.dot(t2.n))));
             let meeting = || is_inside(q + shift?);
-            if dist > 0.0 && shift.is_some() && meeting().is_none() {
-                continue; // They pass by each other.
+            // They pass by each other. What is already in contact may still need the support though.
+            if dist > MARGIN && shift.is_some() && meeting().is_none() {
+                continue;
             }
             if let Some(found) = here.or_else(meeting)
                 && let n2 = rot * t2.n
@@ -547,8 +548,8 @@ impl Query<'_> {
             let here = is_inside(p - t1.n * dist);
             let shift = crossing(dist, moves.map(|m| (m, m.dot(t1.n))));
             let meeting = || is_inside(p + shift?);
-            if dist > 0.0 && shift.is_some() && meeting().is_none() {
-                continue; // They pass by each other.
+            if dist > MARGIN && shift.is_some() && meeting().is_none() {
+                continue;
             }
             if let Some(found) = here.or_else(meeting)
                 && supports(m2.cone(v), inv * t1.n)
@@ -592,8 +593,8 @@ impl Query<'_> {
                 let (p1, n, dist, beyond) = edge_edge(f, &moved, tolerance)?;
                 (beyond <= far).then_some((p1, p1 + n * dist - shift, beyond))
             };
-            if dist > 0.0 && shift.is_some() && meeting().is_none() {
-                continue; // They pass by each other.
+            if dist > MARGIN && shift.is_some() && meeting().is_none() {
+                continue;
             }
             if let Some(found) = here.or_else(meeting) {
                 let fid = [FID_EDGE | e1, FID_EDGE | e2];
