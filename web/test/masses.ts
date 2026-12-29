@@ -114,6 +114,9 @@ await run(4184, async (page, url) => {
   // Several parts at once.
   await rows.nth(1).click({ modifiers: ["Control"] });
   await expect("10.8 g + 7.85 g,,,18.65", "the parts are of different materials");
+  await field("density-field").press("ArrowUp");
+  await page.waitForTimeout(200);
+  await expect("10.8 g + 7.85 g,,,18.65", "there is no density to be increased");
   await shot(page, "material-various");
   await field("mass-field").fill("37.3");
   await field("mass-field").press("Enter");

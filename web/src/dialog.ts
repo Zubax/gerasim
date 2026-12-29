@@ -35,7 +35,9 @@ export function importDialog(name: string, onThickness: (value: number) => void)
   const material = materialField((value, confirmed) => {
     density.input.valueAsNumber = value;
     // The next press of Enter accepts everything.
-    if (confirmed) density.input.select();
+    if (!confirmed) return;
+    density.input.focus();
+    density.input.select();
   });
   density.input.oninput = () => material.show(density.input.valueAsNumber);
   const whole = radio("split", "whole", "Single", true);

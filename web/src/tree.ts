@@ -229,6 +229,8 @@ function makeMassFields(chosen: Body[]) {
     input.oninput = () => (edited = input);
     input.onblur = () => (edited = null);
     input.onkeydown = (e) => {
+      // There is nothing to begin with if the densities are different.
+      if (e.key.startsWith("Arrow") && !input.value) e.preventDefault();
       if (e.key !== "Escape") return;
       edited = null;
       update();

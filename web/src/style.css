@@ -403,6 +403,14 @@ dialog {
   width: 100px;
 }
 
+.property input:placeholder-shown {
+  appearance: textfield;
+}
+
+.property input:placeholder-shown::-webkit-inner-spin-button {
+  display: none;
+}
+
 .material {
   flex: 1;
   min-width: 0;
