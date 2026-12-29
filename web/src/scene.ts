@@ -97,6 +97,7 @@ export async function decode(file: Blob): Promise<Scene> {
   }
   const length = new Uint32Array(data.slice(0, 4))[0]!;
   const start = 4 + length;
+  if (!(start <= data.byteLength)) throw new Error("not a valid scene");
   const restore = (_: string, value: unknown) => {
     if (!(value instanceof Object && "$array" in value)) return value;
     const [name, offset, count] = (value as Reference).$array;

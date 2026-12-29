@@ -6,10 +6,15 @@ export function explain(error: unknown): string {
   return error instanceof RangeError && /memory|allocat|array/i.test(message) ? "not enough memory" : message;
 }
 
-export async function loadModule(url: string): Promise<WebAssembly.Module> {
-  const response = await fetch(url).catch(() => {
-    throw new Error("no connection to the server, reload the page");
+/** The connection may also be lost while the file is being received. */
+export function loadModule(url: string): Promise<WebAssembly.Module> {
+  return receive(url).catch((error: unknown) => {
+    throw error instanceof TypeError ? new Error("no connection to the server") : error;
   });
+}
+
+async function receive(url: string): Promise<WebAssembly.Module> {
+  const response = await fetch(url);
   if (!response.ok) throw new Error(`the server replied with the error ${response.status}`);
   const type = response.headers.get("Content-Type") ?? "";
   // Some servers do not know this type of files.

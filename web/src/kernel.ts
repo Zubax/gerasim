@@ -22,8 +22,8 @@ export async function tessellate(
   let shapes: ShapeHandle[] = [];
   try {
     shapes = load(kernel, step, items[0]!.solid);
-  } catch {
-    // Handled below.
+  } catch (error) {
+    failIfExhausted(error); // The rest is handled below.
   }
   const expected = items.reduce((sum, i) => sum + i.shapes, 0);
   let next = 0;
@@ -39,14 +39,19 @@ export async function tessellate(
       try {
         const step = await extract(index);
         mesh = meshItem(kernel, load(kernel, step, item.solid), options) ?? mesh;
-      } catch {
-        // Keep what we have.
+      } catch (error) {
+        failIfExhausted(error); // Otherwise keep what we have.
       }
     }
     result.push(mesh);
   }
   kernel.releaseAll();
   return result;
+}
+
+/** Nothing works after that. */
+function failIfExhausted(error: unknown): void {
+  if ((error as { code?: string }).code === "OUT_OF_MEMORY") throw new Error("not enough memory, try a larger tolerance");
 }
 
 function load(kernel: OcctKernel, step: Uint8Array, solid: boolean): ShapeHandle[] {
@@ -75,7 +80,8 @@ function meshItem(kernel: OcctKernel, shapes: ShapeHandle[], options: MeshOption
     let mesh;
     try {
       mesh = kernel.meshShape(shape, options);
-    } catch {
+    } catch (error) {
+      failIfExhausted(error);
       return null;
     }
     // The groups are given in terms of indices despite what the documentation says.

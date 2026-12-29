@@ -398,7 +398,8 @@ physics.onStats = (stats) => {
   status.hidden = stats.idle && !isPaused();
 };
 physics.onFailure = (message) => toast(`The simulation has crashed, reload the page: ${message}`, "fatal");
-viewer.onFailure = () => toast("The connection to the graphics card is lost. Save the scene and reload the page", "fatal");
+viewer.onLost = () => toast("The connection to the graphics card is lost. Save the scene and reload the page", "fatal");
+viewer.onError = (message) => toast(`The graphics card does not cope, the view may be wrong: ${message}`);
 
 // Nothing is saved automatically.
 window.addEventListener("beforeunload", (e) => bodies.size > 0 && e.preventDefault());
@@ -410,6 +411,7 @@ export async function start(): Promise<void> {
   setUpFiles();
   setUpButtons();
   setUpDivider();
+  byId("empty").firstElementChild!.textContent = "Drop STEP files here";
   document.body.dataset["ready"] = "true";
 }
 

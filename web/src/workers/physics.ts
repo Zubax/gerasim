@@ -174,6 +174,9 @@ const api: PhysicsApi = {
         ids.push(id);
         if (present === undefined) added.push(id);
       }
+      // Whatever is going to be replaced is still there.
+      const isKnown = (i: number) => i in ids;
+      if (!mates.every((m) => [...m.bodies, ...m.obstacles].every(isKnown))) throw new Error("not a valid scene");
       world.release();
       world.mates().forEach((id) => world.remove_mate(id));
       bodies.forEach(({ mass, state, fixed }, i) => {

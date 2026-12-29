@@ -100,6 +100,8 @@ export type ImportEvent =
       failed: number;
       /** Number of items that lack some of their faces, so their mass and collisions may be wrong. */
       incomplete: number;
+      /** The end of the file is missing. */
+      isTruncated: boolean;
     }
   /** The layers that do not collide; they belong to the parts that they are on. */
   | { type: "details"; render: RenderMesh[] }

@@ -41,7 +41,7 @@ function processScene(request: SceneRequest): Promise<SceneReply> {
       if ("error" in data) reject(new Error(data.error));
       else resolve(data);
     };
-    worker.onerror = (e) => reject(new Error(e.message || "not enough memory"));
+    worker.onerror = (e) => reject(new Error(e.message || "no connection to the server, or not enough memory"));
     worker.postMessage(request);
   }).finally(() => worker.terminate());
 }
@@ -58,8 +58,9 @@ export async function saveScene(): Promise<void> {
       suggestedName: sceneName + EXTENSION,
       types: [{ description: "Scene", accept: { "application/x-gerasim": [EXTENSION] } }],
     });
-  } catch {
-    return; // Cancelled.
+  } catch (error) {
+    if ((error as Error).name === "AbortError") return; // By the user.
+    return toast(`Cannot save: ${(error as Error).message}`);
   }
   if (!sceneReady()) return;
   sceneBusy = true;
@@ -67,17 +68,20 @@ export async function saveScene(): Promise<void> {
   try {
     const reply = await processScene({ encode: await inOrder(captureScene) });
     if (!("blob" in reply)) return;
+    const size = `${(reply.blob.size / 1e6).toFixed(1)} MB`;
     if (handle) {
       const stream = await handle.createWritable();
       await stream.write(reply.blob);
       await stream.close();
       sceneName = handle.name.replace(/\.[^.]*$/, "");
+      toast(`Saved, ${size}`, "info");
     } else {
       const link = el("a", { href: URL.createObjectURL(reply.blob), download: sceneName + EXTENSION });
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      // It is not known if the browser succeeds.
+      toast(`Passed to the downloads of the browser, ${size}`, "info");
     }
-    toast(`Saved, ${(reply.blob.size / 1e6).toFixed(1)} MB`, "info");
   } catch (error) {
     toast(`Cannot save: ${(error as Error).message}`);
   } finally {

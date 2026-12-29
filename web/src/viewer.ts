@@ -128,7 +128,9 @@ export class Viewer {
   private edgesShown = true;
   /** The body that is in the hand. */
   held: number | null = null;
-  onFailure = () => {};
+  onLost = () => {};
+  /** It is only called once, because the same is going to happen in every frame. */
+  onError = (_message: string) => {};
   private needsRender = true;
   private needsShadows = true;
   private lastFrame = 0;
@@ -179,7 +181,14 @@ export class Viewer {
     await this.renderer.init().catch((e: Error) => {
       throw new Error(`the graphics do not work: ${e.message}`);
     });
-    this.renderer.onDeviceLost = () => this.onFailure();
+    this.renderer.onDeviceLost = () => this.onLost();
+    // This is an object despite what the types say.
+    this.renderer.onError = (error: unknown) => {
+      const { message } = error as { message: string };
+      console.error(message);
+      this.onError(message);
+      this.onError = () => {};
+    };
     this.renderer.shadowMap.enabled = true;
     this.resize();
     this.renderer.setAnimationLoop((time) => {

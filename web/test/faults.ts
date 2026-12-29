@@ -1,13 +1,13 @@
 // Tests what the user is told if something is wrong.
 
 import { once } from "node:events";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { BrowserContextOptions, Page } from "playwright-core";
 import type { PhysicsClient } from "../src/physics.ts";
 import { explain } from "../src/loading.ts";
-import { BODY, type Exposed, box, check, run, save, saveText, shot } from "./browser.ts";
+import { BODY, type Exposed, box, check, kernel, run, save, saveText, shot } from "./browser.ts";
 
 check(explain(new RangeError("WebAssembly.Memory(): could not allocate memory")) === "not enough memory", "the lack of memory");
 
@@ -53,13 +53,18 @@ await run(4185, async (page, url) => {
     }),
   );
   await expect(blind, ".toast", "graphics acceleration");
-  for (const visitor of [old, blind]) await visitor.context().close();
+  const bare = await visit((p) => p.addInitScript(() => Reflect.deleteProperty(window, "WebAssembly")));
+  await expect(bare, ".toast", "WebAssembly is turned off");
+  const ancient = await visit((p) => p.route(/assets\/index-.*\.js/, (r) => r.fulfill({ contentType: "text/javascript", body: "}" })));
+  await expect(ancient, "#toasts:not(:empty)", "this browser is too old");
+  for (const visitor of [old, blind, bare, ancient]) await visitor.context().close();
 
   // Something cannot be downloaded.
   const without = (path: RegExp) => visit((p) => p.route(path, (r) => r.abort()));
   for (const [path, expected] of [
     [/assets\/index-.*\.js/, "the application cannot be downloaded"],
     [/assets\/main-.*\.js/, "the application cannot be downloaded"],
+    [/assets\/index-.*\.css/, "the application cannot be downloaded"],
     [/assets\/physics-.*\.js/, "the simulation cannot be downloaded"],
     [/gerasim_wasm.*\.wasm/, "no connection to the server"],
   ] as const) {
@@ -98,6 +103,16 @@ await run(4185, async (page, url) => {
     await expect(page, ".toast.error", expected);
     await page.locator(".toast.error").click();
   }
+
+  // The transfer of this one has been interrupted.
+  const [pair] = save({ pair: kernel.makeCompound([box([20, 20, 10], [0, 0, 0]), box([10, 10, 10], [40, 0, 0])]) });
+  const text = readFileSync(pair!, "latin1");
+  await page.setInputFiles("#files", saveText("partial.step", text.slice(0, text.lastIndexOf("ENDSEC"))));
+  await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
+  await expect(page, ".toast.error", "the end of the file is missing");
+  await page.locator(".toast.error").click();
+  await page.locator(BODY).first().click();
+  await page.keyboard.press("Delete");
 
   // The work can be saved after the graphics card has been disconnected.
   await page.setInputFiles("#files", file!);

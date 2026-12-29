@@ -2,12 +2,13 @@
 // assembles the results into bodies.
 
 import { borders } from "../features.ts";
-import { explain } from "../loading.ts";
+import { explain, loadModule } from "../loading.ts";
 import type { MeshOptions } from "../kernel.ts";
 import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type NodeInfo, type Vec3 } from "../model.ts";
 import type { BodyPlan, Extent, ImportEvent, ImportRequest, PartRef, RenderMesh, Split, TreeNode } from "../protocol.ts";
 import { RANGE_SIZE } from "../render.ts";
 import init, { StepFile } from "../wasm/gerasim_wasm.js";
+import moduleUrl from "../wasm/gerasim_wasm_bg.wasm?url";
 import type { KernelInit, KernelJob, KernelReply } from "./kernel.ts";
 
 const DEFAULT_COLOR: Color = [0.72, 0.74, 0.77, 1];
@@ -19,6 +20,7 @@ let file: StepFile;
 /** Name of the file without the extension. */
 let fileName: string;
 let model: ModelInfo;
+let isTruncated = false;
 /** The largest scale of the instances of every item. */
 let scales: number[];
 let run: Run | undefined;
@@ -46,7 +48,10 @@ addEventListener("message", ({ data }: MessageEvent<ImportRequest>) => {
 
 async function open(request: ImportRequest & { type: "open" }): Promise<void> {
   fileName = request.file.name.replace(/\.[^.]*$/, "");
-  const [text] = await Promise.all([request.file.arrayBuffer(), init()]);
+  const [text] = await Promise.all([request.file.arrayBuffer(), loadModule(moduleUrl).then((module) => init({ module_or_path: module }))]);
+  // It is the last line of the file.
+  const end = new TextDecoder("latin1").decode(text.slice(-1000));
+  isTruncated = !end.includes("END-ISO-10303-21");
   file = new StepFile(new Uint8Array(text));
   model = readModel();
   scales = findScales();
@@ -117,7 +122,7 @@ async function build({ split, tolerance, detailThickness }: ImportRequest & { ty
   if (items.size === 0) throw new Error("no solids could be imported");
   const buffers = bodies.flatMap((b) => transferables(b.render));
   const source = { name: fileName, items, parts, tree: assembly.tree, tolerance, detailThickness };
-  send({ type: "bodies", source, bodies, extent: extent(bodies), failed, incomplete }, buffers);
+  send({ type: "bodies", source, bodies, extent: extent(bodies), failed, incomplete, isTruncated }, buffers);
 
   await sendDetails(run, bodies, members);
   run.stop();
@@ -528,7 +533,7 @@ class Run {
         else if ("retry" in data) worker.postMessage(file.extract(new Uint32Array([chunk[data.retry]!])));
         else resolve(data.meshes);
       };
-      worker.onerror = (e) => reject(new Error(e.message || "the CAD kernel cannot be downloaded, reload the page"));
+      worker.onerror = (e) => reject(new Error(e.message || "the CAD kernel cannot be downloaded, try again"));
       worker.postMessage(job, [job.step.buffer]);
     });
   }

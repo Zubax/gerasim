@@ -1,6 +1,6 @@
 // The first thing that is executed. It tells the user if the application cannot work here, and loads it otherwise.
 
-import { el, toast } from "./ui.ts";
+import { byId, el, toast } from "./ui.ts";
 
 declare global {
   interface Navigator {
@@ -16,10 +16,14 @@ const isPhone = navigator.userAgentData?.mobile ?? /iPhone|Android.*Mobile/.test
 const isCurrent = "withResolvers" in Promise && "showPopover" in HTMLElement.prototype && "Iterator" in window;
 
 async function hasGraphics(): Promise<boolean> {
-  return !!(await navigator.gpu?.requestAdapter()) || !!document.createElement("canvas").getContext("webgl2");
+  const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
+  return !!adapter || !!document.createElement("canvas").getContext("webgl2");
 }
 
 async function boot(): Promise<void> {
+  document.body.dataset["booted"] = "true";
+  // Otherwise the browser would leave the page to open what is dropped too early.
+  for (const type of ["dragover", "drop"]) window.addEventListener(type, (e) => e.preventDefault());
   if (isPhone) {
     const text = el("p", null, "Zubax Gerasim does not work on phones. Open it on a computer.");
     const dialog = el("dialog", { className: "confirm" }, text);
@@ -28,6 +32,7 @@ async function boot(): Promise<void> {
     return dialog.showModal();
   }
   if (!isCurrent) throw new Error("this browser is too old, update it");
+  if (!("WebAssembly" in window)) throw new Error("WebAssembly is turned off in this browser");
   // Otherwise, there is no shared memory.
   if (!crossOriginIsolated) throw new Error("HTTPS and cross-origin isolation are required");
   if (!(await hasGraphics())) {
@@ -41,4 +46,7 @@ async function boot(): Promise<void> {
   await start();
 }
 
-boot().catch((e: Error) => toast(`Cannot start: ${e.message}`, "fatal"));
+boot().catch((e: Error) => {
+  byId("empty").hidden = true;
+  toast(`Cannot start: ${e.message}`, "fatal");
+});

@@ -75,7 +75,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
   const choice = dialog.choice;
   let source: Source | undefined;
   let ready = Promise.resolve();
-  worker.onerror = (e) => fail(e.message || "the importer cannot be downloaded, reload the page");
+  worker.onerror = (e) => fail(e.message || "the importer cannot be downloaded, try again");
   worker.onmessage = ({ data }: MessageEvent<ImportEvent>) => {
     switch (data.type) {
       case "summary":
@@ -113,6 +113,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
           // The solids that have no mesh are counted already.
           const failed = data.failed + data.bodies.filter((b, i) => b.parts.length && !created[i]).length;
           if (failed) toast(`${file.name}: ${solids(failed)} failed to import`);
+          if (data.isTruncated) toast(`${file.name}: the end of the file is missing, so some of the parts may be missing too`);
           if (data.incomplete) toast(`${file.name}: missing faces in ${solids(data.incomplete)}`);
           // They may be being updated right now, in which case the next frame gets them.
           if (!updatePoses()) for (let k = 0; k < 2; k++) await new Promise(requestAnimationFrame);

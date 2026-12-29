@@ -7,10 +7,13 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 3l11 6v14l-11 6-11-6V9z' fill='%23fc0706'/><path d='M5 9l11 6 11-6M16 15v14' stroke='white' stroke-width='2' fill='none'/></svg>" />
     <link rel="stylesheet" href="/src/style.css" />
     <script>
-      // The rest reports its problems itself, unless it cannot be loaded.
+      // The rest reports its problems itself, unless it cannot be loaded or is not understood by the browser.
       addEventListener("error", (e) => {
-        if (e.target.tagName !== "SCRIPT") return;
-        document.getElementById("toasts").textContent = "Cannot start: the application cannot be downloaded, reload the page";
+        const isMissing = e.target.tagName === "SCRIPT" || e.target.rel === "stylesheet";
+        if (!isMissing && (e.target !== window || document.body.dataset.booted)) return;
+        const problem = isMissing ? "the application cannot be downloaded, reload the page" : "this browser is too old, update it";
+        document.getElementById("empty").hidden = true;
+        document.getElementById("toasts").textContent = `Cannot start: ${problem}`;
       }, true);
     </script>
     <script type="module" src="/src/boot.ts"></script>
@@ -99,7 +102,7 @@
     </aside>
 
     <div id="empty">
-      <h1>Drop STEP files here</h1>
+      <h1>Loading…</h1>
     </div>
 
     <div id="prompt" role="status" hidden></div>
