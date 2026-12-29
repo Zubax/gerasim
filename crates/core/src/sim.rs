@@ -17,8 +17,11 @@ pub type MateId = u32;
 /// Steps per second of simulated time.
 pub const RATE: f64 = 240.0;
 /// Bodies must not move farther than this relative to each other between the checks for contacts, mm,
-/// otherwise thin features could jump over each other. Steps are divided as necessary.
-const MAX_TRAVEL: f32 = 0.5;
+/// otherwise thin features could jump over each other. Steps are divided as necessary. If there are more contacts than
+/// `MANY_CONTACTS`, solving takes much more time than looking for them, so it is better to divide the steps less.
+const MAX_TRAVEL: f32 = 0.25;
+const MAX_TRAVEL_MANY: f32 = 0.5;
+const MANY_CONTACTS: usize = 1000;
 const MAX_SUBSTEPS: usize = 16;
 const GRAVITY: f64 = 9806.65;
 /// Speed limit, mm/s. It bounds the distance over which contacts have to be anticipated.
@@ -270,6 +273,8 @@ pub struct Sim {
     cuts: Vec<(D3, f64)>,
     /// Duration of the current step, s.
     dt: f64,
+    /// See `MAX_TRAVEL`.
+    max_travel: f32,
     bodies: Vec<Option<Body>>,
     mates: Vec<Option<Mate>>,
     /// They are ordered, because the simulation has to be repeatable.
@@ -773,7 +778,8 @@ impl Sim {
     pub fn step(&mut self) {
         self.stats = Stats { converged: true, ..Default::default() };
         self.dt = 1.0 / RATE;
-        let mut parts = (self.travel() / MAX_TRAVEL).ceil().clamp(1.0, MAX_SUBSTEPS as f32) as usize;
+        self.max_travel = if self.num_contacts > MANY_CONTACTS { MAX_TRAVEL_MANY } else { MAX_TRAVEL };
+        let mut parts = (self.travel() / self.max_travel).ceil().clamp(1.0, MAX_SUBSTEPS as f32) as usize;
         let mut left = 1.0;
         while parts > 0 {
             self.dt = left / parts as f64 / RATE;
@@ -790,7 +796,7 @@ impl Sim {
 
     /// The largest displacement of the features that are close to each other over the step, mm.
     fn travel(&self) -> f32 {
-        let mut travel = MAX_TRAVEL;
+        let mut travel = self.max_travel;
         let pulls = self.pulls();
         for key in self.broad_phase() {
             let [Some(a), Some(b)] = key.map(|id| self.body(id)) else { continue };
@@ -894,14 +900,14 @@ impl Sim {
                     *changed = error * self.dt > MARGIN as f64 || b.asleep != asleep;
                 }
             }
-            if divisible && farthest > 2.0 * MAX_TRAVEL as f64 {
+            if divisible && farthest > 2.0 * self.max_travel as f64 {
                 for (body, before) in self.bodies.iter_mut().zip(before) {
                     if let Some((body, before)) = body.as_mut().zip(before) {
                         (body.velocity, body.spin, body.last) = before;
                     }
                 }
                 self.grab = grab;
-                return Some(farthest / MAX_TRAVEL as f64);
+                return Some(farthest / self.max_travel as f64);
             }
             if woken || changed.contains(&true) {
                 self.detect(Some(&changed));

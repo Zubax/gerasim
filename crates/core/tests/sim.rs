@@ -1690,6 +1690,64 @@ fn hinges_calm_down() {
     }
 }
 
+/// The facets of small round parts are narrower than what the parts pass during a step.
+#[test]
+fn round_parts_do_not_jump_over_edges() {
+    let along_x = |p: Part| Part { verts: p.verts.iter().map(|v| V3::new(v.z, v.y, -v.x)).collect(), ..p };
+    let mut failed = vec![];
+    for k in 0..400 {
+        let overlap = 0.05 + 0.3 * (k as f64 * 0.618).fract();
+        let mut sim = Sim::default();
+        let base = sim.drop_body(block(4.0, 4.0, 4.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let bar = sim.drop_body(vec![along_x(cylinder(0.4, -3.0, 3.0, 64))], PLASTIC, [0.0; 2], 0.0);
+        let bar = bar.unwrap();
+        // It falls next to the block, but not far enough from it.
+        let start = D3::new(0.3, 2.0 + 0.4 - overlap, 10.0 + 30.0 * (k as f64 * 0.414).fract());
+        let (pose, velocity) = ((start, DQuat::IDENTITY), D3::Z * -600.0);
+        sim.set_state(bar, State { pose, past: pose, velocity, spin: D3::ZERO, last: (velocity, D3::ZERO) });
+        for _ in 0..120 {
+            sim.step();
+            // The distance from the axis of the bar to the block.
+            let p = position(&sim, bar) - position(&sim, base);
+            let gap = D3::new(0.0, (p.y.abs() - 2.0).max(0.0), (p.z.abs() - 2.0).max(0.0)).length();
+            if gap < 0.3 {
+                failed.push((k, gap));
+                break;
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:.2?}");
+}
+
+/// What slides along one of the sides of a groove must notice the other side in time.
+#[test]
+fn sliding_parts_stop_in_corners() {
+    let top = 4.0 + 8.0 / 3.0_f32.sqrt();
+    let profile = [[20.0, 0.0], [20.0, top], [8.0, top], [0.0, 4.0], [-8.0, top], [-20.0, top], [-20.0, 0.0]];
+    let mut worst = 0.0_f32;
+    for k in 0..60 {
+        let mut sim = Sim::default();
+        let base = sim.drop_body(vec![extrude(&profile, 20.0)], PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let cube = sim.drop_body(block(12.0, 12.0, 12.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4);
+        let [x, y] = [k as f64 * 0.618, k as f64 * 0.414].map(|t| t.fract() * 2.0 - 1.0);
+        sim.set_pose(cube, D3::new(6.0 * x, 4.0 + 12.0 * y, 30.0), turn);
+        for _ in 0..240 {
+            sim.step();
+            let (cube, base) = (sim.body(cube).unwrap(), sim.body(base).unwrap());
+            let to_base = |p: V3| (base.rotation.conjugate() * (cube.point(p) - base.position)).as_vec3();
+            let points = cube.mesh.edges.iter().flat_map(|e| (0..=8).map(|i| e.a.lerp(e.b, i as f32 / 8.0)));
+            for p in points.map(to_base).filter(|p| base.mesh.contains(*p)) {
+                let depth = [0.2, 0.1, 0.05, 0.03].into_iter().find(|d| !base.mesh.is_near(p, *d));
+                worst = worst.max(depth.unwrap_or(0.0));
+            }
+        }
+    }
+    assert!(worst < 0.05, "{worst}");
+}
+
 /// An additional mate must not turn over anything else, even if it could be satisfied this way.
 #[test]
 fn new_mate_respects_undirected_ones() {
