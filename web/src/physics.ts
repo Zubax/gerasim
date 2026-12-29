@@ -52,7 +52,11 @@ export class PhysicsClient {
         else reject(new Error(data.error));
       }
     };
-    worker.onerror = (e) => this.onFailure(e.message);
+    // There is no message if it cannot be downloaded.
+    worker.onerror = (e) => {
+      markFailed(new Error(e.message || "the simulation cannot be downloaded, reload the page"));
+      if (e.message) this.fail(e.message);
+    };
     worker.postMessage({ shared: buffer });
     this.call = new Proxy({} as Physics, {
       get: (_, method: string) => (...args: unknown[]) =>
@@ -64,12 +68,19 @@ export class PhysicsClient {
     });
   }
 
+  /** The first error is the cause of the others. */
+  private fail(message: string): void {
+    this.onFailure(message);
+    this.onFailure = () => {};
+  }
+
   /** Some of the cores are left for the rest of the application. */
   private addHelpers(module: PhysicsModule): void {
     const count = Math.min(MAX_HELPERS, Math.floor(navigator.hardwareConcurrency / 2) - 1);
     for (let i = 0; i < count; i++) {
       const helper = new Worker(new URL("./workers/helper.ts", import.meta.url), { type: "module" });
-      helper.onerror = (e) => this.onFailure(e.message);
+      // The simulation works without them too, if they cannot be downloaded.
+      helper.onerror = (e) => e.message && this.fail(e.message);
       helper.postMessage(module);
     }
   }

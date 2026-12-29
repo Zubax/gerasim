@@ -1,5 +1,6 @@
 // Runs the CAD kernel. There are many of these working in parallel.
 
+import { explain } from "../loading.ts";
 import { OcctKernel } from "occt-wasm";
 import createModule from "occt-wasm/dist/occt-wasm.js";
 import { type MeshOptions, tessellate } from "../kernel.ts";
@@ -29,7 +30,7 @@ addEventListener("message", ({ data }: MessageEvent<KernelInit | KernelJob | Uin
     kernel.catch(() => {}); // Reported when it is used.
   } else {
     // The parent is not notified about the rejected promises.
-    process(data).catch((e: unknown) => postMessage({ error: String(e) } satisfies KernelReply));
+    process(data).catch((e: unknown) => postMessage({ error: explain(e) } satisfies KernelReply));
   }
 });
 

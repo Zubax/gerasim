@@ -1,7 +1,6 @@
 // What the application is working with: the view, the simulation, and the imported files that are divided into bodies.
 // The tools and the panels are built on top of this and get notified about the changes.
 
-import "./requirements.ts";
 import type { CutPlane, Look } from "./materials.ts";
 import { PhysicsClient } from "./physics.ts";
 import { type BodyInfo, HIDDEN, OPEN, type RenderMesh, type SourceData } from "./protocol.ts";

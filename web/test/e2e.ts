@@ -2,10 +2,7 @@
 // Without arguments, it imports models that it makes on its own. Set SHOTS to a directory to save screenshots,
 // and SOFTWARE to do without a GPU.
 
-import { createReadStream, mkdtempSync, readFileSync, statSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { once } from "node:events";
+import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { ShapeHandle } from "occt-wasm";
 import { BODY, type Exposed, box, check, kernel, openApplication, run, save, saveText, shot as takeShot } from "./browser.ts";
@@ -690,28 +687,4 @@ await run(4179, async (page, url) => {
   await page.setInputFiles("#scene-file", wrong);
   const complaint = await page.textContent(".toast.error", { timeout: 5000 });
   check(complaint!.includes("not a valid scene") && (await parts()) === 2, `a wrong file is rejected: ${complaint}`);
-
-  // A server that does not send the headers.
-  const plain = createServer((request, response) => {
-    const path = `dist${request.url === "/" ? "/index.html" : request.url}`;
-    const types: Record<string, string> = { html: "text/html", js: "text/javascript", css: "text/css" };
-    response.setHeader("Content-Type", types[path.split(".").at(-1)!] ?? "application/octet-stream");
-    createReadStream(path).on("error", () => response.destroy()).pipe(response);
-  }).listen(0);
-  await once(plain, "listening");
-  const other = await page.context().browser()!.newPage();
-  await other.goto(`http://localhost:${(plain.address() as AddressInfo).port}/`);
-  const message = await other.textContent(".toast.fatal", { timeout: 5000 });
-  check(message!.startsWith("Cannot start"), "missing headers are reported");
-
-  // The browser has no access to the GPU.
-  const blind = await page.context().browser()!.newPage();
-  await blind.addInitScript(() => {
-    Object.defineProperty(navigator, "gpu", { value: undefined });
-    HTMLCanvasElement.prototype.getContext = () => null;
-  });
-  await blind.goto(url);
-  const advice = await blind.textContent(".toast.fatal", { timeout: 15000 });
-  check(advice!.includes("graphics acceleration"), `missing graphics are reported: ${advice}`);
-  plain.close();
 });

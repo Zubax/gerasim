@@ -389,12 +389,13 @@ physics.onStats = (stats) => {
   // There is nothing to tell if everything is at rest.
   status.hidden = stats.idle && !isPaused();
 };
-physics.onFailure = (message) => toast(`Simulation crashed, reload the page: ${message}`, "fatal");
+physics.onFailure = (message) => toast(`The simulation has crashed, reload the page: ${message}`, "fatal");
+viewer.onFailure = () => toast("The connection to the graphics card is lost. Save the scene and reload the page", "fatal");
 
 // Nothing is saved automatically.
 window.addEventListener("beforeunload", (e) => bodies.size > 0 && e.preventDefault());
 
-async function start(): Promise<void> {
+export async function start(): Promise<void> {
   await Promise.all([viewer.start(), physics.ready]);
   setUpPointer();
   setUpKeyboard();
@@ -403,8 +404,6 @@ async function start(): Promise<void> {
   setUpDivider();
   document.body.dataset["ready"] = "true";
 }
-
-start().catch((e: Error) => toast(`Cannot start: ${e.message}`, "fatal"));
 
 // For experiments in the console of the browser, and for the tests.
 Object.assign(window, { gerasim: { viewer, physics } });

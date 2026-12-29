@@ -128,6 +128,7 @@ export class Viewer {
   private edgesShown = true;
   /** The body that is in the hand. */
   held: number | null = null;
+  onFailure = () => {};
   private needsRender = true;
   private needsShadows = true;
   private lastFrame = 0;
@@ -175,11 +176,10 @@ export class Viewer {
   }
 
   async start(): Promise<void> {
-    // The renderer does not explain what is wrong.
-    if (!(await navigator.gpu?.requestAdapter()) && !document.createElement("canvas").getContext("webgl2")) {
-      throw new Error("3D graphics are off. Turn on graphics acceleration in the browser settings and restart the browser");
-    }
-    await this.renderer.init();
+    await this.renderer.init().catch((e: Error) => {
+      throw new Error(`the graphics do not work: ${e.message}`);
+    });
+    this.renderer.onDeviceLost = () => this.onFailure();
     this.renderer.shadowMap.enabled = true;
     this.resize();
     this.renderer.setAnimationLoop((time) => {

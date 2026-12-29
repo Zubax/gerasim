@@ -10,6 +10,8 @@ import type { ImportEvent, ImportRequest } from "./protocol.ts";
 import { isSceneBusy } from "./saving.ts";
 import { byId, el, toast } from "./ui.ts";
 
+const solids = (n: number) => `${n} solid${n === 1 ? "" : "s"}`;
+
 let kernel: Promise<WebAssembly.Module> | null = null;
 
 /** The next call tries again after a failure. */
@@ -73,7 +75,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
   const choice = dialog.choice;
   let source: Source | undefined;
   let ready = Promise.resolve();
-  worker.onerror = (e) => fail(e.message || "import failure");
+  worker.onerror = (e) => fail(e.message || "the importer cannot be downloaded, reload the page");
   worker.onmessage = ({ data }: MessageEvent<ImportEvent>) => {
     switch (data.type) {
       case "summary":
@@ -110,8 +112,8 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
           });
           // The solids that have no mesh are counted already.
           const failed = data.failed + data.bodies.filter((b, i) => b.parts.length && !created[i]).length;
-          if (failed) toast(`${file.name}: ${failed} solids failed to import`);
-          if (data.incomplete) toast(`${file.name}: ${data.incomplete} solids have missing faces`);
+          if (failed) toast(`${file.name}: ${solids(failed)} failed to import`);
+          if (data.incomplete) toast(`${file.name}: missing faces in ${solids(data.incomplete)}`);
           // They may be being updated right now, in which case the next frame gets them.
           if (!updatePoses()) for (let k = 0; k < 2; k++) await new Promise(requestAnimationFrame);
           if (isFirst) viewer.fit(undefined, !isPaused());
@@ -132,7 +134,7 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
   request({ type: "open", file });
   getKernel().then(
     (module) => request({ type: "kernel", module }),
-    () => fail("cannot load the CAD kernel"),
+    (error: Error) => fail(`cannot load the CAD kernel: ${error.message}`),
   );
   void previous.then(() => {
     background.forEach((w) => w.postMessage({ type: "yield" } satisfies ImportRequest));

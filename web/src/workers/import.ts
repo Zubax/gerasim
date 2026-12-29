@@ -2,6 +2,7 @@
 // assembles the results into bodies.
 
 import { borders } from "../features.ts";
+import { explain } from "../loading.ts";
 import type { MeshOptions } from "../kernel.ts";
 import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type NodeInfo, type Vec3 } from "../model.ts";
 import type { BodyPlan, Extent, ImportEvent, ImportRequest, PartRef, RenderMesh, Split, TreeNode } from "../protocol.ts";
@@ -32,7 +33,7 @@ function send(event: ImportEvent, transfer: Transferable[] = []): void {
 }
 
 function fail(error: unknown): void {
-  send({ type: "error", message: error instanceof Error ? error.message : String(error) });
+  send({ type: "error", message: explain(error) });
 }
 
 addEventListener("message", ({ data }: MessageEvent<ImportRequest>) => {
@@ -527,7 +528,7 @@ class Run {
         else if ("retry" in data) worker.postMessage(file.extract(new Uint32Array([chunk[data.retry]!])));
         else resolve(data.meshes);
       };
-      worker.onerror = (e) => reject(new Error(e.message || "CAD kernel failure"));
+      worker.onerror = (e) => reject(new Error(e.message || "the CAD kernel cannot be downloaded, reload the page"));
       worker.postMessage(job, [job.step.buffer]);
     });
   }

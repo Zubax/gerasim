@@ -20,7 +20,7 @@ found in `Cargo.lock`, and Node.js.
     Cross-Origin-Opener-Policy: same-origin
     Cross-Origin-Embedder-Policy: require-corp
 
-The browsers also insist on HTTPS unless it is served from localhost. Only their current versions are supported. Nothing is uploaded anywhere.
+The browsers also insist on HTTPS unless it is served from localhost. Only their current versions are supported, and phones are not. Nothing is uploaded anywhere.
 
 ## Usage
 
@@ -105,7 +105,7 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/cuts.ts`, `alignment.ts`, `holding.ts`, `marks.ts` | The planes and what they stick to, the hand, and the lines and points on top of the view. |
 | `web/src/history.ts`, `world.ts` | Undo and redo; the bodies and the mates at some moment, which can be brought back. |
 | `web/src/scene.ts`, `web/src/workers/scene.ts` | The format of the saved scenes. |
-| `web/src/ui.ts`, `icons.ts`, `main.ts`, `requirements.ts` | Dialogs, and the handling of the input. |
+| `web/src/ui.ts`, `icons.ts`, `main.ts`, `boot.ts` | Dialogs, the handling of the input, and the check of the browser before everything else. |
 
 **Import.** OpenCASCADE cannot tessellate a complex 200 MB model within the 4 GB available to WebAssembly,
 and it takes a minute to try. The core splits the file into pieces of about a megabyte, which are processed
@@ -163,6 +163,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run e2e -- [a.step b.step]                        # the built application in Chrome
     npm run inspect                                       # the same for the tree, cuts, and measurements
     npm run masses                                        # the same for the masses and the materials
+    npm run faults                                        # what the user is told if something is wrong
     npm run split -- a.step solids                        # speed of an assembly divided into loose bodies
 
 ## Deployment

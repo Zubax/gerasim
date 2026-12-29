@@ -1,6 +1,6 @@
 // Runs the simulation in real time and publishes the poses through shared memory.
 
-import { loadModule } from "../loading.ts";
+import { explain, loadModule } from "../loading.ts";
 import type { ItemMesh, Vec3 } from "../model.ts";
 import {
   type BodyInfo,
@@ -260,7 +260,7 @@ addEventListener("message", async ({ data }: MessageEvent<{ shared: SharedArrayB
       const ready: PhysicsModule = { module, memory };
       postMessage({ ready });
     } catch (error) {
-      postMessage({ failure: String(error) });
+      postMessage({ failure: explain(error) });
     }
     return;
   }
@@ -274,7 +274,9 @@ addEventListener("message", async ({ data }: MessageEvent<{ shared: SharedArrayB
     }
     postMessage({ id, result });
   } catch (error) {
-    postMessage({ id, error: error instanceof Error ? error.message : String(error) });
+    postMessage({ id, error: explain(error) });
+    // Nothing is going to work after this, so let the page know.
+    if (error instanceof WebAssembly.RuntimeError) reportError(error);
   }
   // Looking does not change anything, everything else does.
   if (!isPassive(method)) wake();
