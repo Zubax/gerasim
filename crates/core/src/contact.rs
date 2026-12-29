@@ -504,7 +504,11 @@ impl Query<'_> {
             }
             let is_inside = |q: V3| Some((inside(q, &t2.v, t2.n, &t2.edge_kind, dist, reach)?, q));
             let here = is_inside(q - t2.n * dist);
-            let meeting = || is_inside(q + crossing(dist, moves.map(|m| (m, m.dot(t2.n))))?);
+            let shift = crossing(dist, moves.map(|m| (m, m.dot(t2.n))));
+            let meeting = || is_inside(q + shift?);
+            if dist > 0.0 && shift.is_some() && meeting().is_none() {
+                continue; // They pass by each other.
+            }
             if let Some(found) = here.or_else(meeting)
                 && let n2 = rot * t2.n
                 && supports(m1.cone(v), n2)
@@ -541,7 +545,11 @@ impl Query<'_> {
             }
             let is_inside = |p: V3| Some((inside(p, &t1.v, t1.n, &t1.edge_kind, dist, reach)?, p));
             let here = is_inside(p - t1.n * dist);
-            let meeting = || is_inside(p + crossing(dist, moves.map(|m| (m, m.dot(t1.n))))?);
+            let shift = crossing(dist, moves.map(|m| (m, m.dot(t1.n))));
+            let meeting = || is_inside(p + shift?);
+            if dist > 0.0 && shift.is_some() && meeting().is_none() {
+                continue; // They pass by each other.
+            }
             if let Some(found) = here.or_else(meeting)
                 && supports(m2.cone(v), inv * t1.n)
             {
@@ -577,13 +585,16 @@ impl Query<'_> {
             }
             let far = extended_reach(reach, dist);
             let here = (beyond <= far).then_some((p1, p1 + n * dist, beyond));
-            let moves = [&self.past, &self.next].map(|f| f.at(p1)).map(|m| (m, m.dot(n)));
+            let shift = crossing(dist, [&self.past, &self.next].map(|f| f.at(p1)).map(|m| (m, m.dot(n))));
             let meeting = || {
-                let shift = crossing(dist, moves)?;
+                let shift = shift?;
                 let moved = Edge { a: g.a + shift, b: g.b + shift, ..g };
                 let (p1, n, dist, beyond) = edge_edge(f, &moved, tolerance)?;
                 (beyond <= far).then_some((p1, p1 + n * dist - shift, beyond))
             };
+            if dist > 0.0 && shift.is_some() && meeting().is_none() {
+                continue; // They pass by each other.
+            }
             if let Some(found) = here.or_else(meeting) {
                 let fid = [FID_EDGE | e1, FID_EDGE | e2];
                 let half_width = f.half_width.max(g.half_width);

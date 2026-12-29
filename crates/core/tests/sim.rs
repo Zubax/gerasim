@@ -1804,6 +1804,36 @@ fn tumbling_parts_do_not_sink() {
     assert!(worst < 0.005, "{worst}");
 }
 
+/// What falls exactly through an opening does not catch on the bevel next to it.
+#[test]
+fn close_misses_are_not_contacts() {
+    let mut worst = 0.0_f64;
+    for k in 0..60 {
+        let gap = 0.02 + 0.04 * (k as f64 * 0.618).fract();
+        let mut sim = Sim::default();
+        // The opening is between a vertical wall and an edge with a bevel above it.
+        let width = 4.0 + 2.0 * gap as f32;
+        let bevel = extrude(&[[-10.0, 0.0], [0.0, 0.0], [0.0, 10.0], [-5.0, 15.0], [-10.0, 15.0]], 20.0);
+        let wall = cuboid(V3::new(width, -10.0, 0.0), V3::new(width + 5.0, 10.0, 15.0));
+        let base = sim.drop_body(vec![bevel, wall], PLASTIC, [0.0; 2], 30.0).unwrap();
+        sim.set_fixed(base, true);
+        let part = sim.drop_body(block(4.0, 8.0, 6.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let body = sim.body(base).unwrap();
+        let origin = body.point(body.origin);
+        sim.set_pose(
+            part,
+            origin + D3::new(2.0 + gap, 0.0, 30.0 + 10.0 * (k as f64 * 0.414).fract()),
+            DQuat::IDENTITY,
+        );
+        for _ in 0..24 {
+            sim.step();
+            let speed = sim.body(part).unwrap().velocity;
+            worst = worst.max(speed.x.abs());
+        }
+    }
+    assert!(worst < 1.0, "{worst}");
+}
+
 /// The normal between edges that are almost parallel may turn a lot although the edges themselves hardly move.
 #[test]
 fn almost_parallel_edges_do_not_push() {
