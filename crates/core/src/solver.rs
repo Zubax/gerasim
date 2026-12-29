@@ -52,7 +52,7 @@ const LINE_TOLERANCE: f64 = 0.05;
 /// Acceptable error of the speeds, mm/s.
 const TOLERANCE: f64 = 1.0e-3;
 /// The same relative to the largest speed if there are more bodies than `MANY_BODIES`.
-const RELATIVE_TOLERANCE: f64 = 1.0e-3;
+const RELATIVE_TOLERANCE: f64 = 0.01;
 const MANY_BODIES: usize = 100;
 
 /// A free body in the world frame.

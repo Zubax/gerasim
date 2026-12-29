@@ -18,7 +18,7 @@ pub type MateId = u32;
 pub const RATE: f64 = 240.0;
 /// Bodies must not move farther than this relative to each other between the checks for contacts, mm,
 /// otherwise thin features could jump over each other. Steps are divided as necessary.
-const MAX_TRAVEL: f32 = 0.25;
+const MAX_TRAVEL: f32 = 0.5;
 const MAX_SUBSTEPS: usize = 16;
 const GRAVITY: f64 = 9806.65;
 /// Speed limit, mm/s. It bounds the distance over which contacts have to be anticipated.
