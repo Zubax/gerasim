@@ -176,6 +176,16 @@ export class Viewer {
     new ResizeObserver(() => this.resize()).observe(container);
   }
 
+  /** What draws all of this. */
+  get graphics(): string {
+    const { device, gl } = this.renderer.backend as { device?: GPUDevice; gl?: WebGL2RenderingContext };
+    const { vendor, architecture } = device?.adapterInfo ?? {};
+    if (device) return `WebGPU, ${vendor} ${architecture}`;
+    // The name of the graphics card is not available otherwise.
+    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+    return `WebGL, ${gl?.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)}`;
+  }
+
   private report(message: string): void {
     console.error(message);
     this.onError(message);

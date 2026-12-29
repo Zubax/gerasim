@@ -9,6 +9,7 @@ const headers = {
 export default defineConfig({
   server: { headers },
   preview: { headers },
+  define: { VERSION: JSON.stringify(process.env["GITHUB_SHA"] ?? "") },
   worker: { format: "es" },
   build: { target: "esnext", chunkSizeWarningLimit: 2000 },
   optimizeDeps: { exclude: ["occt-wasm"] },

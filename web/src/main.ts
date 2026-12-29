@@ -48,6 +48,7 @@ import { openScene, saveScene, sceneReady } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
 import { activeTool, useTool } from "./tools.ts";
 import { drill, reveal, setUpDivider } from "./tree.ts";
+import { reportBug } from "./report.ts";
 import { byId, helpDialog, toast } from "./ui.ts";
 
 const IS_MAC = /Mac/.test(navigator.platform);
@@ -107,6 +108,7 @@ const COMMANDS = {
   ortho: () => setOrthographic(!viewer.navigation.orthographic),
   "show-all": showAll,
   fit: () => afterClicks(fit),
+  bug: () => reportBug(viewer.graphics),
   help: helpDialog,
 };
 

@@ -13,6 +13,7 @@ const ICONS = {
   contacts: '<path d="M3 18h18"/><circle cx="12" cy="11" r="7"/><circle cx="12" cy="18" r="2" fill="currentColor"/>',
   fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><rect x="9" y="9" width="6" height="6"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.7a2.5 2.5 0 1 1 3.6 2.2c-.8.4-1.1.9-1.1 1.8M12 16.8v.3"/>',
+  bug: '<path d="M8 9.500a4 4 0 0 1 8 0v5.500a4 4 0 0 1-8 0zM8 11h8M12 11v8"/><path d="M9.500 6L8 3.500M14.500 6L16 3.500M8 13H4M16 13h4M8.200 9.500L5 7.500M15.800 9.500L19 7.500M8.300 16.500L5 19M15.700 16.500L19 19"/>',
   pin: '<path d="M9 3.5h6l-.8 6 2.8 3.5H7l2.8-3.5zM12 13v7.5"/>',
   hide: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
   remove: '<path d="M4.5 6.5h15M9.5 6V4h5v2M6.5 6.5l1 13.5h9l1-13.5M10 10.5v6M14 10.5v6"/>',

@@ -124,9 +124,14 @@ dialog {
 }
 
 /** In line with the others, which have titles above. */
+#toolbar #bug,
 #toolbar #help {
   flex: none;
-  margin: 13px 14px 0 auto;
+  margin: 13px 14px 0 0;
+}
+
+#toolbar #bug {
+  margin: 13px 0 0 auto;
 }
 
 #logo {
@@ -134,7 +139,7 @@ dialog {
   line-height: 0;
 }
 
-@media (width < 1420px) {
+@media (width < 1510px) {
   #logo {
     display: none;
   }

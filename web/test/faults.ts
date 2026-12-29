@@ -107,6 +107,14 @@ await run(4185, async (page, url) => {
   await other.context().close();
   plain.close();
 
+  // A bug report contains what the user would hardly think of.
+  await page.context().route("https://github.com/**", (r) => r.fulfill({ body: "GitHub" }));
+  const [issue] = await Promise.all([page.context().waitForEvent("page", { timeout: 10000 }), page.click("#bug")]);
+  const report = new URL(issue.url());
+  const facts = report.searchParams.get("body") ?? "";
+  check(report.href.startsWith("https://github.com/Zubax/gerasim/issues/new?") && /Version: .+\nBrowser: Mozilla.+\nGraphics: Web(GPU|GL), .+/.test(facts), `a bug can be reported: ${facts.split("---")[1]!.trim().replaceAll("\n", "; ")}`);
+  await issue.close();
+
   // Wrong files.
   for (const [text, expected] of [["", "not a STEP file"], ["ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;", "no solids found"]] as const) {
     await page.setInputFiles("#files", saveText("wrong.step", text));
