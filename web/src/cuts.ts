@@ -1,7 +1,7 @@
 // Planes that cut either everything or some of the parts. They stay where they are when the bodies move.
 
 import { TransformControls } from "three/addons/controls/TransformControls.js";
-import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
+import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Matrix4, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
 import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
 import { type PartSet, type Source, allParts, bodiesOf, hideActive, partSet, physics, refresh, selection, setActive, setCutsOf, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
@@ -35,16 +35,22 @@ let active: Cut | null = null;
 export const DEPTH = 1e-3;
 
 const Z = new Vector3(0, 0, 1);
-const AXES = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), Z];
-/** Bodies whose orientations differ by less than this are parallel, rad. */
-const PARALLEL = 1e-3;
+const AXES: readonly Vector3[] = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), Z];
 
-/** The axes of the bodies that are cut, or those of the world if everything is, or if the bodies are turned differently. */
-function axesOf(parts: PartSet | null): Vector3[] {
-  const turns = parts ? bodiesOf(parts).map((b) => viewer.bodies.get(b.id)!.group.quaternion) : [];
-  const [first] = turns;
-  if (!first || turns.some((q) => q.angleTo(first) > PARALLEL)) return AXES;
-  return AXES.map((a) => a.clone().applyQuaternion(first).normalize());
+/** The axes of the body that is cut, the heaviest one if there are several, or those of the world if everything is. */
+function axesOf(parts: PartSet | null): readonly Vector3[] {
+  const [first] = parts ? bodiesOf(parts).sort((a, b) => b.mass - a.mass) : [];
+  if (!first) return AXES;
+  const { quaternion } = viewer.bodies.get(first.id)!.group;
+  return AXES.map((a) => a.clone().applyQuaternion(quaternion).normalize());
+}
+
+/** Orients the handle such that its rings are aligned with the axes too, if possible. */
+function direct({ handle, parts }: Pick<Cut, "handle" | "parts">, normal: Vector3): void {
+  // The one that is the farthest from the normal.
+  const [side] = [...axesOf(parts)].sort((a, b) => Math.abs(a.dot(normal)) - Math.abs(b.dot(normal)));
+  const x = side!.clone().projectOnPlane(normal).normalize();
+  handle.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(x, normal.clone().cross(x), normal));
 }
 
 setCutsOf((source, part) => {
@@ -140,11 +146,7 @@ rings.addEventListener("dragging-changed", () => (arrow.enabled = !rings.draggin
 
 function activate(cut: Cut | null): void {
   if (cut) {
-    const removeIt = () => {
-      checkpoint("look");
-      remove(cut);
-    };
-    setActive({ hide: () => showHandle(null), remove: removeIt });
+    setActive({ hide: () => showHandle(null), remove: () => removeByUser(cut) });
     showHandle(cut);
   } else if (active) hideActive();
 }
@@ -238,7 +240,7 @@ export function addCut(): void {
 function create(name: string, normal: Vector3, point: Vector3, parts: PartSet | null, enabled = true): Cut {
   const handle = new Object3D();
   handle.position.copy(point);
-  handle.quaternion.copy(new Quaternion().setFromUnitVectors(Z, normal));
+  direct({ handle, parts }, normal.clone().normalize());
   const row = el("li");
   const cut: Cut = { name, cut: { plane: new Plane(), version: 0 }, parts, enabled, row, handle };
   setPlane(cut);
@@ -270,6 +272,11 @@ function remove(cut: Cut): void {
   changed();
 }
 
+function removeByUser(cut: Cut): void {
+  checkpoint("look");
+  remove(cut);
+}
+
 export function removeCuts(): void {
   [...cuts].forEach(remove);
 }
@@ -278,6 +285,7 @@ function buildRow(cut: Cut): void {
   const { row, name } = cut;
   const edited = () => {
     moved(cut);
+    updateRange(cut);
     if (!activeTool()) activate(cut);
   };
   const turnTo = (axis: Vector3) => {
@@ -286,12 +294,12 @@ function buildRow(cut: Cut): void {
     const along = cut.cut.plane.normal.dot(axis);
     const view = viewer.camera.getWorldDirection(new Vector3());
     const sign = (Math.abs(along) > 0.1 ? along : axis.dot(view)) < 0 ? -1 : 1;
-    cut.handle.quaternion.setFromUnitVectors(Z, axis.clone().multiplyScalar(sign));
+    direct(cut, axis.clone().multiplyScalar(sign));
     edited();
   };
   const flip = () => {
     checkpoint("look");
-    cut.handle.quaternion.setFromUnitVectors(Z, cut.cut.plane.normal.clone().negate());
+    direct(cut, cut.cut.plane.normal.clone().negate());
     edited();
   };
   const toggle = iconButton("hide", "", "Turn on or off", () => {
@@ -308,6 +316,7 @@ function buildRow(cut: Cut): void {
     checkpoint("look");
     cut.parts = selection.size ? partSet(selection.values()) : null;
     updateRow(cut);
+    updateRange(cut);
     changed();
   };
   const moveTo = (value: number) => {
@@ -337,14 +346,10 @@ function buildRow(cut: Cut): void {
     };
     return b;
   });
-  const removeThis = () => {
-    checkpoint("look");
-    remove(cut);
-  };
   const edit = el("div", { className: "edit" }, ...axes, iconButton("flip", "", "Flip", flip), position, " mm", slider);
   // Clicks here must not hide the handle.
   edit.onclick = (e) => e.stopPropagation();
-  row.append(el("span", { className: "name" }, name), target, toggle, iconButton("remove", "", "Remove", removeThis), edit);
+  row.append(el("span", { className: "name" }, name), target, toggle, iconButton("remove", "", "Remove", () => removeByUser(cut)), edit);
   updateRow(cut);
 }
 

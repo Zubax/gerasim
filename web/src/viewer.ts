@@ -126,6 +126,7 @@ export class Viewer {
   private readonly centerMark = makeCenterMark();
   private readonly grid = new Group();
   private edgesShown = true;
+  private readonly ghostMaterial = edgeMaterial(GHOST_LOOK);
   /** The body that is in the hand. */
   held: number | null = null;
   private needsRender = true;
@@ -350,7 +351,7 @@ export class Viewer {
         body.ghost.position.set(...body.origin);
         for (const layer of hidden.size ? body.layers.filter((l) => !l.detail) : []) {
           const edges = this.subset(body, layer, hidden, "edges");
-          if (edges) body.ghost.add(new LineSegments(edges, edgeMaterial(GHOST_LOOK)));
+          if (edges) body.ghost.add(new LineSegments(edges, this.ghostMaterial));
         }
         body.group.add(body.ghost);
         if (body.ghost.children.length) this.invalidate();
@@ -360,10 +361,7 @@ export class Viewer {
 
   private clearGhost(body: BodyView): void {
     const own = new Set(body.layers.map((l) => l.edges));
-    for (const { geometry, material } of (body.ghost?.children ?? []) as LineSegments<BufferGeometry, LineBasicNodeMaterial>[]) {
-      material.dispose();
-      if (!own.has(geometry)) disposeIndex(geometry);
-    }
+    for (const { geometry } of (body.ghost?.children ?? []) as LineSegments[]) if (!own.has(geometry)) disposeIndex(geometry);
     body.ghost?.removeFromParent();
     body.ghost = null;
   }

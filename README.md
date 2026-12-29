@@ -47,11 +47,12 @@ which consist of parts; the number at the top is that of the bodies. Click a par
 and click again to select the component inside of it, one level deeper each time. *Split* divides a body into the
 components of the next level, which can be divided further; they keep their motion, mates, and measurements. The
 context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be fixed and
-removed.
+removed. *Show all* shows everything that is hidden or almost transparent.
 
-*Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle, by the slider, or by entering its
-position; it stays in the world when the parts move. While being moved, it sticks to the directions of the axes, and to
-the flat faces of the parts, unless Alt is held. The axes are those of the body that is cut, or of the world if everything is. The button in the list applies it to another selection.
+*Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle, by the slider, or by
+entering its position; it stays in the world when the parts move. The handle sticks to the directions of the axes, and to
+the flat faces of the parts, unless Alt is held. The axes are those of the body that is cut, the heaviest one if there are
+several, or of the world if everything is cut. The button in the list applies it to another selection.
 
 *Measure* displays the size of the feature that is clicked, such as the diameter of a circle, the length of an edge, or
 the area of a flat face. The next click turns this into the distance or the angle between the two features; click

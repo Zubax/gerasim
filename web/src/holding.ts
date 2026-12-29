@@ -92,12 +92,17 @@ export function turnHeld(axis: Axis, angle: number): void {
   const up = Math.abs(view.z) > 0.99 ? right.clone().cross(view) : new Vector3(0, 0, 1);
   const vector = { up, right, view }[axis];
   // Exact turns are made about the nearest axis of the world, otherwise nothing would ever be aligned.
-  if (Math.abs(angle) > 1) vector.copy(nearestAxis(vector));
+  if (Math.abs(angle) > 1) vector.copy(nearestAxes(right, view)[axis]);
   void physics.call.turnGrab(vector.multiplyScalar(angle).toArray());
 }
 
-function nearestAxis(v: Vector3): Vector3 {
-  const a = v.toArray().map(Math.abs);
-  const k = a.indexOf(Math.max(...a));
-  return new Vector3().setComponent(k, Math.sign(v.getComponent(k)));
+/** Every direction gets an axis of its own. */
+function nearestAxes(right: Vector3, view: Vector3): Record<Axis, Vector3> {
+  const free = new Set([0, 1, 2]);
+  const take = (v: Vector3): Vector3 => {
+    const k = [...free].reduce((a, b) => (Math.abs(v.getComponent(b)) > Math.abs(v.getComponent(a)) ? b : a));
+    free.delete(k);
+    return new Vector3().setComponent(k, Math.sign(v.getComponent(k)) || 1);
+  };
+  return { right: take(right), view: take(view), up: take(right.clone().cross(view)) };
 }

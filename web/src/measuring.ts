@@ -189,6 +189,7 @@ export function addMeasurement(anchors: Entry["anchors"]): Entry {
     el("span", { className: "notes" }),
   );
   row.onclick = () => {
+    useTool(null);
     activate(entry);
     viewer.fit(anchors.flatMap(({ source, part }) => viewer.boxes(source.owners[part]!.id, new Set([part]))));
   };

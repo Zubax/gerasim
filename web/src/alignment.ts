@@ -61,10 +61,10 @@ export function findFaces(parts: PartSet): Face[] {
 }
 
 /** Turns the handle, whose Z axis is the normal of the plane, if it is almost aligned with something. */
-export function alignDirection({ quaternion }: Object3D, axes: Vector3[], faces: Face[]): void {
+export function alignDirection({ quaternion }: Object3D, axes: readonly Vector3[], faces: Face[]): void {
   const normal = Z.clone().applyQuaternion(quaternion);
   const least = MIN_AREA[0] * (faces[0]?.area ?? 0);
-  const bothWays = (list: Vector3[]) => list.flatMap((d) => [d, d.clone().negate()]);
+  const bothWays = (list: readonly Vector3[]) => list.flatMap((d) => [d, d.clone().negate()]);
   const large = bothWays(faces.filter((f) => f.area >= least).map((f) => f.normal));
   // The axes are more important.
   for (const [directions, limit] of [[bothWays(axes), NEAR_AXIS], [large, NEAR_FACE]] as const) {

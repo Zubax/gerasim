@@ -373,7 +373,7 @@ await run(4183, async (page, url) => {
     page.waitForFunction((text) => document.querySelector("#prompt")!.textContent!.includes(text), text, { timeout: 5000 }).then(() => true, () => false);
   check(await prompted("Face 392 mm²"), "the top face is under the pointer");
   await page.keyboard.press("Shift+Z");
-const changed = () => page.waitForFunction(() => !document.querySelector("#prompt")!.textContent!.includes("392"), null, { timeout: 5000 });
+  const changed = () => page.waitForFunction(() => !document.querySelector("#prompt")!.textContent!.includes("392"), null, { timeout: 5000 });
   check(await changed().then(() => true, () => false), "and something else after turning the view over");
   await page.keyboard.press("m");
   await page.keyboard.press("z");
@@ -536,14 +536,16 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
     page.evaluate(() => {
       const { viewer } = (window as unknown as Exposed).gerasim;
       type Controls = { mode: string; axis: string | null; object?: Object3D };
-      let state = { axis: null as string | null, normal: [0, 0, 0], x: 0, y: 0 };
+      let state = { axis: null as string | null, isFacing: false, normal: [0, 0, 0], x: 0, y: 0 };
       viewer["scene"].traverse((o) => {
         const { controls } = o as unknown as { controls?: Controls };
         if (controls?.mode !== "rotate" || !controls.object) return;
         const { position, quaternion } = controls.object;
         const [at, box] = [position.clone().project(viewer.camera), viewer.canvas.getBoundingClientRect()];
         const normal = position.clone().set(0, 0, 1).applyQuaternion(quaternion).toArray();
-        state = { axis: controls.axis, normal, x: box.x + ((at.x + 1) / 2) * box.width, y: box.y + ((1 - at.y) / 2) * box.height };
+        const own = position.clone().set(+(controls.axis === "X"), +(controls.axis === "Y"), 0).applyQuaternion(quaternion);
+        const isFacing = Math.abs(own.dot(viewer.camera.getWorldDirection(position.clone()))) > 0.99;
+        state = { axis: controls.axis, isFacing, normal, x: box.x + ((at.x + 1) / 2) * box.width, y: box.y + ((1 - at.y) / 2) * box.height };
       });
       return state;
     });
@@ -591,7 +593,7 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
     for (let k = 0; k < 200 && Number.isNaN(turnedBy); k++) {
       const [radius, start] = [20 + 3 * Math.floor(k / 4), 0.6 + 1.5 * (k % 4)];
       await page.mouse.move(...at(radius, start));
-      if ((await ring()).axis !== key.at(-1)!.toUpperCase()) continue;
+      if (!(await ring()).isFacing) continue;
       // The dimensions are in front of the handle.
       if (await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.canvas.style.cursor)) continue;
       await page.keyboard.down("Alt");
@@ -624,6 +626,28 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
   check(turns[0]! < 1e-3 && Math.abs(turns[1]! - 0.2) < 1e-3, `the plane sticks to the axis: ${turns}`);
   const turned = [await align("rotate", 0.23, 0.3), await align("rotate", 0.07, 0.3)];
   check(Math.abs(turned[0]! - 0.3) < 1e-3 && Math.abs(turned[1]! - 0.07) < 1e-3, `to that of the body, not of the world: ${turned}`);
+  // The rings of the handle are aligned with the body as well.
+  const twist = await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    const { bodies } = viewer;
+    for (const { group } of bodies.values()) group.rotation.z += 0.5;
+    [...document.querySelectorAll<HTMLButtonElement>("#cuts .edit button")].find((b) => b.textContent === "X")!.click();
+    let worst = 1;
+    viewer["scene"].traverse((o) => {
+      const { controls } = o as unknown as { controls?: { object?: Object3D } };
+      if (!controls?.object) return;
+      const { quaternion, position } = controls.object;
+      for (const own of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
+        const d = position.clone().fromArray(own).applyQuaternion(quaternion).applyQuaternion(bodies.values().next().value!.group.quaternion.clone().invert());
+        worst = Math.min(worst, Math.max(...d.toArray().map(Math.abs)));
+      }
+    });
+    for (const { group } of bodies.values()) group.rotation.z -= 0.5;
+    return worst;
+  });
+  check(twist > 0.999, `the handle is aligned with the body: ${twist}`);
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(150);
   const face = -(await position());
   const shifts = [await align("translate", face + 0.2), await align("translate", face - 2.5)];
   check(Math.abs(shifts[0]! - face) < 1e-3 && Math.abs(shifts[1]! - face + 2.5) < 1e-3, `the plane sticks to the face at ${face}: ${shifts}`);

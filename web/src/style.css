@@ -418,16 +418,13 @@ dialog {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
   flex-basis: 100%;
   color: var(--muted);
 }
 
 .edit input {
   width: 84px;
-}
-
-#side .edit {
-  flex-wrap: wrap;
 }
 
 #side .edit input[type="range"] {
