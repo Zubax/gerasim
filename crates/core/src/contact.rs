@@ -120,7 +120,29 @@ pub struct Contact {
     pub force: glam::DVec3,
 }
 
+/// What the normal of a contact turns together with.
+pub enum Support {
+    First,
+    Second,
+    /// The directions of the edges in the frames of their shapes.
+    Edges(V3, V3),
+}
+
 impl Contact {
+    /// The shapes are missing if this is a contact with the ground.
+    pub fn support(&self, shapes: Option<[&CollisionMesh; 2]>) -> Option<Support> {
+        let [m1, m2] = shapes?;
+        let index = |fid: u32| (fid & !FID_FACE) as usize;
+        Some(match self.fid.map(|fid| fid & FID_FACE) {
+            [FID_FACE, _] => Support::First,
+            [_, FID_FACE] => Support::Second,
+            _ => {
+                let direction = |m: &CollisionMesh, fid: u32| m.edges.get(index(fid)).map(|e| e.b - e.a);
+                Support::Edges(direction(m1, self.fid[0])?, direction(m2, self.fid[1])?)
+            }
+        })
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.force != glam::DVec3::ZERO
     }

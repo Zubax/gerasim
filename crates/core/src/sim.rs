@@ -1,6 +1,6 @@
 //! The simulation as the user sees it: bodies made of parts, mates, and a hand that moves things.
 
-use crate::contact::{self, Joint, MARGIN, Motion, Pair, Pose};
+use crate::contact::{self, Joint, MARGIN, Motion, Pair, Pose, Support};
 use crate::geom::{CollisionMesh, D3, Moments, Part, SHEET, V3, find_root, join};
 use crate::pool;
 use crate::solver::{self, FIXED, Free, Row, Solver, Stats};
@@ -1322,7 +1322,25 @@ impl Sim {
                 let point = a.point(c.p1) + normal * (c.dist as f64 * 0.5);
                 let arms = coms.map(|c| point - c);
                 let arc = |k: usize| turning[k].map_or(D3::ZERO, |b| b.arc * arms[k]);
-                let arc = (arc(1) - arc(0)).dot(normal) / dt;
+                // The normal turns too.
+                let speed_of =
+                    |k: usize| self.body(key[k]).map_or(D3::ZERO, |b| b.velocity + b.spin.cross(arms[k]));
+                let spin = |k: usize| self.body(key[k]).map_or(D3::ZERO, |b| b.spin);
+                let shapes = self.body(key[1]).map(|b| [&*a.mesh, &*b.mesh]);
+                let turn = match c.support(shapes) {
+                    None => D3::ZERO,
+                    Some(Support::First) => spin(0).cross(normal),
+                    Some(Support::Second) => spin(1).cross(normal),
+                    Some(Support::Edges(u, v)) => {
+                        let u = a.rotation * u.as_dvec3();
+                        let v = self.body(key[1]).map_or(D3::ZERO, |b| b.rotation * v.as_dvec3());
+                        let cross = u.cross(v);
+                        let turn = spin(0).cross(u).cross(v) + u.cross(spin(1).cross(v));
+                        let turn = turn * cross.dot(normal).signum() / cross.length().max(f64::MIN_POSITIVE);
+                        turn - normal * turn.dot(normal)
+                    }
+                };
+                let arc = (arc(1) - arc(0)).dot(normal) / dt + turn.dot(speed_of(1) - speed_of(0)) * dt;
                 let dist = c.dist as f64;
                 let speed = if dist > 0.0 { -dist / dt } else { (-dist / (dt * RECOVERY)).min(PUSH_SPEED) };
                 let mobility = |k: usize| {
