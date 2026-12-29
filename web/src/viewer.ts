@@ -175,6 +175,10 @@ export class Viewer {
   }
 
   async start(): Promise<void> {
+    // The renderer does not explain what is wrong.
+    if (!(await navigator.gpu?.requestAdapter()) && !document.createElement("canvas").getContext("webgl2")) {
+      throw new Error("3D graphics are off. Turn on graphics acceleration in the browser settings and restart the browser");
+    }
     await this.renderer.init();
     this.renderer.shadowMap.enabled = true;
     this.resize();

@@ -703,5 +703,15 @@ await run(4179, async (page, url) => {
   await other.goto(`http://localhost:${(plain.address() as AddressInfo).port}/`);
   const message = await other.textContent(".toast.fatal", { timeout: 5000 });
   check(message!.startsWith("Cannot start"), "missing headers are reported");
+
+  // The browser has no access to the GPU.
+  const blind = await page.context().browser()!.newPage();
+  await blind.addInitScript(() => {
+    Object.defineProperty(navigator, "gpu", { value: undefined });
+    HTMLCanvasElement.prototype.getContext = () => null;
+  });
+  await blind.goto(url);
+  const advice = await blind.textContent(".toast.fatal", { timeout: 15000 });
+  check(advice!.includes("graphics acceleration"), `missing graphics are reported: ${advice}`);
   plain.close();
 });
