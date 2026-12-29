@@ -318,8 +318,21 @@ await run(4183, async (page, url) => {
   }, spot);
   await page.waitForTimeout(200);
   await clickLabel(3);
-  check((await highlighted()) === "35 mm,35 mm" && (await page.locator("#cuts li.selected").count()) === 0, "a dimension in front of the handle");
+  const handled = () => page.locator("#cuts li.selected").count();
+  check((await highlighted()) === "35 mm,35 mm" && (await handled()) === 0, "a dimension in front of the handle");
+  await page.locator("#cuts li .name").click();
+  check((await highlighted()) === "" && (await handled()) === 1, "either a dimension or a cut is active");
+  // The slider goes from one side of the parts to the other.
+  const slider = page.locator("#cuts input[type=range]");
+  const [least, most] = [Number(await slider.getAttribute("min")), Number(await slider.getAttribute("max"))];
+  await slider.fill(String(least));
+  const slid = Number(await page.locator("#cuts input[type=number]").inputValue());
+  check(most - least > 10 && Math.abs(slid - least) < 2e-3, `the cut follows the slider: ${slid} of ${least} to ${most}`);
   await page.locator("#cuts").getByTitle("Remove").click();
+  await clickLabel(3);
+  await page.keyboard.press("m");
+  check((await highlighted()) === "", "starting a tool removes the highlight");
+  await page.keyboard.press("m");
   await page.keyboard.press("Escape");
 
   // The views along the axes; the center stays where it is.
@@ -339,6 +352,18 @@ await run(4183, async (page, url) => {
     const shift = Math.hypot(moved[0]! - center[0]!, moved[1]! - center[1]!);
     check(axes === expected && shift < 1e-6, `the view ${key}: ${axes}, ${shift}`);
   }
+  // The keys move the view up even if it is vertical.
+  for (const key of ["z", "Shift+Z"]) {
+    await page.keyboard.press(key);
+    const before = (await viewpoint()).center[1]!;
+    const from = await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.camera.position.y);
+    await page.keyboard.down("w");
+    await page.waitForTimeout(300);
+    await page.keyboard.up("w");
+    const to = await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.camera.position.y);
+    check(to > from + 1 && Math.abs((await viewpoint()).center[1]! - before) < 1e-6, `W moves the view up: ${(to - from).toFixed(1)} mm`);
+  }
+  await page.evaluate((state) => void ((window as unknown as Exposed).gerasim.viewer.navigation.state = state), initial);
   // What is under the pointer changes along with the view.
   await page.keyboard.press("z");
   await page.keyboard.press("m");
@@ -438,13 +463,13 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
   await page.locator("#cuts li").getByText("X", { exact: true }).click();
   // It removes what is in front of the camera.
   await page.locator("#cuts").getByTitle("Flip").click();
-  await page.locator("#cuts input").fill("-5");
+  await page.locator("#cuts input[type=number]").fill("-5");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(150);
   check((await page.locator("#cuts .target").textContent()) === "2 parts", "the cut is for the selected component");
   // There is a face of the block at zero.
   const setPosition = async (x: number) => {
-    await page.locator("#cuts input").fill(String(x));
+    await page.locator("#cuts input[type=number]").fill(String(x));
     await page.keyboard.press("Enter");
     await page.waitForTimeout(150);
   };
@@ -456,7 +481,7 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
   await page.locator("#cuts").getByTitle("Flip").click();
   await setPosition(-5);
   // Pull it by the arrow, which is somewhere along the normal.
-  const position = () => page.locator("#cuts input").evaluate((e) => (e as HTMLInputElement).valueAsNumber);
+  const position = () => page.locator("#cuts input[type=number]").evaluate((e) => (e as HTMLInputElement).valueAsNumber);
   const view = () => page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.camera.position.toArray().join());
   const camera = await view();
   const [from, to] = [await place([20, 15, 10]), await place([30, 15, 10])];
@@ -558,7 +583,7 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
   const face = -(await position());
   const shifts = [await align("translate", face + 0.2), await align("translate", face - 2.5)];
   check(Math.abs(shifts[0]! - face) < 1e-3 && Math.abs(shifts[1]! - face + 2.5) < 1e-3, `the plane sticks to the face at ${face}: ${shifts}`);
-  await page.locator("#cuts input").fill("-5");
+  await page.locator("#cuts input[type=number]").fill("-5");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(150);
   await page.keyboard.press("Escape");
@@ -653,7 +678,7 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
       ).sort(),
     );
     const { view, ...rest } = await state();
-    return JSON.stringify([{ ...rest, bodies: rest.bodies.sort(), opacity: rest.opacity.map(String).sort(), sections: rest.sections.sort() }, poses, await page.locator("#cuts input").evaluateAll((list) => list.map((e) => (e as HTMLInputElement).value))]);
+    return JSON.stringify([{ ...rest, bodies: rest.bodies.sort(), opacity: rest.opacity.map(String).sort(), sections: rest.sections.sort() }, poses, await page.locator("#cuts input[type=number]").evaluateAll((list) => list.map((e) => (e as HTMLInputElement).value))]);
   };
   const steps: [string, () => Promise<void>][] = [
     ["hiding", async () => {
@@ -662,7 +687,7 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
     }],
     ["removal of a measurement", () => page.locator("#measurements").getByTitle("Remove").first().click()],
     ["a cut that is moved", async () => {
-      await page.locator("#cuts input").fill("-7");
+      await page.locator("#cuts input[type=number]").fill("-7");
       await page.keyboard.press("Enter");
     }],
     ["removal of a part that is mated", async () => {
@@ -728,7 +753,7 @@ const changed = () => page.waitForFunction(() => !document.querySelector("#promp
   await page.waitForFunction(() => document.querySelector("#toasts")!.textContent!.includes("is fixed"), null, { timeout: 5000 });
   check((await page.isEnabled("#redo")) && (await page.isDisabled("#undo")), "a fixed part cannot be picked up, which is not a step");
   const handles = () => page.locator("#cuts li.selected").count();
-  await page.locator("#cuts input").fill("-6");
+  await page.locator("#cuts input[type=number]").fill("-6");
   await page.keyboard.press("Enter");
   check((await handles()) === 1, "the cut can be moved further");
   await page.keyboard.press("Control+z");

@@ -10,21 +10,27 @@ import {
   toggleTranslucent,
   toggleVisible,
 } from "./actions.ts";
-import { type Item, bodies, itemOf, numSelections, partSet, physics, select, selection, viewer } from "./app.ts";
-import { addCut, deactivateCut, removeActiveCut, skipHandle } from "./cuts.ts";
+import {
+  type Item,
+  bodies,
+  hideActive,
+  itemOf,
+  numSelections,
+  partSet,
+  physics,
+  removeActive,
+  select,
+  selection,
+  viewer,
+} from "./app.ts";
+import { addCut, skipHandle } from "./cuts.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
 import { redo, undo } from "./history.ts";
 import { type IconName, icon } from "./icons.ts";
 import { importFiles } from "./importing.ts";
 import { showConflicts, toggleMating } from "./mating.ts";
-import {
-  clickDimension,
-  deactivateMeasurement,
-  isOverDimension,
-  removeActiveMeasurement,
-  toggleMeasuring,
-} from "./measuring.ts";
+import { clickDimension, isOverDimension, toggleMeasuring } from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
 import { type Ray, wheelRotation } from "./navigation.ts";
 import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
@@ -95,8 +101,8 @@ const COMMANDS = {
 
 function startTool(start: () => void): void {
   release();
-  // Its handle would be in the way.
-  deactivateCut();
+  // The handle of a cut would be in the way, and the marks of a dimension would look like what is being picked.
+  hideActive();
   start();
 }
 
@@ -105,12 +111,12 @@ function escape(): void {
   if (closeMenu()) return;
   if (isBusy()) release();
   else if (activeTool()) useTool(null);
-  else if (!deactivateCut() && !deactivateMeasurement()) select([]);
+  else if (!hideActive()) select([]);
 }
 
 /** Removes the cut that is being moved, the highlighted dimension, or what is selected. */
 function remove(): void {
-  if (!removeActiveCut() && !removeActiveMeasurement()) removeSelected();
+  if (!removeActive()) removeSelected();
 }
 
 /** The clicks are processed one after another, because the simulation answers later. */
@@ -259,10 +265,8 @@ function setUpKeyboard(): void {
       return;
     }
     if (e.repeat) return;
-    if (["KeyX", "KeyY", "KeyZ"].includes(code)) {
-      e.preventDefault();
-      return viewer.navigation.align(code.at(-1)!.toLowerCase() as "x" | "y" | "z", e.shiftKey);
-    }
+    // Some of these keys turn the part that is held.
+    const align = (axis: "x" | "y" | "z") => () => isBusy() || viewer.navigation.align(axis, e.shiftKey);
     const actions: Record<string, () => void> = {
       Escape: escape,
       Space: togglePause,
@@ -273,6 +277,9 @@ function setUpKeyboard(): void {
       KeyG: isHolding() ? toggleGrip : COMMANDS.grid,
       KeyE: COMMANDS.edges,
       KeyF: COMMANDS.fit,
+      KeyX: align("x"),
+      KeyY: align("y"),
+      KeyZ: align("z"),
       KeyH: () => (e.shiftKey ? showAll() : toggleVisible()),
       KeyI: () => selection.size && isolate(),
       KeyL: () => toggleFixed(),

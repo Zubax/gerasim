@@ -1,7 +1,7 @@
 // Saves scenes and opens them again.
 
-import { addBody, addSource, bodies, forgetBody, inOrder, physics, structureChanged, viewer } from "./app.ts";
-import { deactivateCut, removeCuts, restoreCuts } from "./cuts.ts";
+import { addBody, addSource, bodies, forgetBody, hideActive, inOrder, physics, structureChanged, viewer } from "./app.ts";
+import { removeCuts, restoreCuts } from "./cuts.ts";
 import { release } from "./holding.ts";
 import { importing } from "./importing.ts";
 import { captureLook, clearHistory } from "./history.ts";
@@ -122,7 +122,7 @@ export async function openScene(file: File): Promise<boolean> {
     if (bodies.size > 0 && !(await confirmDialog("Replace the current scene?", "Replace"))) return false;
     release();
     useTool(null);
-    deactivateCut();
+    hideActive();
     // It must not move until it is displayed.
     wasPaused = isPaused();
     setPaused(true);

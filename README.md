@@ -28,7 +28,7 @@ Press `?` in the application for the list of controls. The camera orbits a cente
 it with a middle click or by panning, which moves it to the dragged point. The essentials: shift-click picks a part up and
 releases it. The part hangs on the point it is held by; `Q E`, `R F`, `Z X` grip it firmly and turn it, `G`
 switches between the two, and the wheel moves it away or closer. `X`, `Y`, and `Z` align the view with the axes, and the
-same with Shift do this from the opposite side.
+same with Shift do this from the opposite side, unless a part is held.
 
 Mates are in the toolbar, one button for each kind. Click a face of the part that stays, then a face of the part
 that moves:
@@ -49,7 +49,7 @@ components of the next level, which can be divided further; they keep their moti
 context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be fixed and
 removed.
 
-*Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle or by entering its
+*Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle, by the slider, or by entering its
 position; it stays in the world when the parts move. While being moved, it sticks to the directions of the axes, and to
 the flat faces of the parts, unless Alt is held. The axes are those of the body that is cut, or of the world if everything is. The button in the list applies it to another selection.
 
@@ -58,7 +58,7 @@ the area of a flat face. The next click turns this into the distance or the angl
 the same one again, or stop the tool, to keep the size. It snaps to
 corners, edges, their middles, centers of arcs, axes, flat faces, and the points where the extensions of nearby
 edges meet, such as corners that have been rounded or beveled. The measurements follow the parts. Click a dimension to
-highlight what it is about.
+highlight what it is about; Delete removes it, and the same applies to a cut whose handle is displayed.
 
 The import dialog defines the mass (by density or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are

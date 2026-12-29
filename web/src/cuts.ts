@@ -3,7 +3,7 @@
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
 import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
-import { type PartSet, type Source, allParts, bodiesOf, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
+import { type PartSet, type Source, allParts, bodiesOf, hideActive, partSet, physics, refresh, selection, setActive, setCutsOf, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
@@ -110,13 +110,21 @@ viewer.beforeRender.push(() => {
 controls.forEach((c) => c.addEventListener("dragging-changed", () => viewer.navigation.cancel()));
 rings.addEventListener("dragging-changed", () => (arrow.enabled = !rings.dragging));
 
-/** See `numSelections`; the last thing that the user has selected is either a cut or some parts. */
-let activeSince = 0;
-
 function activate(cut: Cut | null): void {
+  if (cut) {
+    const removeIt = () => {
+      checkpoint("look");
+      remove(cut);
+    };
+    setActive({ hide: () => showHandle(null), remove: removeIt });
+    showHandle(cut);
+  } else if (active) hideActive();
+}
+
+function showHandle(cut: Cut | null): void {
   active = cut;
-  activeSince = numSelections;
   frame.removeFromParent();
+  if (cut) updateRange(cut);
   if (cut?.enabled) {
     viewer.add(cut.handle);
     cut.handle.add(frame);
@@ -134,21 +142,6 @@ export function skipHandle(): void {
   const before = controls.map((c) => c.enabled);
   controls.forEach((c) => (c.enabled = false));
   window.addEventListener("pointerup", () => controls.forEach((c, i) => (c.enabled = before[i]!)), { once: true, capture: true });
-}
-
-/** Hides the handle; returns false if there is none. */
-export function deactivateCut(): boolean {
-  if (!active) return false;
-  activate(null);
-  return true;
-}
-
-/** Returns false if there is none. */
-export function removeActiveCut(): boolean {
-  if (!active) return false;
-  checkpoint("look");
-  remove(active);
-  return true;
 }
 
 function boxesOf({ parts }: Pick<Cut, "parts">) {
@@ -285,14 +278,24 @@ function buildRow(cut: Cut): void {
     updateRow(cut);
     changed();
   };
+  const moveTo = (value: number) => {
+    const direction = signless(cut.cut.plane.normal);
+    cut.handle.position.addScaledVector(direction, value - cut.handle.position.dot(direction));
+    moved(cut);
+    if (!activeTool() && active !== cut) activate(cut);
+  };
   const position = el("input", { type: "number", step: "any" });
   position.onchange = () => {
     if (!Number.isFinite(position.valueAsNumber)) return updateRow(cut);
     checkpoint("look");
-    const { normal } = cut.cut.plane;
-    const [direction, value] = [signless(normal), position.valueAsNumber];
-    cut.handle.position.addScaledVector(direction, value - cut.handle.position.dot(direction));
-    edited();
+    moveTo(position.valueAsNumber);
+  };
+  // The handle cannot be pulled if the plane faces the camera.
+  const slider = el("input", { type: "range", step: "any", title: "Position" });
+  slider.onpointerdown = () => updateRange(cut);
+  slider.oninput = () => {
+    checkpoint("look", { key: `position of ${name}` });
+    moveTo(slider.valueAsNumber);
   };
   const axes = ["X", "Y", "Z"].map((label, k) => {
     const b = el("button", { type: "button", title: `Across the axis ${label}` }, label);
@@ -306,7 +309,7 @@ function buildRow(cut: Cut): void {
     checkpoint("look");
     remove(cut);
   };
-  const edit = el("div", { className: "edit" }, ...axes, iconButton("flip", "", "Flip", flip), position, " mm");
+  const edit = el("div", { className: "edit" }, ...axes, iconButton("flip", "", "Flip", flip), position, " mm", slider);
   // Clicks here must not hide the handle.
   edit.onclick = (e) => e.stopPropagation();
   row.append(el("span", { className: "name" }, name), target, toggle, iconButton("remove", "", "Remove", removeThis), edit);
@@ -330,10 +333,24 @@ function updateTarget({ row, parts }: Cut): void {
 function updateRow(cut: Cut): void {
   updateTarget(cut);
   const direction = signless(cut.cut.plane.normal);
-  cut.row.querySelector("input")!.valueAsNumber = Number(cut.handle.position.dot(direction).toFixed(3));
+  const value = cut.handle.position.dot(direction);
+  cut.row.querySelector<HTMLInputElement>("input[type=number]")!.valueAsNumber = Number(value.toFixed(3));
+  cut.row.querySelector<HTMLInputElement>("input[type=range]")!.valueAsNumber = value;
 }
 
-stateChanged.connect(() => active && activeSince !== numSelections && activate(null));
+/** Lets the slider move the plane from one side of the parts to the other. */
+function updateRange(cut: Cut): void {
+  const direction = signless(cut.cut.plane.normal);
+  const ends = boxesOf(cut).flatMap((box) => {
+    const [center, half] = [box.getCenter(new Vector3()).dot(direction), box.getSize(new Vector3()).multiplyScalar(0.5)];
+    const reach = direction.toArray().reduce((sum, d, k) => sum + Math.abs(d) * half.getComponent(k), 0);
+    return [center - reach, center + reach];
+  });
+  if (!ends.length) return;
+  const slider = cut.row.querySelector<HTMLInputElement>("input[type=range]")!;
+  const [min, max] = [ends.reduce((a, b) => Math.min(a, b)), ends.reduce((a, b) => Math.max(a, b))];
+  Object.assign(slider, { min: String(min), max: String(max), valueAsNumber: cut.handle.position.dot(direction) });
+}
 
 structureChanged.connect(() => {
   // Forget the parts that have been removed.

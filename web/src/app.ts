@@ -260,6 +260,35 @@ export function selectedAncestors({ source, node }: Item): number[] {
   return first < 0 ? [] : path.slice(first);
 }
 
+/** A cut or a dimension that the keys apply to instead of the selected parts. */
+interface Active {
+  hide(): void;
+  /** On behalf of the user. */
+  remove(): void;
+}
+let active: Active | null = null;
+
+/** Activates it instead of the present one. */
+export function setActive(item: Active | null): void {
+  const previous = active;
+  active = item;
+  previous?.hide();
+}
+
+/** Returns false if nothing is active. */
+export function hideActive(): boolean {
+  const found = active !== null;
+  setActive(null);
+  return found;
+}
+
+/** Returns false if nothing is active. */
+export function removeActive(): boolean {
+  if (!active) return false;
+  active.remove();
+  return true;
+}
+
 /** Incremented by every selection. */
 export let numSelections = 0;
 
@@ -269,6 +298,7 @@ export let numSelections = 0;
  */
 export function select(items: Item[], add = false): void {
   numSelections++;
+  setActive(null);
   if (!add) selection.clear();
   for (const item of items) {
     if (selectedAncestors(item).length) continue;

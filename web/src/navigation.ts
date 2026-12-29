@@ -189,7 +189,10 @@ export class Navigation {
     this.setCenter(center);
   }
 
-  /** Looks along an axis from its positive side, or from the opposite one. The center stays where it is in the window. */
+  /**
+   * Shows the right side, the front, or the top, or the opposite side, same as KiCad does. The center stays where it is in
+   * the window.
+   */
   align(axis: "x" | "y" | "z", opposite: boolean): void {
     // What is on the right, and what is at the top.
     const [right, up] = {
@@ -202,7 +205,7 @@ export class Navigation {
     const { position, quaternion } = this.camera;
     const target = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(right, up, right.clone().cross(up)));
     if (this.drag) this.drag.point = null;
-    position.sub(this.center).applyQuaternion(target.clone().multiply(quaternion.clone().invert())).add(this.center);
+    position.sub(this.center).applyQuaternion(quaternion.clone().invert()).applyQuaternion(target).add(this.center);
     quaternion.copy(target);
     this.setCenter(this.center.clone());
   }
@@ -279,10 +282,13 @@ export class Navigation {
     return t > 0 || this.orthographic ? origin.addScaledVector(direction, t) : null;
   }
 
-  /** Moves the camera horizontally; the units are fractions of the distance to the center. */
+  /** Moves the camera horizontally, or across the view if this makes more sense; the units are fractions of the distance to the center. */
   move(right: number, forward: number): void {
     const x = new Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
-    const step = UP.clone().cross(x).normalize().multiplyScalar(forward).addScaledVector(x, right);
+    // It would not be seen if it is along the view.
+    const isFlat = this.orthographic || Math.abs(this.direction.z) > 0.99;
+    const ahead = isFlat ? new Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion) : UP.clone().cross(x).normalize();
+    const step = ahead.multiplyScalar(forward).addScaledVector(x, right);
     step.multiplyScalar(this.orthographic ? this.distance : this.camera.position.distanceTo(this.center));
     this.camera.position.add(step);
     this.setCenter(this.center.clone().add(step));

@@ -217,7 +217,7 @@ export function confirmDialog(question: string, action: string): Promise<boolean
   });
 }
 
-/** What cannot be found out by trying or from the hints of the buttons. */
+/** The obvious ones are left out. */
 const CONTROLS: Record<string, [keys: string, action: string][]> = {
   View: [
     ["X Y Z", "Right, front, top"],

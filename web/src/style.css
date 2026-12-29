@@ -134,7 +134,7 @@ dialog {
   line-height: 0;
 }
 
-@media (width < 1360px) {
+@media (width < 1420px) {
   #logo {
     display: none;
   }
@@ -426,6 +426,14 @@ dialog {
   width: 84px;
 }
 
+#side .edit {
+  flex-wrap: wrap;
+}
+
+#side .edit input[type="range"] {
+  width: 100%;
+}
+
 #labels .label {
   position: absolute;
   top: 0;
@@ -586,7 +594,7 @@ dialog.help {
   font-weight: 500;
 }
 
-kbd {
+.help kbd {
   padding: 1px 5px;
   border: 1px solid var(--line);
   border-radius: 4px;
