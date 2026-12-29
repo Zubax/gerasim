@@ -73,7 +73,7 @@ export class Navigation {
   private wheel = 0;
   private zooming = false;
   /** How many times the camera has been moved. */
-  private moves = 0;
+  moves = 0;
   private focus: { x: number; y: number; time: number; point: Vector3 } | null = null;
 
   constructor(
@@ -264,7 +264,7 @@ export class Navigation {
   ground(x: number, y: number): Vector3 | null {
     const { origin, direction } = this.ray(x, y);
     // It is only visible from above.
-    if (direction.z >= 0 || (origin.z < 0 && !this.orthographic)) return null;
+    if (direction.z >= 0 || (origin.z < 1e-6 && !this.orthographic)) return null;
     const point = origin.addScaledVector(direction, -origin.z / direction.z);
     // In the orthographic projection, there is no horizon, so the ground may be visible above what is being looked at.
     const limit = this.orthographic ? 2 * HEIGHT * this.distance : MAX_DISTANCE;
@@ -410,6 +410,7 @@ export class Navigation {
     // The depth does not matter, and the point may be very far away.
     if (this.orthographic) offset.projectOnPlane(this.direction);
     const distance = this.orthographic ? this.distance : offset.length();
+    if (distance < 1e-6) return void (this.wheel = 0);
     const wanted = distance * Math.exp(this.wheel * ZOOM_SPEED);
     this.wheel = 0;
     const next = Math.min(Math.max(wanted, Math.min(distance, MIN_DISTANCE)), Math.max(distance, MAX_DISTANCE));

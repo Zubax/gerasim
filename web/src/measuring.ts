@@ -240,7 +240,9 @@ export function removeActiveMeasurement(): boolean {
 
 /** The dimension displayed at the given point of the window. */
 function dimensionAt(x: number, y: number): Entry | undefined {
-  return [...entries].reverse().find(({ label }) => {
+  // From the top to the bottom.
+  const order = [...(active ? [active.entry] : []), ...[...entries].reverse()];
+  return order.find(({ label }) => {
     if (label.hidden || label.style.visibility === "hidden") return false;
     const { left, right, top, bottom } = label.getBoundingClientRect();
     return x >= left && x <= right && y >= top && y <= bottom;

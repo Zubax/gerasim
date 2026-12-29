@@ -11,7 +11,7 @@ import {
   toggleVisible,
 } from "./actions.ts";
 import { type Item, bodies, itemOf, numSelections, partSet, physics, select, selection, viewer } from "./app.ts";
-import { addCut, deactivateCut, removeActiveCut } from "./cuts.ts";
+import { addCut, deactivateCut, removeActiveCut, skipHandle } from "./cuts.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
 import { redo, undo } from "./history.ts";
@@ -127,6 +127,18 @@ function afterClicks(action: () => void): void {
   });
 }
 
+let pointer: { x: number; y: number; isPressed: boolean } | null = null;
+/** See `Navigation.moves`. */
+let seenMoves = 0;
+
+/** If the camera has moved, there may be something else under the pointer. */
+function updateHover(): void {
+  const { moves } = viewer.navigation;
+  if (moves === seenMoves || !pointer || pointer.isPressed) return;
+  seenMoves = moves;
+  activeTool()?.hover(pointer.x, pointer.y);
+}
+
 function setUpPointer(): void {
   const { canvas, navigation } = viewer;
   navigation.probe = async (x, y) => {
@@ -174,6 +186,7 @@ function setUpPointer(): void {
     });
   };
   canvas.addEventListener("pointerdown", (e) => {
+    if (e.button === 0 && !activeTool() && isOverDimension(e.clientX, e.clientY)) skipHandle();
     // Clicking with the control key opens the menu on computers made by Apple.
     if (e.button !== 0 || !(e.shiftKey || e.metaKey || (e.ctrlKey && !IS_MAC))) return;
     // The camera must not move.
@@ -188,10 +201,10 @@ function setUpPointer(): void {
     activeTool()?.hover(e.clientX, e.clientY);
     canvas.style.cursor = !isBusy() && !activeTool() && isOverDimension(e.clientX, e.clientY) ? "pointer" : "";
   });
-  // The camera has moved, so there may be something else under the pointer.
-  for (const type of ["pointerup", "wheel"] as const) {
-    canvas.addEventListener(type, (e) => requestAnimationFrame(() => activeTool()?.hover(e.clientX, e.clientY)), { passive: true });
+  for (const type of ["pointermove", "pointerdown", "pointerup"] as const) {
+    canvas.addEventListener(type, ({ clientX: x, clientY: y, buttons }) => (pointer = { x, y, isPressed: buttons > 0 }), { capture: true });
   }
+  canvas.addEventListener("pointerleave", () => (pointer = null));
   canvas.addEventListener("wheel", (e) => {
     if (!isBusy()) return;
     e.preventDefault();
@@ -351,6 +364,7 @@ viewer.onFrame = (dt) => {
     if (move) viewer.navigation.move(move[0] * MOVE_SPEED * dt, move[1] * MOVE_SPEED * dt);
   }
   updatePoses();
+  updateHover();
 };
 
 physics.onContacts = (contacts) => viewer.setContacts(showContacts ? contacts : new Float32Array());

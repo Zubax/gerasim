@@ -88,7 +88,9 @@ export function turnHeld(axis: Axis, angle: number): void {
   if (held) held.firm = true;
   const view = viewer.camera.getWorldDirection(new Vector3());
   const right = new Vector3(1, 0, 0).applyQuaternion(viewer.camera.quaternion);
-  const vector = { up: new Vector3(0, 0, 1), right, view }[axis];
+  // If it is viewed from above or from below, two of these would be the same.
+  const up = Math.abs(view.z) > 0.99 ? right.clone().cross(view) : new Vector3(0, 0, 1);
+  const vector = { up, right, view }[axis];
   // Exact turns are made about the nearest axis of the world, otherwise nothing would ever be aligned.
   if (Math.abs(angle) > 1) vector.copy(nearestAxis(vector));
   void physics.call.turnGrab(vector.multiplyScalar(angle).toArray());

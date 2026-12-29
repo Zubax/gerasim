@@ -129,6 +129,13 @@ function activate(cut: Cut | null): void {
   viewer.invalidate();
 }
 
+/** Something in front of the handle is being clicked. */
+export function skipHandle(): void {
+  const before = controls.map((c) => c.enabled);
+  controls.forEach((c) => (c.enabled = false));
+  window.addEventListener("pointerup", () => controls.forEach((c, i) => (c.enabled = before[i]!)), { once: true, capture: true });
+}
+
 /** Hides the handle; returns false if there is none. */
 export function deactivateCut(): boolean {
   if (!active) return false;

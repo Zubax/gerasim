@@ -304,6 +304,24 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Control+z");
   await expectMeasured(4, "35 mm", "and brought back");
 
+  // A dimension can be clicked even if the handle of a cut is behind it.
+  await page.keyboard.press("c");
+  const label = await dimension(3);
+  const spot = { x: label.x + label.width / 2, y: label.y + label.height / 2 };
+  await page.evaluate(({ x, y }) => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    viewer["scene"].traverse((o) => {
+      const { controls } = o as unknown as { controls?: { object?: Object3D } };
+      if (controls?.object) controls.object.position.copy(viewer.navigation.acrossView(x, y, viewer.navigation.center)!);
+    });
+    viewer.invalidate();
+  }, spot);
+  await page.waitForTimeout(200);
+  await clickLabel(3);
+  check((await highlighted()) === "35 mm,35 mm" && (await page.locator("#cuts li.selected").count()) === 0, "a dimension in front of the handle");
+  await page.locator("#cuts").getByTitle("Remove").click();
+  await page.keyboard.press("Escape");
+
   // The views along the axes; the center stays where it is.
   const viewpoint = () =>
     page.evaluate(() => {
@@ -321,6 +339,18 @@ await run(4183, async (page, url) => {
     const shift = Math.hypot(moved[0]! - center[0]!, moved[1]! - center[1]!);
     check(axes === expected && shift < 1e-6, `the view ${key}: ${axes}, ${shift}`);
   }
+  // What is under the pointer changes along with the view.
+  await page.keyboard.press("z");
+  await page.keyboard.press("m");
+  const upper = await place([15, 15, 14]);
+  await page.mouse.move(upper.x, upper.y);
+  const prompted = (text: string) =>
+    page.waitForFunction((text) => document.querySelector("#prompt")!.textContent!.includes(text), text, { timeout: 5000 }).then(() => true, () => false);
+  check(await prompted("Face 392 mm²"), "the top face is under the pointer");
+  await page.keyboard.press("Shift+Z");
+const changed = () => page.waitForFunction(() => !document.querySelector("#prompt")!.textContent!.includes("392"), null, { timeout: 5000 });
+  check(await changed().then(() => true, () => false), "and something else after turning the view over");
+  await page.keyboard.press("m");
   await page.keyboard.press("z");
   await page.keyboard.press("f");
   check((await viewpoint()).axes === "0,0,1 0,1,0", "fitting does not turn the view from the top");
