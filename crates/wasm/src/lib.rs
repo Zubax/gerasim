@@ -3,7 +3,7 @@
 mod heap;
 
 use gerasim_core::geom::{CollisionMesh, D3, Part, V3};
-use gerasim_core::sim::{Feature, Mass, MateKind, RATE, Sim, State};
+use gerasim_core::sim::{Feature, Group, Mass, MateKind, RATE, Sim, State};
 use gerasim_core::step::Model;
 use glam::{DMat4, DQuat};
 use serde::de::value::StrDeserializer;
@@ -187,7 +187,7 @@ pub fn help() {
 pub struct World {
     sim: Sim,
     parts: Vec<Part>,
-    groups: Vec<Vec<Part>>,
+    groups: Vec<Group>,
 }
 
 #[wasm_bindgen]
@@ -250,9 +250,9 @@ impl World {
         self.sim.body(id).map_or(vec![], |b| b.origin.to_array().to_vec())
     }
 
-    /// mm^3
-    pub fn volume(&self, id: u32) -> f64 {
-        self.sim.volume(id).unwrap_or(0.0)
+    /// Volume of every part, mm^3.
+    pub fn volumes(&self, id: u32) -> Vec<f64> {
+        self.sim.volumes(id)
     }
 
     pub fn mass(&self, id: u32) -> f64 {
@@ -261,6 +261,15 @@ impl World {
 
     pub fn set_mass(&mut self, id: u32, mass: f64, total: bool) {
         self.sim.set_mass(id, if total { Mass::Total(mass) } else { Mass::Density(mass) });
+    }
+
+    /// Of every part, kg/m^3.
+    pub fn densities(&self, id: u32) -> Vec<f64> {
+        self.sim.densities(id)
+    }
+
+    pub fn set_densities(&mut self, id: u32, densities: &[f64]) {
+        self.sim.set_densities(id, densities);
     }
 
     pub fn set_fixed(&mut self, id: u32, fixed: bool) {
@@ -311,17 +320,25 @@ impl World {
         self.sim.set_cuts(planes.as_chunks::<4>().0.iter().map(|p| (d3(p), p[3])).collect());
     }
 
-    /// The parts added so far are going to be one of the bodies made by `split_body`.
-    pub fn end_group(&mut self) {
-        self.groups.push(std::mem::take(&mut self.parts));
+    /// Column-major matrix from the coordinates of the model of the second body to those of the first one.
+    pub fn relation(&self, first: u32, second: u32) -> Vec<f64> {
+        let Some((shift, turn)) = self.sim.relation(first, second) else { return vec![] };
+        DMat4::from_rotation_translation(turn, shift).to_cols_array().to_vec()
     }
 
-    /// Replaces the body with the groups of its parts, see `end_group`; returns the identifiers. For every mate that has
-    /// to be preserved, there is the index of the group that it goes to.
-    pub fn split_body(&mut self, id: u32, mates: &[u32]) -> Result<Vec<u32>, JsError> {
+    /// The parts added so far are going to be one of the bodies made by `regroup` instead of the given ones. The densities
+    /// are given for every part, kg/m^3.
+    pub fn end_group(&mut self, sources: &[u32], densities: &[f64]) {
+        let parts = std::mem::take(&mut self.parts);
+        self.groups.push(Group { sources: sources.to_vec(), parts, densities: densities.to_vec() });
+    }
+
+    /// Replaces bodies with others that are made of the same parts, see `end_group`; returns the identifiers. For every
+    /// mate that has to be preserved, there is the index of the group that it goes to.
+    pub fn regroup(&mut self, mates: &[u32]) -> Result<Vec<u32>, JsError> {
         let mates: Vec<_> =
             mates.as_chunks::<2>().0.iter().map(|&[mate, group]| (mate, group as usize)).collect();
-        self.sim.split_body(id, std::mem::take(&mut self.groups), &mates).map_err(JsError::new)
+        self.sim.regroup(std::mem::take(&mut self.groups), &mates).map_err(JsError::new)
     }
 
     pub fn step(&mut self) {

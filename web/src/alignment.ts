@@ -42,10 +42,10 @@ function facesOf(mesh: ItemMesh) {
 export function findFaces(parts: PartSet): Face[] {
   const faces = [...parts].flatMap(([source, set]) =>
     [...set].flatMap((part) => {
-      const [body, { item, matrix }] = [source.owners[part], source.parts[part]!];
+      const [piece, { item, matrix }] = [source.owners[part], source.parts[part]!];
       const mesh = source.items.get(item);
-      if (!body || !mesh || !opacityAt(source, part)) return [];
-      const place = sourceMatrix(body).multiply(new Matrix4().fromArray(matrix));
+      if (!piece || !mesh || !opacityAt(source, part)) return [];
+      const place = sourceMatrix(piece).multiply(new Matrix4().fromArray(matrix));
       const turn = new Matrix3().getNormalMatrix(place);
       const scale = Math.cbrt(Math.abs(place.determinant())) ** 2;
       return facesOf(mesh).map(({ normal, point, area }) => ({

@@ -756,6 +756,20 @@ pub struct Moments {
 }
 
 impl Moments {
+    /// The same for solids of different densities; the volume becomes the mass.
+    pub fn weighted(solids: impl Iterator<Item = (Self, f64)> + Clone) -> Self {
+        let mass: f64 = solids.clone().map(|(m, density)| m.volume * density).sum();
+        let com = solids.clone().map(|(m, density)| m.com * (m.volume * density)).sum::<D3>() / mass;
+        let mut inertia = glam::DMat3::ZERO;
+        for (m, density) in solids {
+            let arm = m.com - com;
+            let square = glam::DMat3::from_diagonal(D3::splat(arm.length_squared()));
+            let outer = glam::DMat3::from_cols(arm * arm.x, arm * arm.y, arm * arm.z);
+            inertia += (m.inertia + (square - outer) * m.volume) * density;
+        }
+        Self { volume: mass, com, inertia }
+    }
+
     /// Moments of a union of solids, by summation, so the overlaps are counted twice.
     pub fn of(parts: &[Part]) -> Self {
         // Raw moments: 1, x, y, z, xx, yy, zz, xy, xz, yz.

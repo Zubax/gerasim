@@ -8,7 +8,7 @@ import { workerError } from "./loading.ts";
 import { captureLook, clearHistory } from "./history.ts";
 import { removeMeasurements, restoreMeasurements } from "./measuring.ts";
 import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
-import { EXTENSION, type Scene } from "./scene.ts";
+import { EXTENSION, type SavedPiece, type Scene } from "./scene.ts";
 import { useTool } from "./tools.ts";
 import { confirmDialog, el, progressToast, toast } from "./ui.ts";
 import type { SceneReply, SceneRequest } from "./workers/scene.ts";
@@ -120,8 +120,8 @@ async function captureScene(): Promise<Scene> {
     sources: files.map(({ source, ...look }) => {
       const { name, items, parts, tree, tolerance, detailThickness } = source;
       // Some of the parts may have been removed.
-      const own = moment.bodies.filter(({ body }) => body.source === source);
-      const used = new Set(own.flatMap(({ body }) => body.parts.map((p) => parts[p]!.item)));
+      const own = moment.bodies.flatMap(({ body }) => body.pieces).filter((p) => p.source === source);
+      const used = new Set(own.flatMap((piece) => piece.parts.map((p) => parts[p]!.item)));
       return { name, items: [...items].filter(([item]) => used.has(item)), parts, tree, tolerance, detailThickness, ...look };
     }),
     ...world,
@@ -171,7 +171,8 @@ export async function openScene(file: File): Promise<boolean> {
 async function restoreScene(scene: Scene): Promise<void> {
   const replaced = [...bodies.values()];
   // The simulation does not need what is only displayed.
-  const slim = { ...scene, bodies: scene.bodies.map((b) => ({ ...b, render: [] })) };
+  const strip = (pieces: SavedPiece[]) => pieces.map((p) => ({ ...p, render: [] }));
+  const slim = { ...scene, bodies: scene.bodies.map((b) => ({ ...b, pieces: strip(b.pieces) })) };
   const ids = await physics.call.restore(slim, replaced.map((b) => b.id));
   removeCuts();
   removeMeasurements();
@@ -179,8 +180,9 @@ async function restoreScene(scene: Scene): Promise<void> {
   const files = scene.sources.map(({ opacity, hidden, items, ...data }) =>
     addSource({ ...data, items: new Map(items) }, { opacity, hidden }),
   );
-  scene.bodies.forEach(({ source, parts, render, fixed }, i) => {
-    addBody({ ...ids.bodies[i]!, source: files[source]!, parts, render, fixed });
+  scene.bodies.forEach(({ pieces, glue, fixed }, i) => {
+    const { id, origin, volumes } = ids.bodies[i]!;
+    addBody({ id, origin, glue, fixed, pieces: pieces.map((p, k) => ({ ...p, source: files[p.source]!, volume: volumes[k]! })) });
   });
   structureChanged.emit();
   listMates(scene, ids.mates, files);

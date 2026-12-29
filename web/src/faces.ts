@@ -1,21 +1,23 @@
 // Faces of the parts under the cursor.
 
 import { Matrix4, type Plane, Vector3 } from "three/webgpu";
-import { type Body, type Source, bodies, cutsOf, physics, stateChanged, viewer } from "./app.ts";
+import { type Piece, type Source, cutsOf, physics, pieceAt, stateChanged, toBody, viewer } from "./app.ts";
 import { surfaceOf } from "./features.ts";
 import { type Surface, type Vec3, faceOfTriangle } from "./model.ts";
 import type { Ray } from "./navigation.ts";
 import type { PickHit } from "./protocol.ts";
 
+/** Everything is in the coordinates of the file. */
 export interface FacePick {
-  body: Body;
+  piece: Piece;
   part: number;
   face: number;
   surface: Surface["kind"];
-  /** In the frame of the body: a point of the plane or the axis, and the normal or the direction. */
+  /** A point of the plane or the axis, and the normal or the direction. */
   point: Vec3;
   direction: Vec3;
-  hit: PickHit;
+  /** Where the ray has hit it. */
+  at: Vec3;
   /** How far above the face its mark has to be, see `showFace`. */
   lift: number;
 }
@@ -24,53 +26,49 @@ export function cast({ origin, direction }: Ray): Promise<PickHit | null> {
   return physics.call.raycast(origin.toArray(), direction.toArray());
 }
 
-/** From an item to the frame of the body. */
-function matrixOf({ source, origin }: Body, part: number): Matrix4 {
-  return new Matrix4().makeTranslation(...origin).multiply(new Matrix4().fromArray(source.parts[part]!.matrix));
+function placeFaceExactly(source: Source, part: number, face: number) {
+  const { item, matrix } = source.parts[part]!;
+  const surface = surfaceOf(source.items.get(item)!, face);
+  const place = new Matrix4().fromArray(matrix);
+  const position = new Vector3(...surface.point).applyMatrix4(place);
+  return { kind: surface.kind, position, normal: new Vector3(...surface.direction).transformDirection(place) };
 }
 
-function placeFaceExactly(body: Body, part: number, face: number) {
-  const { source } = body;
-  const surface = surfaceOf(source.items.get(source.parts[part]!.item)!, face);
-  const matrix = matrixOf(body, part);
-  const position = new Vector3(...surface.point).applyMatrix4(matrix);
-  return { kind: surface.kind, position, normal: new Vector3(...surface.direction).transformDirection(matrix) };
-}
-
-/** A point of the plane or the axis, and the normal or the direction, in the frame of the body. */
-export function placeFace(body: Body, part: number, face: number): { point: Vec3; direction: Vec3 } {
-  const { position, normal } = placeFaceExactly(body, part, face);
+/** A point of the plane or the axis, and the normal or the direction, in the coordinates of the file. */
+export function placeFace(source: Source, part: number, face: number): { point: Vec3; direction: Vec3 } {
+  const { position, normal } = placeFaceExactly(source, part, face);
   return { point: position.toArray(), direction: normal.toArray() };
 }
 
 export async function pickFace(ray: Ray): Promise<FacePick | null> {
   const hit = await cast(ray);
-  const body = hit && bodies.get(hit.body);
-  if (!body || hit.onCut) return null;
-  const { source } = body;
-  const part = body.parts[hit.part]!;
+  const found = hit && pieceAt(hit);
+  if (!found || hit.onCut) return null;
+  const { piece, part } = found;
+  const { source } = piece;
   const ref = source.parts[part]!;
   const face = faceOfTriangle(source.items.get(ref.item)!, hit.triangle);
-  const { kind, position, normal } = placeFaceExactly(body, part, face);
+  const { kind, position, normal } = placeFaceExactly(source, part, face);
+  const at = new Vector3(...hit.point).applyMatrix4(toBody(piece).invert());
   // The mark is above the thin layers that may cover the face.
   let lift = source.detailThickness;
   if (kind === "axis") {
     // It must not get to the axis of a hole.
-    const radius = new Vector3(...hit.point).sub(position).cross(normal).length();
+    const radius = at.clone().sub(position).cross(normal).length();
     lift = Math.min(lift, radius / 4);
   }
   if (kind === "plane" && ref.surface) {
     // A surface has two sides at some distance from it, or it may be inside out; take the side that is visible.
-    const offset = new Vector3(...hit.point).sub(position).dot(normal);
+    const offset = at.clone().sub(position).dot(normal);
     position.addScaledVector(normal, offset);
-    const [from, to] = [position, position.clone().add(normal)].map((p) => viewer.toWorld(body.id, p.toArray()));
+    const [from, to] = [position, position.clone().add(normal)].map((p) => viewer.toWorld(piece.id, p.toArray()));
     if (to!.sub(from!).dot(ray.direction) > 0) {
       normal.negate();
       lift = -lift;
     }
   }
   const [point, direction] = [position.toArray(), normal.toArray()];
-  return { body, part, face, surface: kind, point, direction, hit, lift };
+  return { piece, part, face, surface: kind, point, direction, at: at.toArray(), lift };
 }
 
 /** The highlighted faces, which are cut together with the parts. */
@@ -89,10 +87,10 @@ function updatePlanes({ source, part, planes }: Mark): void {
 stateChanged.connect(() => marks.forEach(updatePlanes));
 
 /** Highlights a face, perhaps `through` everything that is in front of it; the result removes the mark. */
-export function showFace(body: Body, part: number, face: number, color: number, { lift = 0, through = false } = {}): () => void {
-  const { source, id } = body;
+export function showFace(piece: Piece, part: number, face: number, color: number, { lift = 0, through = false } = {}): () => void {
+  const { source, id } = piece;
   const ref = source.parts[part]!;
-  const matrix = matrixOf(body, part);
+  const matrix = new Matrix4().fromArray(ref.matrix);
   // The items may be scaled.
   lift /= Math.cbrt(Math.abs(matrix.determinant()));
   const planes: Plane[] = [];

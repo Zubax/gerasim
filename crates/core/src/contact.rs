@@ -978,15 +978,6 @@ impl Pair {
         Self { past, past_depth, ..Default::default() }
     }
 
-    /// Ends the contacts because the shapes have been locked together. The history is needed later.
-    pub fn suspend(&mut self) {
-        self.contacts.clear();
-        self.candidates.clear();
-        self.clusters.clear();
-        (self.force, self.torque) = Default::default();
-        self.invalidate();
-    }
-
     /// Makes it look for the contacts again, but does not forget what has been in contact.
     pub fn invalidate(&mut self) {
         self.anchor = None;

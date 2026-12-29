@@ -1,6 +1,6 @@
 //! Mates: how the bodies are placed when a mate is added, and the constraints that maintain it afterward.
 
-use super::{Body, BodyId, GRAVITY, MateId, RECOVERY, Sim, rotation_between};
+use super::{Body, BodyId, GRAVITY, MateId, RECOVERY, Sim};
 use crate::contact;
 use crate::geom::{D3, V3};
 use crate::solver::{self, Row};
@@ -31,8 +31,6 @@ pub enum MateKind {
     Coaxial,
     /// The directions are aligned.
     Parallel,
-    /// The current relative position is maintained.
-    Lock,
 }
 
 /// A face or an axis of a body in its own frame. The direction of a face points outward.
@@ -56,8 +54,6 @@ pub struct Mate {
     pub distance: f64,
     /// Outward normals of the mated features that are faces.
     pub normals: [Option<V3>; 2],
-    /// Orientation of the second body relative to the first one for `Lock`.
-    pub lock: DQuat,
     /// The mate is still pulling the bodies together.
     pub settling: bool,
     /// For how long it has been pulling them, s.
@@ -102,17 +98,10 @@ impl Sim {
         let mut mate = Mate {
             kind,
             bodies: [a.body, b.body],
-            points: match kind {
-                // The origin of the second body is held at its current place.
-                MateKind::Lock => {
-                    [(ba.rotation.conjugate() * (bb.position - ba.position)).as_vec3(), V3::ZERO]
-                }
-                _ => [a.point, b.point],
-            },
+            points: [a.point, b.point],
             axes,
             distance: 0.0,
             normals: [a, b].map(|f| f.facing.then_some(f.direction)),
-            lock: ba.rotation.conjugate() * bb.rotation,
             settling: true,
             elapsed: 0.0,
             obstacles: vec![],
@@ -152,7 +141,7 @@ impl Sim {
         let settled = |(m, _): &(Mate, Placement)| !m.settling;
         let mut placement = self.find_placement(mate, new, true);
         let mut raised = None;
-        if mate.kind != MateKind::Lock && !placement.as_ref().is_some_and(settled) {
+        if !placement.as_ref().is_some_and(settled) {
             // The directions of the axes have been chosen arbitrarily, so the other ones may be more suitable.
             // If the ground is in the way, it may be possible to raise everything.
             for (either, raise) in [(true, false), (false, true), (true, true)] {
@@ -219,7 +208,6 @@ impl Sim {
     /// Finds out how to satisfy the mate. The ground may be ignored if the bodies are going to be raised.
     fn find_placement(&self, mate: &Mate, new: bool, grounded: bool) -> Option<(Mate, Placement)> {
         match mate.kind {
-            MateKind::Lock => None,
             MateKind::Coaxial => self.place_coaxial(mate, new, grounded),
             MateKind::Coplanar | MateKind::Parallel => self.place_face(mate, new, grounded),
         }
@@ -343,7 +331,7 @@ impl Sim {
             self.mates.iter().flatten().filter(relevant).chain([mate]).map(|m| (m, self.place(m))).collect();
         // The lengths are normalized to the size of the body.
         let scale = body.radius.max(1.0e-3);
-        let com = start.0 + start.1 * body.moments.com;
+        let com = start.0 + start.1 * body.com;
         let pose = |x: &[D3; 2]| {
             let turn = DQuat::from_scaled_axis(x[1]);
             (com + x[0] * scale + turn * (start.0 - com), (turn * start.1).normalize())
@@ -449,7 +437,7 @@ impl Sim {
 
     /// Everything that is attached to the body if it can be moved as a whole without moving the other one.
     fn movable_with(&self, id: BodyId, other: BodyId) -> Option<Vec<BodyId>> {
-        let members = self.assembly(id, false);
+        let members = self.assembly(id);
         let free = |b: BodyId| self.body(b).is_some_and(Body::dynamic);
         let anchored =
             |m: &Mate| m.bodies.iter().any(|b| members.contains(b)) && !m.bodies.iter().all(|&b| free(b));
@@ -496,6 +484,15 @@ impl Sim {
 }
 
 impl Mate {
+    /// Replaces one of the bodies with another one that includes the same feature; the placement of the frame of the former
+    /// relative to that of the latter is given.
+    pub(super) fn transfer(&mut self, k: usize, body: BodyId, turn: glam::Quat, shift: V3) {
+        self.bodies[k] = body;
+        self.points[k] = turn * self.points[k] + shift;
+        self.axes[k] = (turn * self.axes[k]).normalize();
+        self.normals[k] = self.normals[k].map(|n| (turn * n).normalize());
+    }
+
     /// Linear and angular displacements of the second body that would make the mate hold,
     /// given the positions and the rotations of both bodies.
     fn error(&self, place: [(D3, DQuat); 2]) -> (D3, D3) {
@@ -511,16 +508,10 @@ impl Mate {
             MateKind::Coplanar => along,
             MateKind::Coaxial => gap - along,
             MateKind::Parallel => D3::ZERO,
-            MateKind::Lock => gap,
         };
-        let turn = if self.kind != MateKind::Lock {
-            let axis = xb.cross(xa);
-            let angle = axis.length().atan2(xb.dot(xa));
-            axis.try_normalize().unwrap_or(xa.any_orthonormal_vector()) * angle
-        } else {
-            rotation_between(b.1, a.1 * self.lock)
-        };
-        (shift, turn)
+        let axis = xb.cross(xa);
+        let angle = axis.length().atan2(xb.dot(xa));
+        (shift, axis.try_normalize().unwrap_or(xa.any_orthonormal_vector()) * angle)
     }
 
     /// The features may have no particular directions, unlike faces.
@@ -588,7 +579,7 @@ impl Mate {
             let arm = match self.kind {
                 MateKind::Coaxial => along,
                 MateKind::Coplanar => com - point - along,
-                MateKind::Lock | MateKind::Parallel => com - point,
+                MateKind::Parallel => com - point,
             };
             point += arm;
             // The displacement is different there because of the rotation.
@@ -596,7 +587,6 @@ impl Mate {
             shift += match self.kind {
                 MateKind::Coaxial => change.reject_from_normalized(x),
                 MateKind::Coplanar => change.project_onto_normalized(x),
-                MateKind::Lock => change,
                 MateKind::Parallel => D3::ZERO,
             };
         }
@@ -610,7 +600,6 @@ impl Mate {
             MateKind::Coplanar => (&[x], &[y, z]),
             MateKind::Coaxial => (&[y, z], &[y, z]),
             MateKind::Parallel => (&[], &[y, z]),
-            MateKind::Lock => (&[x, y, z], &[x, y, z]),
         };
         for &d in linear {
             out.push(Row {
@@ -652,7 +641,7 @@ impl Mate {
         let (sliding, spinning): (&[D3], &[D3]) = match self.kind {
             MateKind::Coplanar => (&[y, z], &[x]),
             MateKind::Coaxial => (&[x], &[x]),
-            MateKind::Parallel | MateKind::Lock => (&[], &[]),
+            MateKind::Parallel => (&[], &[]),
         };
         let mass = bodies.iter().filter(|b| b.dynamic()).map(|b| b.mass).fold(f64::INFINITY, f64::min);
         let friction = MATE_FRICTION * mass * GRAVITY * dt;

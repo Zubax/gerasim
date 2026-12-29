@@ -1,6 +1,6 @@
 // The bodies and the mates at some moment, which can be saved or brought back.
 
-import { type Body, type Source, bodies, forgetBody, physics, registerBody, sources, structureChanged } from "./app.ts";
+import { type Body, type Piece, type Source, bodies, forgetBody, physics, registerBody, sources, structureChanged } from "./app.ts";
 import { type MatedPart, addMate, forgetMates, mates } from "./mating.ts";
 import { updatePoses } from "./playback.ts";
 import type { Snapshot } from "./protocol.ts";
@@ -8,7 +8,7 @@ import type { SavedBody, SavedMate } from "./scene.ts";
 
 export interface Moment {
   /** The bodies may be changed later, and have other identifiers after they have been removed and brought back. */
-  bodies: { body: Body; id: number; fixed: boolean; render: Body["render"] }[];
+  bodies: { body: Body; id: number; fixed: boolean; pieces: Pick<Piece, "render" | "density">[] }[];
   mates: Map<number, { parts: [MatedPart, MatedPart]; conflict: boolean }>;
   snapshot: Promise<Snapshot>;
 }
@@ -17,7 +17,10 @@ export interface Moment {
 export function capture(): Moment {
   const all = [...bodies.values()].sort((a, b) => a.id - b.id);
   return {
-    bodies: all.map((body) => ({ body, id: body.id, fixed: body.fixed, render: [...body.render] })),
+    bodies: all.map((body) => {
+      const pieces = body.pieces.map(({ render, density }) => ({ render: [...render], density }));
+      return { body, id: body.id, fixed: body.fixed, pieces };
+    }),
     mates: new Map([...mates].map(([id, { parts, row }]) => [id, { parts, conflict: row.classList.contains("conflict") }])),
     snapshot: physics.call.snapshot(),
   };
@@ -45,8 +48,9 @@ export async function describe({ bodies: all, mates: kept, snapshot }: Moment, i
     end += next - i;
   }
   return {
-    bodies: all.map(({ body: { source, parts }, id, render, fixed }) => {
-      return { source: indexOf(source), parts, render, fixed, ...states.get(id)! };
+    bodies: all.map(({ body, id, pieces: own, fixed }) => {
+      const pieces = body.pieces.map(({ source, parts, place }, i) => ({ source: indexOf(source), parts, place, ...own[i]! }));
+      return { pieces, glue: body.glue, fixed, state: states.get(id)! };
     }),
     mates: [...savedMates].flatMap(([id, m]) => {
       const mate = kept.get(id);
@@ -54,8 +58,7 @@ export async function describe({ bodies: all, mates: kept, snapshot }: Moment, i
       return {
         ...m,
         bodies: m.bodies.map((b) => index.get(b)!) as [number, number],
-        parts: mate.parts.map((p) => p.part) as [number, number],
-        faces: mate.parts.map((p) => p.face) as [number, number],
+        ends: mate.parts.map(({ source, part, face }) => ({ source: indexOf(source), part, face })) as SavedMate["ends"],
         // Some of these may have been removed.
         obstacles: m.obstacles.map((b) => index.get(b)).filter((i) => i !== undefined),
         conflict: mate.conflict,
@@ -66,42 +69,48 @@ export async function describe({ bodies: all, mates: kept, snapshot }: Moment, i
 }
 
 /** Lists the mates that have been restored in the simulation. */
-export function listMates({ bodies: all, mates: saved }: SavedWorld, ids: number[], files: Source[]): void {
+export function listMates({ mates: saved }: SavedWorld, ids: number[], files: Source[]): void {
   saved.forEach((m, i) => {
-    const parts = m.parts.map((part, k) => ({ source: files[all[m.bodies[k]!]!.source]!, part, face: m.faces?.[k] ?? undefined }));
+    const parts = m.ends.map((end) => ({ ...end, source: files[end.source]! }));
     addMate(ids[i]!, m.kind, parts as [MatedPart, MatedPart], m.distance, m.conflict);
   });
 }
 
 /** Brings back that moment. If it fails, nothing changes. The bodies that are still there are only moved. */
 export async function bringBack(moment: Moment): Promise<void> {
-  const used = [...new Set(moment.bodies.map(({ body }) => body.source))];
+  const used = [...new Set(moment.bodies.flatMap(({ body }) => body.pieces.map((p) => p.source)))];
   const world = await describe(moment, (source) => used.indexOf(source));
   const isPresent = ({ body }: Moment["bodies"][number]) => bodies.get(body.id) === body;
   const [lost, wanted] = [moment.bodies.filter((b) => !isPresent(b)), new Set(moment.bodies.map(({ body }) => body))];
   const extra = [...bodies.values()].filter((b) => !wanted.has(b));
   const files = used.map(({ name, items, parts, tree, tolerance, detailThickness }, i) => {
     // The meshes are only needed for the bodies that have to be made again.
-    const needed = new Set(lost.filter(({ body }) => used[i] === body.source).flatMap(({ body }) => body.parts.map((p) => parts[p]!.item)));
+    const own = lost.flatMap(({ body }) => body.pieces).filter((p) => p.source === used[i]);
+    const needed = new Set(own.flatMap((piece) => piece.parts.map((p) => parts[p]!.item)));
     return { name, parts, tree, tolerance, detailThickness, items: [...items].filter(([item]) => needed.has(item)), opacity: [], hidden: [] };
   });
   const ids = await physics.call.restore(
     {
       ...world,
       sources: files,
-      bodies: world.bodies.map((b, i) => ({ ...b, render: [], ...(isPresent(moment.bodies[i]!) && { id: moment.bodies[i]!.body.id }) })),
+      bodies: world.bodies.map((b, i) => ({
+        ...b,
+        pieces: b.pieces.map((p) => ({ ...p, render: [] })),
+        ...(isPresent(moment.bodies[i]!) && { id: moment.bodies[i]!.body.id }),
+      })),
     },
     extra.map((b) => b.id),
   );
   forgetMates();
   extra.forEach(forgetBody);
-  moment.bodies.forEach(({ body, fixed }, i) => {
+  moment.bodies.forEach(({ body, fixed, pieces }, i) => {
     const wasPresent = isPresent(moment.bodies[i]!);
-    Object.assign(body, { ...ids.bodies[i]!, fixed });
-    if (!wasPresent) {
-      sources.add(body.source);
-      registerBody(body);
-    }
+    const { id, origin } = ids.bodies[i]!;
+    Object.assign(body, { id, origin, fixed });
+    body.pieces.forEach((piece, k) => (piece.density = pieces[k]!.density));
+    if (wasPresent) return;
+    body.pieces.forEach((p) => sources.add(p.source));
+    registerBody(body);
   });
   // They are listed in the order of importing.
   const ordered = [...sources].sort((a, b) => a.id - b.id);

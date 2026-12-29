@@ -6,6 +6,7 @@ import { importDialog } from "./dialog.ts";
 import { checkpoint } from "./history.ts";
 import { loadModule, workerError } from "./loading.ts";
 import { isPaused, updatePoses } from "./playback.ts";
+import { IDENTITY } from "./model.ts";
 import type { ImportEvent, ImportRequest } from "./protocol.ts";
 import { isSceneBusy } from "./saving.ts";
 import { byId, el, toast } from "./ui.ts";
@@ -108,7 +109,10 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
             created.forEach((c, i) => {
               const plan = data.bodies[i]!;
               const render = plan.render.map((mesh) => ({ mesh, detail: false }));
-              if (c) addBody({ ...c, source: source!, parts: plan.parts, render, fixed: false });
+              if (!c) return;
+              const { id, origin, volume, mass } = c;
+              const piece = { source: source!, parts: plan.parts, render, place: [...IDENTITY], volume, density: (mass / volume) * 1e6 };
+              addBody({ id, origin, pieces: [piece], glue: null, fixed: false });
             });
             structureChanged.emit();
             return created;

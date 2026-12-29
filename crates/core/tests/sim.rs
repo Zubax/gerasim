@@ -230,24 +230,158 @@ fn hinge_made_of_mates() {
     assert!(sim.mate(0).is_none() && sim.mate(1).is_none());
 }
 
+/// Splits a body of uniform density, whose parts are given in the coordinates of its model.
+fn split(sim: &mut Sim, id: BodyId, groups: Vec<Vec<Part>>, mates: &[(MateId, usize)]) -> Vec<BodyId> {
+    let density = sim.densities(id)[0];
+    let group = |parts: Vec<Part>| Group { sources: vec![id], densities: vec![density; parts.len()], parts };
+    sim.regroup(groups.into_iter().map(group).collect(), mates).unwrap()
+}
+
+/// Joins bodies that consist of the given parts.
+fn glue(sim: &mut Sim, bodies: Vec<(BodyId, Vec<Part>)>, mates: &[(MateId, usize)]) -> BodyId {
+    let sources: Vec<_> = bodies.iter().map(|(id, _)| *id).collect();
+    let densities = sources.iter().flat_map(|&id| sim.densities(id)).collect();
+    let mut parts = vec![];
+    for (id, own) in bodies {
+        let (shift, turn) = sim.relation(sources[0], id).unwrap();
+        for mut part in own {
+            part.verts.iter_mut().for_each(|v| *v = (turn * v.as_dvec3() + shift).as_vec3());
+            parts.push(part);
+        }
+    }
+    sim.regroup(vec![Group { sources, parts, densities }], mates).unwrap()[0]
+}
+
 #[test]
-fn locked_bodies_move_together() {
+fn glued_bodies_move_together() {
     let mut sim = Sim::default();
-    let a = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [0.0; 2], 0.0).unwrap();
-    let b = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [30.0, 0.0], 0.0).unwrap();
+    let (large, small) = (block(20.0, 20.0, 20.0), block(10.0, 10.0, 10.0));
+    let a = sim.drop_body(large.clone(), PLASTIC, [0.0; 2], 0.0).unwrap();
+    let b = sim.drop_body(small.clone(), PLASTIC, [30.0, 0.0], 0.0).unwrap();
     run(&mut sim, 0.2);
-    let center = |id| axis(id, V3::ZERO, V3::Z);
-    let mate = sim.add_mate(MateKind::Lock, center(a), center(b)).unwrap();
-    sim.grab(a, V3::ZERO);
+    let both = glue(&mut sim, vec![(a, large.clone()), (b, small.clone())], &[]);
+    // The first one was in the middle of its model.
+    let anchor = sim.body(both).unwrap().origin;
+    sim.grab(both, anchor);
     sim.grip(true);
     sim.move_grab(D3::new(0.0, 0.0, 80.0));
     run(&mut sim, 1.5);
-    let d = position(&sim, b) - position(&sim, a);
-    assert!(d.distance(D3::new(30.0, 0.0, -5.0)) < 0.1, "{d}");
-    assert!((position(&sim, a).z - 80.0).abs() < 1.0);
-    sim.remove_mate(mate);
+    let body = sim.body(both).unwrap();
+    let place = |p: V3| body.point(anchor + p);
+    assert!(place(V3::ZERO).distance(D3::Z * 80.0) < 1.0, "{}", place(V3::ZERO));
+    assert!((place(V3::new(30.0, 0.0, -5.0)).z - 75.0).abs() < 1.0);
+    let mut second = small;
+    second[0].verts.iter_mut().for_each(|v| *v += V3::new(30.0, 0.0, -5.0));
+    let ids = split(&mut sim, both, vec![large, second], &[]);
     run(&mut sim, 1.0);
-    assert!((position(&sim, b).z - 5.0).abs() < 0.05);
+    let heights = ids.iter().map(|&id| position(&sim, id).z).collect::<Vec<_>>();
+    assert!((heights[0] - 10.0).abs() < 0.05 && (heights[1] - 5.0).abs() < 0.05, "{heights:?}");
+}
+
+/// Joining keeps the momentum, and splitting gives the same parts again. Nothing jumps.
+#[test]
+fn gluing_is_the_opposite_of_splitting() {
+    let shapes = [block(20.0, 10.0, 6.0), vec![cylinder(4.0, 0.0, 30.0, 24)], block(8.0, 8.0, 8.0)];
+    let mut sim = Sim::default();
+    let post = sim.drop_body(block(5.0, 5.0, 5.0), PLASTIC, [200.0, 0.0], 0.0).unwrap();
+    let densities = [1000.0, 7850.0, 200.0];
+    let mut ids = vec![];
+    for (k, (shape, density)) in shapes.iter().zip(densities).enumerate() {
+        let id = sim.drop_body(shape.clone(), Mass::Density(density), [0.0; 2], 0.0).unwrap();
+        let k = k as f64;
+        let turn = DQuat::from_scaled_axis(D3::new(0.3 * k, 1.0 - k, 0.5 * k));
+        let pose = (D3::new(40.0 * k, 5.0 * k, 300.0 + 10.0 * k), turn);
+        let (velocity, spin) = (D3::new(10.0 * k, -20.0, 30.0 - 25.0 * k), D3::new(k, 2.0, -k));
+        sim.set_state(id, State { pose, past: pose, velocity, spin, last: (velocity, spin) });
+        ids.push(id);
+    }
+    let pin = axis(ids[1], sim.body(ids[1]).unwrap().origin, V3::Z);
+    let mate = sim.add_mate(MateKind::Parallel, axis(post, V3::ZERO, V3::X), pin).unwrap();
+    let direction = |sim: &Sim| {
+        let mate = sim.mate(mate).unwrap();
+        let body = sim.body(mate.bodies[1]).unwrap();
+        (body.point(mate.points[1]), body.rotation * mate.axes[1].as_dvec3())
+    };
+    // Some points of every part, and the total momentum.
+    let marks = |sim: &Sim, id: BodyId, places: &[(D3, DQuat)]| -> Vec<D3> {
+        let body = sim.body(id).unwrap();
+        let points = [V3::ZERO, V3::X * 7.0, V3::new(1.0, 2.0, 3.0)].map(|p| p.as_dvec3());
+        let place = |(shift, turn): &(D3, DQuat)| {
+            points.map(|p| body.point(body.origin + (*turn * p + *shift).as_vec3()))
+        };
+        places.iter().flat_map(place).collect()
+    };
+    let momentum = |sim: &Sim, ids: &[BodyId]| {
+        let mut total = (D3::ZERO, D3::ZERO);
+        for &id in ids {
+            let (p, l) = sim.momentum(id).unwrap();
+            total = (total.0 + p, total.1 + l);
+        }
+        total
+    };
+    let own = [(D3::ZERO, DQuat::IDENTITY)];
+    let before: Vec<_> = ids.iter().flat_map(|&id| marks(&sim, id, &own)).collect();
+    let (start, motion) = (direction(&sim), momentum(&sim, &ids));
+    let masses: Vec<_> = ids.iter().map(|&id| sim.body(id).unwrap().mass).collect();
+    let places: Vec<_> = ids.iter().map(|&id| sim.relation(ids[0], id).unwrap()).collect();
+
+    let all = ids.iter().copied().zip(shapes.iter().cloned()).collect();
+    let whole = glue(&mut sim, all, &[(mate, 0)]);
+    let close = |a: &[D3], b: &[D3]| a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1.0e-4);
+    assert!(close(&marks(&sim, whole, &places), &before));
+    let joint = momentum(&sim, &[whole]);
+    assert!(joint.0.distance(motion.0) < 1.0e-6 * motion.0.length(), "{joint:?}, {motion:?}");
+    assert!(joint.1.distance(motion.1) < 1.0e-6 * motion.1.length(), "{joint:?}, {motion:?}");
+    let now = direction(&sim);
+    assert!(now.0.distance(start.0) < 1.0e-4 && now.1.distance(start.1) < 1.0e-6, "{now:?}, {start:?}");
+    let total = sim.body(whole).unwrap().mass;
+    assert!((total - masses.iter().sum::<f64>()).abs() < 1.0e-6 * total);
+
+    let group = |(k, shape): (usize, &Vec<Part>)| {
+        let (shift, turn) = places[k];
+        let mut parts = shape.clone();
+        let verts = parts.iter_mut().flat_map(|p| &mut p.verts);
+        verts.for_each(|v| *v = (turn * v.as_dvec3() + shift).as_vec3());
+        Group { sources: vec![whole], parts, densities: vec![densities[k]] }
+    };
+    let groups = shapes.iter().enumerate().map(group).collect();
+    let ids = sim.regroup(groups, &[(mate, 1)]).unwrap();
+    let after: Vec<_> = ids.iter().zip(&places).flat_map(|(&id, p)| marks(&sim, id, &[*p])).collect();
+    assert!(close(&after, &before));
+    let divided = momentum(&sim, &ids);
+    assert!(divided.1.distance(motion.1) < 1.0e-6 * motion.1.length(), "{divided:?}, {motion:?}");
+    for (&id, mass) in ids.iter().zip(masses) {
+        assert!((sim.body(id).unwrap().mass - mass).abs() < 1.0e-6 * mass);
+    }
+    assert_eq!(sim.mate(mate).unwrap().bodies, [post, ids[1]]);
+    assert!(direction(&sim).0.distance(start.0) < 1.0e-4);
+}
+
+/// Parts that are stacked stay where they are when they are joined, and when they are divided again.
+#[test]
+fn stacks_can_be_glued() {
+    let mut sim = Sim::default();
+    let plate = sim.drop_body(block(60.0, 60.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+    sim.set_fixed(plate, true);
+    let shape = block(20.0, 20.0, 10.0);
+    let ids: Vec<_> =
+        (0..3).map(|_| sim.drop_body(shape.clone(), Mass::Total(500.0), [0.0; 2], 0.1).unwrap()).collect();
+    run(&mut sim, 1.0);
+    let heights: Vec<_> = ids.iter().map(|&id| position(&sim, id).z).collect();
+    let places: Vec<_> = ids.iter().map(|&id| sim.relation(ids[0], id).unwrap().0.as_vec3()).collect();
+    let whole = glue(&mut sim, ids.iter().map(|&id| (id, shape.clone())).collect(), &[]);
+    run(&mut sim, 1.0);
+    assert!((position(&sim, whole).z - heights[1]).abs() < 0.003, "{}, {heights:?}", position(&sim, whole));
+    let groups = places.iter().map(|shift| {
+        let mut part = shape.clone();
+        part[0].verts.iter_mut().for_each(|v| *v += *shift);
+        part
+    });
+    let ids = split(&mut sim, whole, groups.collect(), &[]);
+    run(&mut sim, 1.0);
+    for (&id, height) in ids.iter().zip(&heights) {
+        assert!((position(&sim, id).z - height).abs() < 0.003, "{}, {heights:?}", position(&sim, id));
+    }
 }
 
 /// Something thinner than the distance traveled per step must not jump over something equally thin.
@@ -1104,7 +1238,7 @@ fn mates_do_not_release_lever() {
     sim.set_pose(arm, D3::new(50.1, 0.0, 42.51), DQuat::IDENTITY);
     run(&mut sim, 1.0);
     let up = |id| feature(id, V3::ZERO, V3::Z);
-    for kind in [MateKind::Parallel, MateKind::Lock, MateKind::Lock, MateKind::Parallel] {
+    for kind in [MateKind::Parallel; 2] {
         let mate = sim.add_mate(kind, up(wall), up(arm)).unwrap();
         run(&mut sim, 0.3);
         assert!(position(&sim, arm).z > 42.0, "{kind:?}: {}", position(&sim, arm));
@@ -1117,7 +1251,7 @@ fn mates_do_not_release_lever() {
 /// It does not matter which part is selected first, even if one of them is much larger.
 #[test]
 fn mates_are_symmetric() {
-    for kind in [MateKind::Lock, MateKind::Coplanar] {
+    for kind in [MateKind::Parallel, MateKind::Coplanar] {
         for swapped in [false, true] {
             let mut sim = Sim::default();
             let plate = sim.drop_body(block(300.0, 80.0, 10.0), PLASTIC, [0.0; 2], 20.0).unwrap();
@@ -1167,7 +1301,7 @@ fn coaxial_avoids_other_parts() {
     let large = sim.drop_body(block(10.0, 10.0, 10.0), PLASTIC, [0.0; 2], 0.0).unwrap();
     run(&mut sim, 0.6);
     let up = |id, z: f32| feature(id, V3::Z * z, V3::Z * z.signum());
-    sim.add_mate(MateKind::Lock, up(plate, 2.5), up(large, -5.0)).unwrap();
+    sim.set_fixed(large, true);
     let small = sim.drop_body(block(8.0, 8.0, 8.0), PLASTIC, [50.0, 0.0], 0.0).unwrap();
     sim.add_mate(MateKind::Coaxial, up(plate, 2.5), up(small, -4.0)).unwrap();
     run(&mut sim, 2.0);
@@ -1190,29 +1324,6 @@ fn balanced_beam_tips() {
     run(&mut sim, 5.0);
     let x = sim.body(beam).unwrap().rotation * D3::X;
     assert!(x.z.abs() > 0.1, "{x}");
-}
-
-/// A heavy load on a small lock bends it more than what a new mate is considered to hold with.
-#[test]
-fn restores_loaded_lock() {
-    let build = || {
-        let mut sim = Sim::default();
-        let base = sim.drop_body(block(20.0, 20.0, 20.0), PLASTIC, [0.0; 2], 100.0).unwrap();
-        sim.set_fixed(base, true);
-        let bracket = sim.drop_body(block(10.0, 10.0, 2.0), PLASTIC, [15.0, 0.0], 0.0).unwrap();
-        let load = sim.drop_body(block(20.0, 20.0, 20.0), Mass::Total(62.0), [120.0, 0.0], 0.0).unwrap();
-        sim.set_pose(bracket, D3::new(15.0, 0.0, 110.0), DQuat::IDENTITY);
-        sim.set_pose(load, D3::new(115.0, 0.0, 110.0), DQuat::IDENTITY);
-        sim
-    };
-    let mut sim = build();
-    let any = |id| feature(id, V3::ZERO, V3::Z);
-    sim.add_mate(MateKind::Lock, any(0), any(1)).unwrap();
-    sim.add_mate(MateKind::Lock, any(1), any(2)).unwrap();
-    run(&mut sim, 1.0);
-    let mut copy = copy(&sim, 3, build);
-    run(&mut copy, 2.0);
-    assert!((position(&copy, 2).z - position(&sim, 2).z).abs() < 0.01, "{}", position(&copy, 2));
 }
 
 /// Mates that do not define the height must not leave anything under the ground.
@@ -2704,7 +2815,7 @@ fn split_body_keeps_moving() {
     let before = corners.map(|p| move_on(old.point(p + origin), state.velocity, state.spin, com));
 
     let groups = parts().into_iter().map(|p| vec![p]).collect();
-    let ids = sim.split_body(whole, groups, &[(kept, 1)]).unwrap();
+    let ids = split(&mut sim, whole, groups, &[(kept, 1)]);
     assert!(sim.body(whole).is_none() && sim.mate(lost).is_none());
     let mass: f64 = ids.iter().map(|&id| sim.body(id).unwrap().mass).sum();
     assert!((mass - 100.0).abs() < 1.0e-6, "{mass}");
@@ -2754,7 +2865,7 @@ fn split_body_keeps_contacts() {
         for (key, contacts) in history {
             sim.restore_contacts(key, contacts.into_iter().map(|(p, n, dist)| (p, n, dist - depth as f32)));
         }
-        let ids = sim.split_body(punch, parts().map(|p| vec![p]).into(), &[]).unwrap();
+        let ids = split(&mut sim, punch, parts().map(|p| vec![p]).into(), &[]);
         run(&mut sim, 1.0);
         for id in ids {
             let z = position(&sim, id).z;

@@ -1,16 +1,16 @@
 // Runs the simulation in real time and publishes the poses through shared memory.
 
 import { explain, loadModule } from "../loading.ts";
-import type { ItemMesh, Vec3 } from "../model.ts";
+import { IDENTITY, type Vec3, multiply } from "../model.ts";
 import {
-  type BodyInfo,
   type MassSpec,
   MAX_BODIES,
-  type PartRef,
   type PhysicsApi,
   type PhysicsModule,
   type PhysicsStats,
+  type PieceSpec,
   POSE_SIZE,
+  type SolidData,
   sharedPoses,
 } from "../protocol.ts";
 import type { MateState } from "../scene.ts";
@@ -104,30 +104,31 @@ function reserve(count: number): void {
   if (numBodies + count > MAX_BODIES) throw new Error("too many bodies, reload the page");
 }
 
-function addParts(items: Map<number, ItemMesh>, parts: PartRef[], tolerance: number): void {
-  for (const { item, matrix, surface } of parts) {
-    const { positions, indices, faceStarts } = items.get(item)!;
-    world.add_part(positions, indices, faceStarts, new Float64Array(matrix), tolerance, surface);
-  }
+function addPart({ items, parts, tolerance }: SolidData, part: number, place: ArrayLike<number> = IDENTITY): void {
+  const { item, matrix, surface } = parts[part]!;
+  const { positions, indices, faceStarts } = items.get(item)!;
+  world.add_part(positions, indices, faceStarts, new Float64Array(multiply(place, matrix)), tolerance, surface);
 }
 
-function addBody(
-  items: Map<number, ItemMesh>,
-  parts: PartRef[],
-  tolerance: number,
-  mass: MassSpec,
-  offset: Float64Array,
-): number | null {
-  addParts(items, parts, tolerance);
-  const id = world.add_body(mass.value, mass.total, offset);
+/** Makes a body out of the parts that have been added. */
+function addBody({ value, total }: MassSpec, offset: Float64Array): number | null {
+  const id = world.add_body(value, total, offset);
   if (id === undefined) return null;
   numBodies = id + 1;
   return id;
 }
 
-const describe = (id: number): BodyInfo => {
-  return { id, origin: [...world.origin(id)] as Vec3, volume: world.volume(id), mass: world.mass(id) };
-};
+/** Of every part. */
+const densitiesOf = (pieces: PieceSpec[]) => new Float64Array(pieces.flatMap(({ parts, density }) => parts.map(() => density)));
+
+const originOf = (id: number) => [...world.origin(id)] as Vec3;
+
+/** Of the pieces with the given numbers of parts. */
+function volumesOf(id: number, pieces: PieceSpec[]): number[] {
+  const volumes = world.volumes(id);
+  let end = 0;
+  return pieces.map(({ parts }) => volumes.subarray(end, (end += parts.length)).reduce((sum, v) => sum + v, 0));
+}
 
 const api: PhysicsApi = {
   addBodies(items, bodies, extent, tolerance, at) {
@@ -137,39 +138,46 @@ const api: PhysicsApi = {
     const [lo, hi] = [new Float64Array(extent.lo), new Float64Array(extent.hi)];
     const offset = world.place(lo, hi, at[0], at[1], 10 + 0.1 * size);
     return bodies.map(({ parts, mass }) => {
-      const id = addBody(items, parts, tolerance, mass, offset);
-      return id === null ? null : describe(id);
+      parts.forEach((_, part) => addPart({ items, parts, tolerance }, part));
+      const id = addBody(mass, offset);
+      if (id === null) return null;
+      return { id, origin: originOf(id), volume: world.volumes(id).reduce((sum, v) => sum + v, 0), mass: world.mass(id) };
     });
   },
   removeBody: (id) => world.remove_body(id),
-  splitBody(id, items, groups, tolerance, mates, masks) {
+  regroup(sources, groups, mates, masks) {
     reserve(groups.length);
-    for (const parts of groups) {
-      addParts(items, parts, tolerance);
-      world.end_group();
-    }
-    const ids = [...world.split_body(id, new Uint32Array(mates.flat()))];
+    const places = groups.map((pieces) => {
+      const from = new Set(pieces.map((p) => p.from));
+      const [first] = from;
+      const moved = pieces.map((p) => (p.from === first ? p.place : multiply(world.relation(first!, p.from), p.place)));
+      pieces.forEach(({ source, parts }, i) => parts.forEach((part) => addPart(sources[source]!, part, moved[i])));
+      world.end_group(new Uint32Array(from), densitiesOf(pieces));
+      return moved;
+    });
+    const ids = [...world.regroup(new Uint32Array(mates.flat()))];
     ids.forEach((id, i) => world.set_masks(id, masks[i]!));
     // The contacts are displayed even if nothing moves.
     if (paused) world.refresh();
     numBodies = Math.max(...ids) + 1;
-    return ids.map(describe);
+    return ids.map((id, i) => ({ id, origin: originOf(id), places: places[i]!, volumes: volumesOf(id, groups[i]!) }));
   },
   snapshot() {
-    const bodies = new Map([...world.bodies()].map((id) => [id, { state: [...world.state(id)], mass: world.mass(id) }]));
+    const bodies = new Map([...world.bodies()].map((id) => [id, [...world.state(id)]]));
     const mates = new Map([...world.mates()].map((id): [number, MateState] => [id, JSON.parse(world.mate(id)!)]));
     return { bodies, mates, contacts: world.contact_history() };
   },
   restore({ sources, bodies, mates, contacts }, replaced) {
     reserve(bodies.length);
-    const items = sources.map((s) => new Map(s.items));
+    const files = sources.map((s) => ({ ...s, items: new Map(s.items) }));
     const ids: number[] = [];
     const added: number[] = [];
     try {
-      for (const { id: present, source, parts, mass } of bodies) {
-        const { parts: all, tolerance } = sources[source]!;
-        const refs = parts.map((p) => all[p]!);
-        const id = present ?? addBody(items[source]!, refs, tolerance, { value: mass, total: true }, new Float64Array(3));
+      for (const { id: present, pieces } of bodies) {
+        if (present === undefined) {
+          for (const { source, parts, place } of pieces) parts.forEach((part) => addPart(files[source]!, part, place));
+        }
+        const id = present ?? addBody({ value: 1000, total: false }, new Float64Array(3));
         if (id === null) throw new Error("a part has no volume");
         ids.push(id);
         if (present === undefined) added.push(id);
@@ -179,9 +187,9 @@ const api: PhysicsApi = {
       if (!mates.every((m) => [...m.bodies, ...m.obstacles].every(isKnown))) throw new Error("not a valid scene");
       world.release();
       world.mates().forEach((id) => world.remove_mate(id));
-      bodies.forEach(({ mass, state, fixed }, i) => {
+      bodies.forEach(({ pieces, state, fixed }, i) => {
         const id = ids[i]!;
-        world.set_mass(id, mass, true);
+        world.set_densities(id, densitiesOf(pieces));
         // This stops the body.
         world.set_fixed(id, fixed);
         world.set_state(id, new Float64Array(state));
@@ -197,7 +205,7 @@ const api: PhysicsApi = {
       }
       replaced.forEach((id) => world.remove_body(id));
       world.refresh();
-      return { bodies: ids.map(describe), mates: mateIds };
+      return { bodies: ids.map((id, i) => ({ id, origin: originOf(id), volumes: volumesOf(id, bodies[i]!.pieces) })), mates: mateIds };
     } catch (error) {
       added.forEach((id) => world.remove_body(id));
       throw error;
@@ -206,9 +214,8 @@ const api: PhysicsApi = {
   setFixed: (id, fixed) => world.set_fixed(id, fixed),
   setMasks: (id, masks) => world.set_masks(id, masks),
   setCuts: (planes) => world.set_cuts(planes),
-  setMasses(masses) {
-    masses.forEach(([id, { value, total }]) => world.set_mass(id, value, total));
-    return masses.map(([id]) => world.mass(id));
+  setDensities(densities) {
+    densities.forEach(([id, own]) => world.set_densities(id, new Float64Array(own)));
   },
   raycast(origin, direction) {
     const hit = world.raycast(new Float64Array(origin), new Float64Array(direction));

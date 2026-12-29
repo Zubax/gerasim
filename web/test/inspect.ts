@@ -50,8 +50,8 @@ await run(4183, async (page, url) => {
   const place = (p: Point) =>
     page.evaluate((p) => {
       const { viewer } = (window as unknown as Exposed).gerasim;
-      const { group, origin } = viewer.bodies.values().next().value!;
-      const at = group.localToWorld(group.position.clone().set(...p).add(group.position.clone().set(...origin)));
+      const { group } = viewer.pieces.values().next().value!;
+      const at = group.localToWorld(group.position.clone().set(...p));
       at.project(viewer.camera);
       const box = viewer.canvas.getBoundingClientRect();
       return { x: box.x + ((at.x + 1) / 2) * box.width, y: box.y + ((1 - at.y) / 2) * box.height };
@@ -101,7 +101,7 @@ await run(4183, async (page, url) => {
   await expectRows("the tree of the model", "body rig", "inner base", "inner front", "inner back");
   await page.evaluate(() => {
     const { viewer } = (window as unknown as Exposed).gerasim;
-    const box = viewer.boxes(viewer.bodies.keys().next().value!)[0]!;
+    const box = viewer.boxes(viewer.pieces.keys().next().value!)[0]!;
     const center = box.getCenter(viewer.camera.position.clone());
     viewer.navigation.look(center.clone().add(center.clone().set(60, -110, 90)), center);
   });
@@ -152,7 +152,7 @@ await run(4183, async (page, url) => {
 
   // What is hidden stays so when the rest changes, and the opacity is not forgotten.
   const opacities = () =>
-    page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].map((b) => [...b.styles.values()].map((s) => s.opacity)).join());
+    page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.pieces.values()].map((b) => [...b.styles.values()].map((s) => s.opacity)).join());
   await row("base").click();
   await page.keyboard.press("h");
   await row("rig").click();
@@ -390,7 +390,7 @@ await run(4183, async (page, url) => {
     // They are made when they are displayed for the first time.
     await page.waitForTimeout(150);
     return page.evaluate(() =>
-      [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].flatMap(({ sections }) =>
+      [...(window as unknown as Exposed).gerasim.viewer.pieces.values()].flatMap(({ sections }) =>
         sections.map(({ surface }) => surface.geometry.index?.count ?? 0),
       ),
     );
@@ -439,8 +439,8 @@ await run(4183, async (page, url) => {
   });
   await page.evaluate(() => {
     const { viewer } = (window as unknown as Exposed).gerasim;
-    const { group, origin } = viewer.bodies.values().next().value!;
-    const point = (x: number, y: number, z: number) => group.localToWorld(viewer.camera.position.clone().set(x + origin[0]!, y + origin[1]!, z + origin[2]!));
+    const { group } = viewer.pieces.values().next().value!;
+    const point = (x: number, y: number, z: number) => group.localToWorld(viewer.camera.position.clone().set(x, y, z));
     viewer.navigation.look(point(15, -6, 9), point(45, 0, 4));
   });
   await page.keyboard.press("m");
@@ -508,8 +508,8 @@ await run(4183, async (page, url) => {
   // It sticks to the axes and to the faces. The angle is relative to the axis X, and the position is that of the plane.
   const align = (mode: string, value: number, bodyTurn = 0) =>
     page.evaluate(([mode, value, bodyTurn]) => {
-      const { bodies } = (window as unknown as Exposed).gerasim.viewer;
-      for (const { group } of bodies.values()) group.rotation.z += bodyTurn;
+      const { pieces } = (window as unknown as Exposed).gerasim.viewer;
+      for (const { group } of pieces.values()) group.rotation.z += bodyTurn;
       type Controls = { mode: string; object: Object3D; dispatchEvent(e: { type: string }): void };
       const found: Controls[] = [];
       (window as unknown as Exposed).gerasim.viewer["scene"].traverse((o) => {
@@ -528,7 +528,7 @@ await run(4183, async (page, url) => {
       object.position.copy(position);
       object.quaternion.copy(quaternion);
       dispatchEvent.call(found[0], { type: "objectChange" });
-      for (const { group } of bodies.values()) group.rotation.z -= bodyTurn;
+      for (const { group } of pieces.values()) group.rotation.z -= bodyTurn;
       return result;
     }, [mode, value, bodyTurn] as const);
   // The rings respond to the mouse in the same way in both projections.
@@ -672,8 +672,8 @@ await run(4183, async (page, url) => {
   // The rings of the handle are aligned with the body as well.
   const twist = await page.evaluate(() => {
     const { viewer } = (window as unknown as Exposed).gerasim;
-    const { bodies } = viewer;
-    for (const { group } of bodies.values()) group.rotation.z += 0.5;
+    const { pieces } = viewer;
+    for (const { group } of pieces.values()) group.rotation.z += 0.5;
     [...document.querySelectorAll<HTMLButtonElement>("#cuts .edit button")].find((b) => b.textContent === "X")!.click();
     let worst = 1;
     viewer["scene"].traverse((o) => {
@@ -681,11 +681,11 @@ await run(4183, async (page, url) => {
       if (!controls?.object) return;
       const { quaternion, position } = controls.object;
       for (const own of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
-        const d = position.clone().fromArray(own).applyQuaternion(quaternion).applyQuaternion(bodies.values().next().value!.group.quaternion.clone().invert());
+        const d = position.clone().fromArray(own).applyQuaternion(quaternion).applyQuaternion(pieces.values().next().value!.group.quaternion.clone().invert());
         worst = Math.min(worst, Math.max(...d.toArray().map(Math.abs)));
       }
     });
-    for (const { group } of bodies.values()) group.rotation.z -= 0.5;
+    for (const { group } of pieces.values()) group.rotation.z -= 0.5;
     return worst;
   });
   check(twist > 0.999, `the handle is aligned with the body: ${twist}`);
@@ -715,7 +715,7 @@ await run(4183, async (page, url) => {
     press("H", "KeyH", true);
   });
   const during = await decode(new Blob([await save()]));
-  check(during.bodies.length === 3 && during.bodies.every((b) => b.mass > 0), "a scene can be saved while a body is being divided");
+  check(during.bodies.length === 3 && during.bodies.every((b) => b.pieces[0]!.density > 0), "a scene can be saved while a body is being divided");
   const selected3 = await rows();
   await page.keyboard.press("Escape");
   await click([20, 50, 14]);
@@ -724,16 +724,16 @@ await run(4183, async (page, url) => {
   check(String(await rows()) === String(selected3), "several bodies can be selected");
   await expectRows("components", "group rig", "body base selected", "body front selected", "inner block", "inner pin", "body back selected");
   const mates = () => page.locator("#mates li .name").allTextContents().then(String);
-  await page.keyboard.press("Shift+KeyL");
+  await page.keyboard.press("Shift+KeyP");
   await page.waitForTimeout(100);
   await click([50, 5, 4]);
   await click([28, 20, 14]);
   await page.waitForSelector("#mates li", { timeout: 3000 });
-  check((await mates()) === "Lock: base, front", `parts are locked: ${await mates()}`);
+  check((await mates()) === "Parallel: base, front", `parts are mated: ${await mates()}`);
   await row("front").click();
   await page.locator("#properties").getByText("Split").click();
   await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "4", null, { timeout: 10000 });
-  check((await mates()) === "Lock: base, block", `the mate is kept: ${await mates()}`);
+  check((await mates()) === "Parallel: base, block", `the mate is kept: ${await mates()}`);
   await expectRows("one of them is divided further", "group rig", "body base", "group front", "body block selected", "body pin selected", "body back");
   check((await measurements()).length === 4, "the measurements are kept");
   await page.keyboard.press("Escape");
@@ -761,7 +761,7 @@ await run(4183, async (page, url) => {
     fixed: await page.locator(`${BODY}.fixed`).count(),
     sections: await sections(),
     opacity: await page.evaluate(() =>
-      [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].map(({ styles }) => [...styles.values()].map((s) => s.opacity)),
+      [...(window as unknown as Exposed).gerasim.viewer.pieces.values()].map(({ styles }) => [...styles.values()].map((s) => s.opacity)),
     ),
   });
   const before = JSON.stringify(await state());
@@ -784,7 +784,7 @@ await run(4183, async (page, url) => {
   check(await page.isDisabled("#undo"), "there is nothing to undo after a scene has been opened");
   const everything = async () => {
     const poses = await page.evaluate(() =>
-      [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].map(({ group: { position, quaternion } }) =>
+      [...(window as unknown as Exposed).gerasim.viewer.pieces.values()].map(({ group: { position, quaternion } }) =>
         [...position.toArray(), ...quaternion.toArray()].map((x) => Number(x.toFixed(3)) + 0).join(),
       ).sort(),
     );
@@ -806,7 +806,7 @@ await run(4183, async (page, url) => {
       await page.keyboard.press("Delete");
     }],
     ["a mate", async () => {
-      await page.keyboard.press("Shift+KeyL");
+      await page.keyboard.press("Shift+KeyP");
       await page.waitForTimeout(100);
       await click([50, 5, 4]);
       await click([40, 15, 16]);
@@ -909,11 +909,11 @@ await run(4183, async (page, url) => {
   check((await page.locator("#cuts .target").textContent()) === "All", "the cut can be applied to everything");
   await page.locator("#cuts").getByTitle("Remove").click();
   check(!(await page.locator("#cut-section").isVisible()) && !(await sections()).length, "the cut is removed");
-  check((await mates()) === "Lock: base, block", "the mate is still there");
+  check((await mates()) === "Parallel: base, block", "the mate is still there");
   // Its faces are highlighted.
   const marks = () =>
     page.evaluate(() => {
-      const all = [...(window as unknown as Exposed).gerasim.viewer.bodies.values()];
+      const all = [...(window as unknown as Exposed).gerasim.viewer.pieces.values()];
       return all.flatMap((b) => b.group.children).filter((c) => c.renderOrder === 0 && "clippingPlanes" in c && c.children[0]?.renderOrder === 10).length;
     });
   await page.locator("#mates .name").click();
@@ -948,7 +948,7 @@ await run(4183, async (page, url) => {
   const spots = await page.evaluate(() => {
     const { viewer } = (window as unknown as Exposed).gerasim;
     const area = viewer.canvas.getBoundingClientRect();
-    return [...viewer.bodies.keys()].slice(1).map((id) => {
+    return [...viewer.pieces.keys()].slice(1).map((id) => {
       const { min, max } = viewer.boxes(id)[0]!;
       const at = min.clone().lerp(max, 0.5).setZ(max.z).project(viewer.camera);
       return [area.x + ((at.x + 1) / 2) * area.width, area.y + ((1 - at.y) / 2) * area.height] as const;
@@ -972,7 +972,7 @@ await run(4183, async (page, url) => {
 
   // The hidden parts remind of themselves while they are moving.
   const ghosts = () =>
-    page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].filter((b) => b.ghost?.visible && b.ghost.children.length).length);
+    page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.pieces.values()].filter((b) => b.ghost?.visible && b.ghost.children.length).length);
   const expectGhosts = async (count: number, what: string) => {
     for (let k = 0; k < 50 && (await ghosts()) !== count; k++) await page.waitForTimeout(100);
     check((await ghosts()) === count, `${what}: ${await ghosts()}`);

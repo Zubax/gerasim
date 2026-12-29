@@ -8,11 +8,11 @@ import type { SavedCuts } from "./cuts.ts";
 import type { SavedMeasurements } from "./measuring.ts";
 import type { ItemMesh } from "./model.ts";
 import type { View } from "./navigation.ts";
-import type { MateKind, RenderMesh, SourceData } from "./protocol.ts";
+import type { MateKind, PieceSpec, RenderMesh, SourceData } from "./protocol.ts";
 
 export const EXTENSION = ".gerasim";
 /** To be incremented with every change of the format; the older files are not supported. */
-const VERSION = 4;
+const VERSION = 5;
 
 export interface Scene {
   sources: SavedSource[];
@@ -36,13 +36,19 @@ export interface SavedSource extends Omit<SourceData, "items"> {
   hidden: boolean[];
 }
 
-export interface SavedBody {
-  /** Index of the file. */
-  source: number;
-  parts: number[];
+export interface SavedPiece extends PieceSpec {
   render: { mesh: RenderMesh; detail: boolean }[];
-  /** g */
-  mass: number;
+}
+
+/**
+ * How a body has been made of several ones: how many of its pieces, which are in the same order, come from each of them,
+ * whether it was fixed, and how it had been made itself.
+ */
+export type Glue = { pieces: number; fixed: boolean; glue: Glue | null }[];
+
+export interface SavedBody {
+  pieces: SavedPiece[];
+  glue: Glue | null;
   fixed: boolean;
   /** Position and motion, see `World.state`. */
   state: number[];
@@ -60,11 +66,15 @@ export interface MateState {
   distance: number;
 }
 
+export interface SavedEnd {
+  source: number;
+  part: number;
+  face: number;
+}
+
 export interface SavedMate extends MateState {
-  /** The parts of the bodies that are mated. */
-  parts: [number, number];
-  /** Missing if the scene has been saved by one of the previous versions. */
-  faces?: [number | undefined, number | undefined];
+  /** What is mated; the files are given by their indices. */
+  ends: [SavedEnd, SavedEnd];
   /** It is marked as conflicting. */
   conflict: boolean;
 }

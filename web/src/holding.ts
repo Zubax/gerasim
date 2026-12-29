@@ -1,7 +1,7 @@
 // The part that is held by the mouse.
 
 import { Vector3 } from "three/webgpu";
-import { type Body, bodies, bodyDisturbed, isVisible, itemOf, physics, select, setHeld, viewer } from "./app.ts";
+import { type Body, bodies, bodyDisturbed, isVisible, itemsOf, physics, pieceAt, select, setHeld, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import { prompt, toast } from "./ui.ts";
 
@@ -32,10 +32,10 @@ export async function pickUp(x: number, y: number): Promise<void> {
     // The part may have been removed or fixed in the meantime, in which case the grab is void.
     const body = bodies.get(hit.body);
     if (attempt.cancelled || !body || !isVisible(body)) return void (hit.held && physics.call.release());
-    if (!hit.held) return toast(`${body.name} is fixed`, "info");
+    if (!hit.held) return toast(`${pieceAt(hit)!.piece.name} is fixed`, "info");
     if (body.fixed) return;
     held = { body, target: ray.origin.addScaledVector(ray.direction, hit.distance), firm: false };
-    select([itemOf(body)]);
+    select(itemsOf(body));
     setHeld(body);
     prompt("Shift+click: release · Wheel: distance · QE RF ZX: turn · G: grip");
     if (picking.pointer) dragHeld(...picking.pointer);

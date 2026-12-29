@@ -3,19 +3,24 @@
 import {
   type Body,
   type PartSet,
+  type Piece,
   allParts,
   bodies,
   bodiesOf,
   bodyDisturbed,
+  canDivide,
   divide,
-  divisionOf,
-  inOrder,
   hide,
-  itemOf,
+  inOrder,
+  itemsOf,
+  join,
   keyOf,
+  massOf,
   opacityOf,
   partSet,
+  partsIn,
   physics,
+  piecesOf,
   refresh,
   removeBodies,
   select,
@@ -37,7 +42,7 @@ const current = (): PartSet => partSet(selection.values());
 
 /** The selected bodies, except for those that are selected in part. */
 export function wholeBodies(parts = current()): Body[] {
-  return bodiesOf(parts).filter(({ source, parts: own }) => own.every((p) => parts.get(source)!.has(p)));
+  return bodiesOf(parts).filter((body) => partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part)));
 }
 
 /** The same, but tells the user if there are none. */
@@ -55,13 +60,13 @@ export function areAllWhole(parts = current()): boolean {
 
 /** Including the hidden ones. */
 export function selectAll(): void {
-  select([...bodies.values()].map(itemOf));
+  select([...bodies.values()].flatMap(itemsOf));
 }
 
 /** Selects the bodies that are not selected, not even in part. */
 export function invertSelection(): void {
   const chosen = new Set(bodiesOf(current()));
-  select([...bodies.values()].filter((b) => !chosen.has(b)).map(itemOf));
+  select([...bodies.values()].filter((b) => !chosen.has(b)).flatMap(itemsOf));
 }
 
 export function toggleVisible(parts = current()): void {
@@ -98,7 +103,7 @@ export function isolate(): void {
 }
 
 export function fit(parts = current()): void {
-  const boxes = bodiesOf(parts).flatMap((body) => viewer.boxes(body.id, parts.get(body.source)));
+  const boxes = piecesOf(parts).flatMap(({ id, source }) => viewer.boxes(id, parts.get(source)));
   viewer.fit(boxes.length ? boxes : undefined);
 }
 
@@ -115,31 +120,29 @@ export function toggleFixed(): void {
   refresh();
 }
 
-/** Sets the density, kg/m³, or the total mass, g. In the latter case, the bodies keep their proportions. */
+/** Sets the density, kg/m³, or the total mass, g. In the latter case, everything keeps its proportions. */
 export async function setMass(bodies: Body[], { value, total }: MassSpec): Promise<void> {
   await inOrder(async () => {
-    // They may have been divided in the meantime.
-    const owners = bodies.flatMap(({ source, parts }) => parts.map((p) => source.owners[p]));
-    const present = [...new Set(owners.filter((b) => b !== undefined))];
+    // They may have been divided or joined in the meantime.
+    const owners = bodies.flatMap(partsIn).map(({ piece, part }) => piece.source.owners[part]);
+    const present = [...new Set(owners.flatMap((piece) => piece?.body ?? []))];
+    const pieces = present.flatMap((b) => b.pieces);
     const sum = totalMass(present);
-    const isSame = (b: Body) => Math.abs((total ? sum : densityOf(b)) / value - 1) < 1e-6;
-    if (present.every(isSame)) return;
+    const isSame = (p: Piece) => Math.abs((total ? sum : p.density) / value - 1) < 1e-6;
+    if (pieces.every(isSame)) return;
     // The arrow keys change it step by step.
     checkpoint("world", { inTask: true, key: `${total ? "mass" : "density"} ${present.map((b) => b.id)}` });
-    const masses = await physics.call.setMasses(present.map((b) => [b.id, { value: total ? (b.mass / sum) * value : value, total }]));
-    present.forEach((body, i) => (body.mass = masses[i]!));
+    for (const piece of pieces) piece.density = total ? (piece.density / sum) * value : value;
+    await physics.call.setDensities(present.map((b) => [b.id, partsIn(b).map(({ piece }) => piece.density)]));
   });
   stateChanged.emit();
 }
 
-export const totalMass = (bodies: Body[]) => bodies.reduce((sum, b) => sum + b.mass, 0);
+export const totalMass = (bodies: Body[]) => bodies.flatMap((b) => b.pieces).reduce((sum, p) => sum + massOf(p), 0);
 
-/** kg/m³ */
-const densityOf = (body: Body) => (body.mass / body.volume) * 1e6;
-
-/** kg/m³, unless they are different. */
+/** kg/m³, unless there are different ones. */
 export function commonDensity(bodies: Body[]): number | undefined {
-  const [first, ...others] = bodies.map(densityOf);
+  const [first, ...others] = bodies.flatMap((b) => b.pieces).map((p) => p.density);
   return others.every((d) => Math.abs(d / first! - 1) < 1e-4) ? first : undefined;
 }
 
@@ -150,31 +153,44 @@ export function removeSelected(): void {
   removeBodies(chosen);
 }
 
-export function canDivide(body: Body): boolean {
-  return divisionOf(body).length > 1;
+/** Bodies that are being joined or divided. */
+const changing = new Set<Body>();
+
+/** Replaces the selected bodies with what they consist of, see `divide`. */
+export async function divideSelected(): Promise<void> {
+  const chosen = chosenBodies().filter((b) => canDivide(b) && !changing.has(b));
+  if (!chosen.length) return;
+  await change("split", chosen, checkpoint("world"), () => Promise.all(chosen.map(divide)));
 }
 
-/** Bodies that are being divided. */
-const dividing = new Set<Body>();
+export const canJoin = (bodies = wholeBodies()) => bodies.length > 1;
 
-/** Replaces the selected bodies with their components. */
-export async function divideSelected(): Promise<void> {
-  const chosen = chosenBodies().filter((b) => canDivide(b) && !dividing.has(b));
-  if (!chosen.length) return;
-  const cancel = checkpoint("world");
-  chosen.forEach((b) => dividing.add(b));
+/** Makes one body of the selected ones. */
+export async function joinSelected(): Promise<void> {
+  const chosen = chosenBodies().filter((b) => !changing.has(b));
+  if (!canJoin(chosen)) return void (selection.size && toast("Select several bodies to glue: Ctrl+click", "info"));
+  let cancel = () => {};
+  const prepare = () => (cancel = checkpoint("world", { inTask: true }));
+  await change("glue", chosen, () => cancel(), async () => [await join(chosen, prepare)]);
+}
+
+/** Replaces the bodies in the selection too. */
+async function change(name: string, chosen: Body[], cancel: () => void, replace: () => Promise<Body[][]>): Promise<void> {
+  chosen.forEach((b) => changing.add(b));
   try {
-    const added = await Promise.all(chosen.map(divide));
+    const added = (await replace()).flat();
     // The user may have selected something else in the meantime.
-    chosen.forEach((body, i) => {
-      if (!selection.delete(keyOf(itemOf(body)))) return;
-      for (const item of added[i]!.map(itemOf)) selection.set(keyOf(item), item);
-    });
+    const keys = chosen.map((body) => itemsOf(body).map(keyOf));
+    const isSelected = keys.map((own) => own.every((key) => selection.has(key)));
+    if (isSelected.every(Boolean)) {
+      keys.flat().forEach((key) => selection.delete(key));
+      for (const item of added.flatMap(itemsOf)) selection.set(keyOf(item), item);
+    }
     refresh();
   } catch (error) {
     cancel();
-    toast(`Cannot split: ${(error as Error).message}`);
+    toast(`Cannot ${name}: ${(error as Error).message}`);
   } finally {
-    chosen.forEach((b) => dividing.delete(b));
+    chosen.forEach((b) => changing.delete(b));
   }
 }

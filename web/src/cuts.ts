@@ -3,7 +3,7 @@
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Matrix4, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
 import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
-import { type PartSet, type Source, allParts, bodiesOf, hideActive, partSet, physics, refresh, selection, setActive, setCutsOf, structureChanged, viewer } from "./app.ts";
+import { type PartSet, type Source, allParts, massOf, hideActive, partSet, physics, piecesOf, refresh, selection, setActive, setCutsOf, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
@@ -37,11 +37,11 @@ export const DEPTH = 1e-3;
 const Z = new Vector3(0, 0, 1);
 const AXES: readonly Vector3[] = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), Z];
 
-/** The axes of the body that is cut, the heaviest one if there are several, or those of the world if everything is. */
+/** The axes of what is cut, of the heaviest piece if there are several, or those of the world if everything is. */
 function axesOf(parts: PartSet | null): readonly Vector3[] {
-  const [first] = parts ? bodiesOf(parts).sort((a, b) => b.mass - a.mass) : [];
+  const [first] = parts ? piecesOf(parts).sort((a, b) => massOf(b) - massOf(a)) : [];
   if (!first) return AXES;
-  const { quaternion } = viewer.bodies.get(first.id)!.group;
+  const { quaternion } = viewer.pieces.get(first.id)!.group;
   return AXES.map((a) => a.clone().applyQuaternion(quaternion).normalize());
 }
 
@@ -173,9 +173,9 @@ export function skipHandle(): void {
   window.addEventListener("pointerup", () => controls.forEach((c, i) => (c.enabled = before[i]!)), { once: true, capture: true });
 }
 
-/** The bodies that are cut, and their parts. */
-function targetsOf({ parts }: Pick<Cut, "parts">): [body: number, parts?: ReadonlySet<number>][] {
-  if (!parts) return [...viewer.bodies.keys()].map((id) => [id]);
+/** The pieces that are cut, and their parts. */
+function targetsOf({ parts }: Pick<Cut, "parts">): [piece: number, parts?: ReadonlySet<number>][] {
+  if (!parts) return [...viewer.pieces.keys()].map((id) => [id]);
   return [...parts].flatMap(([source, set]) => {
     const ids = new Set([...set].flatMap((p) => source.owners[p]?.id ?? []));
     return [...ids].map((id): [number, ReadonlySet<number>] => [id, set]);

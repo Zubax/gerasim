@@ -1,28 +1,34 @@
 // The application: connects the input of the user to everything else.
 
 import {
+  canJoin,
   divideSelected,
   fit,
   invertSelection,
   isolate,
+  joinSelected,
   removeSelected,
   selectAll,
   showAll,
   toggleFixed,
   toggleTranslucent,
   toggleVisible,
+  wholeBodies,
 } from "./actions.ts";
 import {
   type Item,
   bodies,
+  canDivide,
   hideActive,
-  itemOf,
+  itemsOf,
   numSelections,
   partSet,
   physics,
+  pieceAt,
   removeActive,
   select,
   selection,
+  stateChanged,
   toggle,
   viewer,
 } from "./app.ts";
@@ -89,7 +95,8 @@ const COMMANDS = {
   coaxial: () => startTool(() => toggleMating("coaxial")),
   coplanar: () => startTool(() => toggleMating("coplanar")),
   parallel: () => startTool(() => toggleMating("parallel")),
-  lock: () => startTool(() => toggleMating("lock")),
+  glue: () => afterClicks(() => void joinSelected()),
+  split: () => afterClicks(() => void divideSelected()),
   measure: () => startTool(toggleMeasuring),
   cut: () => afterClicks(addCut),
   pause: togglePause,
@@ -163,14 +170,14 @@ function setUpPointer(): void {
   /** Returns nothing if the user has already done something else, and null if there is nothing. */
   const pickPart = async (ray: Ray, others: number) => {
     const hit = await cast(ray);
-    const body = hit && bodies.get(hit.body);
+    const found = hit && pieceAt(hit);
     if (others !== numSelections - numPicked) return undefined;
-    return body ? { body, part: body.parts[hit.part]! } : null;
+    return found ?? null;
   };
-  const choose = (item: Item | null) => {
+  const choose = (items: Item[]) => {
     numPicked++;
-    select(item ? [item] : []);
-    if (item) reveal(item);
+    select(items);
+    if (items[0]) reveal(items[0]);
   };
   const enqueue = (x: number, y: number, process: (ray: Ray, others: number) => Promise<void>) => {
     const [ray, others] = [navigation.ray(x, y), numSelections - numPicked];
@@ -184,10 +191,10 @@ function setUpPointer(): void {
     enqueue(x, y, async (ray, others) => {
       const picked = await pickPart(ray, others);
       if (picked === undefined) return;
-      if (!add) return choose(picked && drill(picked.body, picked.part));
+      if (!add) return choose(picked ? drill(picked.piece, picked.part) : []);
       if (!picked) return;
       numPicked++;
-      toggle(itemOf(picked.body));
+      toggle(itemsOf(picked.piece.body));
     });
   };
   navigation.onMenu = (x, y) => {
@@ -196,8 +203,8 @@ function setUpPointer(): void {
       const picked = await pickPart(ray, others);
       if (picked === undefined) return;
       // The menu is for what is selected if this is where it has been opened.
-      const isSelected = picked && partSet(selection.values()).get(picked.body.source)?.has(picked.part);
-      if (!isSelected) choose(picked && itemOf(picked.body));
+      const isSelected = picked && partSet(selection.values()).get(picked.piece.source)?.has(picked.part);
+      if (!isSelected) choose(picked ? itemsOf(picked.piece.body) : []);
       openMenu(x, y);
     });
   };
@@ -234,7 +241,7 @@ function keyOf(e: KeyboardEvent): string {
 }
 
 /** The keys that do something to what is selected. */
-const ON_SELECTION = new Set(["KeyH", "KeyI", "KeyL", "KeyP", "KeyT", "Delete", "Backspace"]);
+const ON_SELECTION = new Set(["KeyH", "KeyI", "KeyL", "KeyT", "Delete", "Backspace"]);
 
 function setUpKeyboard(): void {
   const isTyping = (e: Event) =>
@@ -293,7 +300,7 @@ function setUpKeyboard(): void {
       KeyC: COMMANDS.cut,
       KeyN: toggleContacts,
       KeyO: COMMANDS.ortho,
-      KeyG: isHolding() ? toggleGrip : COMMANDS.grid,
+      KeyG: isHolding() ? toggleGrip : e.shiftKey ? COMMANDS.glue : COMMANDS.grid,
       KeyE: COMMANDS.edges,
       KeyF: COMMANDS.fit,
       KeyX: align("x"),
@@ -302,7 +309,7 @@ function setUpKeyboard(): void {
       KeyH: () => (e.shiftKey ? showAll() : toggleVisible()),
       KeyI: () => selection.size && isolate(),
       KeyL: () => toggleFixed(),
-      KeyP: () => void divideSelected(),
+      KeyP: COMMANDS.split,
       KeyT: () => toggleTranslucent(),
       Delete: remove,
       // This is what the key is called on laptops made by Apple. Elsewhere it is only for correcting numbers.
@@ -313,7 +320,6 @@ function setUpKeyboard(): void {
       KeyC: COMMANDS.coaxial,
       KeyO: COMMANDS.coplanar,
       KeyP: COMMANDS.parallel,
-      KeyL: COMMANDS.lock,
     };
     const mate = e.shiftKey ? mates[code] : undefined;
     const action = e.key === "?" ? helpDialog : (mate ?? actions[code]);
@@ -410,6 +416,12 @@ viewer.onError = (message) => toast(`The graphics card does not cope, the view m
 
 // Nothing is saved automatically.
 window.addEventListener("beforeunload", (e) => bodies.size > 0 && e.preventDefault());
+
+stateChanged.connect(() => {
+  const whole = wholeBodies();
+  byId<HTMLButtonElement>("glue").disabled = !canJoin(whole);
+  byId<HTMLButtonElement>("split").disabled = !whole.some(canDivide);
+});
 
 export async function start(): Promise<void> {
   await Promise.all([viewer.start(), physics.ready]);

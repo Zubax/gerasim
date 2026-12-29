@@ -1,7 +1,7 @@
 // The tool that measures distances and angles, and the list of what has been measured.
 
 import { Vector3 } from "three/webgpu";
-import { type Body, type Source, hideActive, opacityAt, refresh, select, setActive, stateChanged, structureChanged, viewer } from "./app.ts";
+import { type Piece, type Source, hideActive, opacityAt, refresh, select, setActive, stateChanged, structureChanged, viewer } from "./app.ts";
 import { showFace } from "./faces.ts";
 import { checkpoint, continueStep } from "./history.ts";
 import { type Mark, makeMark } from "./marks.ts";
@@ -40,11 +40,10 @@ const isShown = (a: Anchor) => isPresent(a) && opacityAt(a.source, a.part) > 0;
 /** Shows the feature on its body. */
 function showAnchor(anchor: Anchor, color: number): () => void {
   const { source, part, shape, lines, face } = anchor;
-  const body = source.owners[part]!;
+  const piece = source.owners[part]!;
   const mark = makeMark(color);
-  // The body may be moving.
-  mark.object.position.set(...body.origin);
-  viewer.bodies.get(body.id)!.group.add(mark.object);
+  // It may be moving.
+  viewer.pieces.get(piece.id)!.group.add(mark.object);
   const dots = shape.kind === "point" ? [shape.point] : shape.kind === "circle" ? [shape.point] : [];
   mark.set(lines, dots);
   const clear = [() => mark.dispose()];
@@ -52,7 +51,7 @@ function showAnchor(anchor: Anchor, color: number): () => void {
     // The mark is above the thin layers, but it must not get to the axis of a hole.
     const limit = shape.kind === "line" && shape.radius !== undefined ? shape.radius / 4 : Infinity;
     const lift = source.parts[part]!.surface ? 0 : Math.min(source.detailThickness, limit);
-    clear.push(showFace(body, part, face, color, { lift }));
+    clear.push(showFace(piece, part, face, color, { lift }));
   }
   viewer.invalidate();
   return () => {
@@ -80,17 +79,17 @@ let tool: ReturnType<typeof makeTool> | null = null;
 function makeTool() {
   interface Picked {
     anchor: Anchor;
-    body: Body;
+    piece: Piece;
     clear: () => void;
   }
   const pick = (anchor: Anchor, color: number): Picked => {
-    return { anchor, body: anchor.source.owners[anchor.part]!, clear: showAnchor(anchor, color) };
+    return { anchor, piece: anchor.source.owners[anchor.part]!, clear: showAnchor(anchor, color) };
   };
   /** Its own size is displayed until something else is picked, or for good if nothing is. */
   let first: (Picked & { size: Entry | null }) | null = null;
   let hovered: Picked | null = null;
   /** Its size may have been removed from the list, or the parts may have become other bodies. */
-  const isLost = ({ anchor, body }: Picked) => !isShown(anchor) || anchor.source.owners[anchor.part] !== body;
+  const isLost = ({ anchor, piece }: Picked) => !isShown(anchor) || anchor.source.owners[anchor.part] !== piece;
   const isFirstLost = () => first !== null && (isLost(first) || (first.size !== null && !entries.has(first.size)));
   const leave = () => {
     hovered?.clear();

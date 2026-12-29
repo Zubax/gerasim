@@ -1,7 +1,7 @@
 // Finds the feature under the cursor: a corner, a center, an edge, an axis, or a flat face, but never an arbitrary point.
 
 import { Matrix4, Vector3 } from "three/webgpu";
-import { type Body, type Source, bodies, cutsOf, opacityAt, physics, structureChanged, viewer } from "./app.ts";
+import { type Piece, type Source, cutsOf, opacityAt, physics, pieceAt, structureChanged, viewer } from "./app.ts";
 import { DEPTH } from "./cuts.ts";
 import { type Edge, featuresOf, surfaceOf } from "./features.ts";
 import { type Shape, nearest } from "./measure.ts";
@@ -49,10 +49,10 @@ const recent: { source: Source; part: number }[] = [];
 structureChanged.connect(() => void recent.splice(0, recent.length, ...recent.filter((r) => r.source.owners[r.part])));
 
 /** From the coordinates of the file to the world. */
-export function sourceMatrix({ id, origin }: Body): Matrix4 {
-  const { group } = viewer.bodies.get(id)!;
+export function sourceMatrix({ id }: Piece): Matrix4 {
+  const { group } = viewer.pieces.get(id)!;
   group.updateWorldMatrix(true, false);
-  return group.matrixWorld.clone().multiply(new Matrix4().makeTranslation(...origin));
+  return group.matrixWorld.clone();
 }
 
 const apply = (m: Matrix4, p: Vec3): Vec3 => new Vector3(...p).applyMatrix4(m).toArray();
@@ -261,8 +261,8 @@ function isRemoved(source: Source, part: number): boolean {
 const EDGE_NAMES = { line: "Edge", arc: "Circle", curve: "Curve" };
 
 function locate(hit: PickHit): { source: Source; part: number; hit: PickHit } | null {
-  const body = bodies.get(hit.body);
-  return body ? { source: body.source, part: body.parts[hit.part]!, hit } : null;
+  const found = pieceAt(hit);
+  return found ? { source: found.piece.source, part: found.part, hit } : null;
 }
 
 function edgeShape({ kind, points, center, axis, radius, length }: Edge): Shape {
@@ -349,5 +349,5 @@ function faceAnchor({ source, part, hit }: { source: Source; part: number; hit: 
 }
 
 function boxSize(source: Source, part: number): Vec3 {
-  return viewer.bodies.get(source.owners[part]!.id)!.boxes.get(part)!.getSize(new Vector3()).toArray();
+  return viewer.pieces.get(source.owners[part]!.id)!.boxes.get(part)!.getSize(new Vector3()).toArray();
 }

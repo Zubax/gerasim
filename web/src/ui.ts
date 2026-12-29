@@ -95,6 +95,7 @@ const CONTROLS: Record<string, [keys: string, action: string][]> = {
     ["H", "Hide or show"],
     ["Shift + H", "Show all"],
     ["I T", "Isolate, translucent"],
+    ["Shift + G", "Glue"],
     ["P", "Split"],
     ["L", "Fix"],
   ],
@@ -112,7 +113,7 @@ const CONTROLS: Record<string, [keys: string, action: string][]> = {
     ["M", "Measure"],
     ["C", "Cut"],
     ["Alt", "Move a cut without snapping"],
-    ["Shift + C O P L", "Coaxial, coplanar, parallel, lock"],
+    ["Shift + C O P", "Coaxial, coplanar, parallel"],
   ],
 };
 

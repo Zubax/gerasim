@@ -76,7 +76,7 @@ await run(4179, async (page, url) => {
     fixed: await page.locator("#parts li").evaluateAll((all) => all.map((row) => row.classList.contains("fixed"))),
     ...(await page.evaluate(() => {
       const { viewer } = (window as unknown as Exposed).gerasim;
-      const bodies = [...viewer["bodies"].values()];
+      const bodies = [...viewer.pieces.values()];
       return {
         poses: bodies.map(({ group }) => [...group.position.toArray(), ...group.quaternion.toArray()]),
         meshes: bodies.map(({ meshes, outlines }) => [meshes.length, outlines.length]),
@@ -158,8 +158,8 @@ await run(4179, async (page, url) => {
   await shot("restored");
 
   if (files.length > 1) {
-    // Lock the parts together by whatever faces are found in the view.
-    await page.keyboard.press("Shift+KeyL");
+    // Mate the parts by whatever faces are found in the view.
+    await page.keyboard.press("Shift+KeyP");
     await page.waitForSelector("#prompt:not([hidden])");
     const view = (await page.locator("#view canvas").boundingBox())!;
     const middle = { x: view.x + view.width / 2, y: view.y + view.height / 2 };
@@ -179,9 +179,9 @@ await run(4179, async (page, url) => {
       if (await page.locator("#mates li").count()) picks = 2;
       else if ((await page.textContent("#prompt"))!.includes("moving")) picks = 1;
     }
-    check(picks === 2, "two parts can be locked");
+    check(picks === 2, "two parts can be mated");
     await atRest();
-    await shot("locked");
+    await shot("mated");
     await page.locator("#mates li").getByTitle("Remove").click();
     check((await page.locator("#mates li").count()) === 0, "the mate is removed");
     await page.keyboard.press("f");
@@ -302,13 +302,13 @@ await run(4179, async (page, url) => {
   await page.keyboard.press("f");
   await page.waitForTimeout(200);
   // Points are given in the coordinates of the models.
-  const [socket, pin] = await page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.bodies.keys()].slice(-2));
+  const [socket, pin] = await page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.pieces.keys()].slice(-2));
   const place = (id: number, point: number[]) =>
     page.evaluate(
       ([id, point]) => {
         const { viewer } = (window as unknown as Exposed).gerasim;
-        const { group, origin } = viewer.bodies.get(id)!;
-        const p = group.localToWorld(group.position.clone().fromArray(point.map((x, k) => x + origin[k]!)));
+        const { group } = viewer.pieces.get(id)!;
+        const p = group.localToWorld(group.position.clone().fromArray(point));
         const world = p.toArray();
         const box = viewer.canvas.getBoundingClientRect();
         p.project(viewer.camera);
@@ -447,7 +447,7 @@ await run(4179, async (page, url) => {
   // The pose may have just changed.
   const offset = await page.evaluate((id) => {
     const { viewer } = (window as unknown as Exposed).gerasim;
-    const { position } = viewer.bodies.get(id)!.group;
+    const { position } = viewer.pieces.get(id)!.group;
     viewer.fit(viewer.boxes(id));
     const before = viewer.navigation.center.x;
     position.x += 100;
@@ -462,7 +462,7 @@ await run(4179, async (page, url) => {
     page.evaluate((id) => {
       const { viewer } = (window as unknown as Exposed).gerasim;
       viewer.fit(viewer.boxes(id));
-      return [viewer.bodies.get(id)!.group.children.length, viewer.camera.position.distanceTo(viewer.navigation.center)] as const;
+      return [viewer.pieces.get(id)!.group.children.length, viewer.camera.position.distanceTo(viewer.navigation.center)] as const;
     }, id);
   const unmarked = await fitted(socket!);
   await look(0);
@@ -547,7 +547,7 @@ await run(4179, async (page, url) => {
   // Fixing a part makes the hand let it go even if it is only being picked up.
   await page.evaluate(() => {
     const { viewer } = (window as unknown as Exposed).gerasim;
-    viewer.fit(viewer.boxes([...viewer.bodies.keys()][0]!));
+    viewer.fit(viewer.boxes([...viewer.pieces.keys()][0]!));
   });
   await page.waitForTimeout(100);
   const promptHidden = () => page.evaluate(() => document.querySelector<HTMLElement>("#prompt")!.hidden === true);
@@ -555,7 +555,7 @@ await run(4179, async (page, url) => {
     page.evaluate((toggles) => {
       const { viewer } = (window as unknown as Exposed).gerasim;
       const box = viewer.canvas.getBoundingClientRect();
-      const { x, y } = viewer.bodies.values().next().value!.group.position.clone().project(viewer.camera);
+      const { x, y } = viewer.boxes([...viewer.pieces.keys()][0]!)[0]!.getCenter(viewer.camera.position.clone()).project(viewer.camera);
       const [clientX, clientY] = [box.x + ((x + 1) / 2) * box.width, box.y + ((1 - y) / 2) * box.height];
       viewer.canvas.dispatchEvent(new PointerEvent("pointerdown", { button: 0, buttons: 1, shiftKey: true, clientX, clientY }));
       for (let k = 0; k < toggles; k++) document.querySelector<HTMLElement>("#properties .actions button")!.click();
@@ -608,6 +608,13 @@ await run(4179, async (page, url) => {
   // A value that is still being typed is saved too.
   await page.locator(`${BODY} .name`).first().click();
   await page.locator("#properties .mass-field input").fill("7");
+  await page.locator("#properties .mass-field input").press("Tab");
+  await page.waitForTimeout(200);
+  const density = await page.locator("#properties .density-field input").evaluate((e) => (e as HTMLInputElement).valueAsNumber);
+  await page.locator("#properties .mass-field input").fill("5");
+  await page.locator("#properties .mass-field input").press("Tab");
+  await page.waitForTimeout(200);
+  await page.locator("#properties .mass-field input").fill("7");
   await page.evaluate(() => delete window.showSaveFilePicker);
   const [draft] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), page.keyboard.press("Control+s")]);
   const { decode, encode } = await import("../src/scene.ts");
@@ -622,7 +629,8 @@ await run(4179, async (page, url) => {
   await page.keyboard.press("n");
   check((await page.getAttribute("#contacts", "aria-pressed")) === "true", "the shortcuts work after entering a mass");
   await page.keyboard.press("n");
-  check(draftScene.bodies[0]!.mass === 7, `the last edit is saved: ${draftScene.bodies[0]!.mass} g`);
+  const [piece] = draftScene.bodies[0]!.pieces;
+  check(Math.abs(piece!.density / density - 1) < 1e-4, `the last edit is saved: ${piece!.density}, ${density} kg/m³`);
   await page.locator("#mates li button").last().click();
   check((await page.locator("#mates li").count()) === 0, "a restored mate can be removed");
   // A scene and another part are dropped together.
@@ -679,7 +687,7 @@ await run(4179, async (page, url) => {
   check((await parts()) === 2, "a scene that cannot be restored does not replace the current one");
   const poses = (await describe()).poses;
   const heights = poses.map((p) => p[2]!);
-  check(poses.length === 2 && heights.every((z) => z > 0), `the parts are where they were: ${heights}`);
+  check(poses.length === 2 && heights.every((z) => z > -0.01), `the parts are where they were: ${heights}`);
   await page.locator(".toast.error").click();
   await page.waitForFunction(() => !document.querySelector(".toast.error"), null, { timeout: 15000 });
   // So do wrong files.

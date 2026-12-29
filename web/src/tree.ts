@@ -2,10 +2,11 @@
 
 import {
   areAllWhole,
-  canDivide,
+  canJoin,
   commonDensity,
   divideSelected,
   fit,
+  joinSelected,
   removeSelected,
   setMass,
   toggleFixed,
@@ -16,10 +17,14 @@ import {
 import {
   type Body,
   type Item,
+  type Piece,
+  canDivide,
   descendants,
   selectedAncestors,
   bodies,
+  itemsOf,
   keyOf,
+  massOf,
   opacityOf,
   partSet,
   pathTo,
@@ -38,8 +43,8 @@ import { byId, el, formatMass, iconButton } from "./ui.ts";
 interface Row {
   item: Item;
   node: HTMLLIElement;
-  /** The body, unless this is a group of them or a part of one. */
-  body: Body | undefined;
+  /** Unless this is a group of them or a part of one. */
+  piece: Piece | undefined;
   mass: HTMLElement | undefined;
   eye: HTMLButtonElement;
 }
@@ -57,12 +62,12 @@ const list = byId("parts");
 function build(): void {
   rows = new Map();
   const nodes: HTMLElement[] = [];
-  const homes = new Map([...bodies.values()].map((b) => [keyOf({ source: b.source, node: b.node }), b]));
+  const homes = new Map([...bodies.values()].flatMap((b) => b.pieces).map((p) => [keyOf(p), p]));
   const visit = (item: Item, level: number, inside: boolean) => {
     const { source, node } = item;
     if (!partSet([item]).size) return;
     const key = keyOf(item);
-    const body = homes.get(key);
+    const piece = homes.get(key);
     const children = source.children[node]!;
     const twisty = el("button", { type: "button", className: "twisty", ariaLabel: "Expand", hidden: !children.length });
     twisty.ariaExpanded = String(expanded.has(key));
@@ -73,16 +78,19 @@ function build(): void {
     };
     const eye = iconButton("hide", "", "Hide or show (H)", () => toggleVisible(partSet([item])));
     eye.className = "eye";
-    const kind = body ? "body" : inside ? "inner" : "group";
+    const kind = piece ? "body" : inside ? "inner" : "group";
     const { name } = source.tree[node]!;
-    const mass = body && el("span", { className: "mass" });
-    const pin = body && el("span", { className: "pin", title: "Fixed" }, icon("pin"));
+    const mass = piece && el("span", { className: "mass" });
+    const others = piece?.body.pieces.filter((p) => p !== piece).map((p) => p.name) ?? [];
+    const glue = others.length > 0 && el("span", { className: "glue", title: `Glued to ${others.join(", ")}` }, icon("glue"));
+    const pin = piece && el("span", { className: "pin", title: "Fixed" }, icon("pin"));
     const row = el(
       "li",
       { className: kind },
       twisty,
-      icon(body ? "body" : children.length ? "assembly" : "solid"),
+      icon(piece ? "body" : children.length ? "assembly" : "solid"),
       el("span", { className: "name", title: name }, name),
+      glue,
       pin,
       mass,
       eye,
@@ -94,12 +102,12 @@ function build(): void {
     };
     row.oncontextmenu = (e) => {
       e.preventDefault();
-      if (!selection.has(key)) select([item]);
+      if (!selection.has(key)) select(wholeOf(item, piece));
       openMenu(e.clientX, e.clientY);
     };
-    rows.set(key, { item, node: row, body, mass, eye });
+    rows.set(key, { item, node: row, piece, mass, eye });
     nodes.push(row);
-    if (expanded.has(key)) for (const child of children) visit({ source, node: child }, level + 1, inside || body !== undefined);
+    if (expanded.has(key)) for (const child of children) visit({ source, node: child }, level + 1, inside || piece !== undefined);
   };
   for (const source of sources) visit({ source, node: 0 }, 0, false);
   list.replaceChildren(...nodes);
@@ -108,8 +116,14 @@ function build(): void {
   update();
 }
 
+/** Clicking a piece of a body that has been glued together selects all of it, and then only this one. */
+function wholeOf(item: Item, piece: Piece | undefined): Item[] {
+  const all = piece ? itemsOf(piece.body) : [];
+  return all.length > 1 && !all.every((i) => selection.has(keyOf(i))) ? all : [item];
+}
+
 function click(key: string, e: MouseEvent): void {
-  const { item } = rows.get(key)!;
+  const { item, piece } = rows.get(key)!;
   if (e.shiftKey && anchor !== null && rows.has(anchor)) {
     const keys = [...rows.keys()];
     const [from, to] = [keys.indexOf(anchor), keys.indexOf(key)].sort((a, b) => a - b) as [number, number];
@@ -123,21 +137,21 @@ function click(key: string, e: MouseEvent): void {
     return select(items.filter(isWhole), e.ctrlKey || e.metaKey);
   }
   anchor = key;
-  if (e.ctrlKey || e.metaKey) toggle(item);
-  else select([item]);
+  if (e.ctrlKey || e.metaKey) toggle(piece ? itemsOf(piece.body) : [item]);
+  else select(wholeOf(item, piece));
 }
 
 /** Updates the rows without replacing them. */
 function update(): void {
-  for (const [key, { item, node, body, mass, eye }] of rows) {
+  for (const [key, { item, node, piece, mass, eye }] of rows) {
     const opacity = opacityOf(partSet([item]));
     const isSelected = selection.has(key);
     node.classList.toggle("selected", isSelected);
     node.classList.toggle("within", !isSelected && selectedAncestors(item).length > 0);
     node.classList.toggle("off", opacity === 0);
-    node.classList.toggle("fixed", body?.fixed ?? false);
+    node.classList.toggle("fixed", piece?.body.fixed ?? false);
     eye.ariaPressed = String(opacity === 0);
-    if (mass) mass.textContent = formatMass(body!.mass);
+    if (mass) mass.textContent = formatMass(massOf(piece!));
   }
   updateProperties();
 }
@@ -157,17 +171,19 @@ export function reveal({ source, node }: Item): void {
 }
 
 /**
- * What to select when the user clicks a part in the view: its body, and then the components inside of it, one level at a
- * time.
+ * What to select when the user clicks a part in the view: its body, and then what is inside of it, one level at a time.
  */
-export function drill(body: Body, part: number): Item {
-  const { source } = body;
+export function drill(piece: Piece, part: number): Item[] {
+  const { source } = piece;
+  const all = itemsOf(piece.body);
   const path = pathTo(source, part);
-  const from = path.indexOf(body.node);
+  const from = path.indexOf(piece.node);
   const [only] = selection.values();
   const selected = selection.size === 1 && only!.source === source ? path.indexOf(only!.node) : -1;
-  const next = selected >= from && selected + 1 < path.length ? selected + 1 : from;
-  return { source, node: path[next]! };
+  const isAll = selection.size === all.length && all.every((item) => selection.has(keyOf(item)));
+  if (all.length > 1 && isAll) return [{ source, node: piece.node }];
+  if (selected >= from && selected + 1 < path.length) return [{ source, node: path[selected + 1]! }];
+  return all;
 }
 
 // ------------------------------------------------------------------------------------------ properties
@@ -196,8 +212,9 @@ function updateProperties(): void {
     if (whole.length) {
       const fix = iconButton("pin", "Fix", "Fix (L)", toggleFixed);
       fix.ariaPressed = String(whole.every((b) => b.fixed));
-      const split = whole.some(canDivide) && iconButton("split", "Split", "Split into components (P)", () => void divideSelected());
-      content.push(el("div", { className: "actions" }, fix, split, iconButton("remove", "Remove", "Remove (Del)", removeSelected)));
+      const glue = canJoin(whole) && iconButton("glue", "Glue", "Make one body of the selected ones (Shift+G)", () => void joinSelected());
+      const split = whole.some(canDivide) && iconButton("split", "Split", "Split what is glued, or into components (P)", () => void divideSelected());
+      content.push(el("div", { className: "actions" }, fix, glue, split, iconButton("remove", "Remove", "Remove (Del)", removeSelected)));
     }
     box.replaceChildren(...content);
     return;
@@ -255,8 +272,10 @@ function makeMassFields(chosen: Body[]) {
 
 structureChanged.connect(() => {
   // Show what the divided bodies consist of.
-  for (const [key, { body }] of rows) {
-    if (body && !bodies.has(body.id) && body.parts.some((p) => body.source.owners[p])) expanded.add(key);
+  for (const [key, { piece }] of rows) {
+    const isGone = piece && bodies.get(piece.body.id) !== piece.body;
+    const owners = new Set(isGone ? piece.parts.flatMap((p) => piece.source.owners[p] ?? []) : []);
+    if ([...owners].some((o) => o.node !== piece!.node)) expanded.add(key);
   }
   // Show what the new files consist of.
   for (const source of sources) {

@@ -86,8 +86,13 @@ const GROUND: BodyId = BodyId::MAX;
 
 pub struct Body {
     pub mesh: Arc<CollisionMesh>,
-    /// At unit density.
-    moments: Moments,
+    /// Of every part at unit density.
+    parts: Vec<Moments>,
+    /// Of every part, g/mm^3.
+    densities: Vec<f64>,
+    /// Center of mass and the inertia about it in the frame of the body.
+    com: D3,
+    inertia: DMat3,
     /// Position of the model's origin in the frame of the body.
     pub origin: V3,
     /// g
@@ -130,12 +135,21 @@ impl Body {
     }
 
     fn com(&self) -> D3 {
-        self.rotation * self.moments.com + self.position
+        self.rotation * self.com + self.position
+    }
+
+    /// Has to be called when the densities have been changed.
+    fn weigh(&mut self) {
+        let solids = self.parts.iter().copied().zip(self.densities.iter().copied());
+        let Moments { volume: mass, com, inertia } = Moments::weighted(solids);
+        (self.mass, self.com, self.inertia) = (mass, com, inertia);
+        let com = com.as_vec3();
+        self.radius = self.mesh.verts.iter().map(|v| v.distance(com)).fold(0.0, f32::max) as f64;
     }
 
     fn inertia(&self) -> DMat3 {
         let r = DMat3::from_quat(self.rotation);
-        r * (self.moments.inertia * (self.mass / self.moments.volume)) * r.transpose()
+        r * self.inertia * r.transpose()
     }
 
     /// Upper bound on the speed of any point.
@@ -218,13 +232,13 @@ pub enum Mass {
     Total(f64),
 }
 
-impl Mass {
-    fn total(self, unit: &Moments) -> f64 {
-        match self {
-            Mass::Density(d) => d * 1.0e-6 * unit.volume,
-            Mass::Total(m) => m,
-        }
-    }
+/// What a new body is going to be made of, see `Sim::regroup`.
+pub struct Group {
+    /// The bodies that it replaces, perhaps along with others.
+    pub sources: Vec<BodyId>,
+    pub parts: Vec<Part>,
+    /// Of every part, kg/m^3.
+    pub densities: Vec<f64>,
 }
 
 /// Everything about the motion of a body that has to be saved in order to continue it.
@@ -328,17 +342,23 @@ impl Sim {
         if mesh.is_empty() {
             return None;
         }
-        let moments = Moments::of(&parts);
-        if moments.volume <= 0.0 {
+        let parts: Vec<Moments> = parts.iter().map(|p| Moments::of(std::slice::from_ref(p))).collect();
+        let volume: f64 = parts.iter().map(|m| m.volume).sum();
+        if volume <= 0.0 {
             return None;
         }
+        let density = match mass {
+            Mass::Density(d) => d * 1.0e-6,
+            Mass::Total(m) => m / volume,
+        };
         let position = center.as_dvec3() + offset;
-        let com = moments.com.as_vec3();
-        let radius = mesh.verts.iter().map(|v| v.distance(com)).fold(0.0, f32::max) as f64;
-        self.bodies.push(Some(Body {
+        let mut body = Body {
             mesh,
-            mass: mass.total(&moments),
-            moments,
+            densities: vec![density; parts.len()],
+            parts,
+            com: D3::ZERO,
+            inertia: DMat3::ZERO,
+            mass: 0.0,
             origin: -center,
             fixed: false,
             masks: vec![],
@@ -352,9 +372,11 @@ impl Sim {
             last: Default::default(),
             quiet: 0,
             rest: (position, DQuat::IDENTITY),
-            radius,
+            radius: 0.0,
             group: 0,
-        }));
+        };
+        body.weigh();
+        self.bodies.push(Some(body));
         Some(self.bodies.len() as BodyId - 1)
     }
 
@@ -428,14 +450,36 @@ impl Sim {
         self.pairs.retain(|k, _| !k.contains(&id));
     }
 
-    /// mm^3
-    pub fn volume(&self, id: BodyId) -> Option<f64> {
-        self.body(id).map(|b| b.moments.volume)
+    /// Volume of every part, mm^3.
+    pub fn volumes(&self, id: BodyId) -> Vec<f64> {
+        self.body(id).map_or(vec![], |b| b.parts.iter().map(|m| m.volume).collect())
     }
 
+    /// Density of every part, kg/m^3.
+    pub fn densities(&self, id: BodyId) -> Vec<f64> {
+        self.body(id).map_or(vec![], |b| b.densities.iter().map(|d| d * 1.0e6).collect())
+    }
+
+    /// If only the total is given, the densities of the parts keep their proportions.
     pub fn set_mass(&mut self, id: BodyId, mass: Mass) {
+        let Some(body) = self.body(id) else { return };
+        let densities = match mass {
+            Mass::Density(d) => vec![d; body.parts.len()],
+            Mass::Total(m) => body.densities.iter().map(|d| d * 1.0e6 * (m / body.mass)).collect(),
+        };
+        self.set_densities(id, &densities);
+    }
+
+    /// Sets the density of every part, kg/m^3.
+    pub fn set_densities(&mut self, id: BodyId, densities: &[f64]) {
         if let Some(body) = self.body_mut(id) {
-            body.mass = mass.total(&body.moments);
+            let before = body.com();
+            body.densities = densities.iter().map(|d| d * 1.0e-6).collect();
+            body.weigh();
+            // The motion is that of the center of mass, which may be elsewhere now.
+            let shift = body.com() - before;
+            body.velocity += body.spin.cross(shift);
+            body.last.0 += body.last.1.cross(shift);
             self.touch(&[id]);
         }
     }
@@ -461,95 +505,132 @@ impl Sim {
         }
     }
 
-    /// Replaces a body with several ones that are made of its parts, given in the coordinates of the same model. They
-    /// keep the density and the motion. The mates of the body go to the ones with the given indices; the others are
-    /// removed.
-    pub fn split_body(
+    /// Placement of the model of the second body relative to that of the first one, see `Body::origin`.
+    pub fn relation(&self, first: BodyId, second: BodyId) -> Option<(D3, DQuat)> {
+        let (a, b) = (self.body(first)?, self.body(second)?);
+        let turn = a.rotation.conjugate();
+        let shift = turn * (b.point(b.origin) - a.point(a.origin));
+        Some((shift, (turn * b.rotation).normalize()))
+    }
+
+    /// Replaces some bodies with others that are made of the same parts, which stay where they are and keep moving. Every
+    /// new body is either made of a part of one of the present bodies, or of several of them as a whole. The parts are given
+    /// in the coordinates of the model of the first one, see `relation`. The mates of the present bodies go to the new
+    /// ones with the given indices; the others are removed, and so are the mates within a body.
+    pub fn regroup(
         &mut self,
-        id: BodyId,
-        groups: Vec<Vec<Part>>,
+        groups: Vec<Group>,
         mates: &[(MateId, usize)],
     ) -> Result<Vec<BodyId>, &'static str> {
-        let old = self.body(id).ok_or("no such body")?;
-        let (density, fixed) = (old.mass / old.moments.volume * 1.0e6, old.fixed);
-        let (state, origin, com) = (self.state(id).unwrap(), old.origin, old.moments.com);
+        let sources: Vec<Vec<BodyId>> = groups.iter().map(|g| g.sources.clone()).collect();
+        if sources.iter().any(|s| s.is_empty() || s.iter().any(|&id| self.body(id).is_none())) {
+            return Err("no such body");
+        }
         let slots = self.bodies.len();
-        for group in groups {
-            if self.add_body(group, Mass::Density(density), D3::ZERO).is_none() {
+        for Group { parts, densities, .. } in groups {
+            if self.add_body(parts, Mass::Density(1000.0), D3::ZERO).is_none() {
                 self.bodies.truncate(slots);
                 return Err("some of the parts have no volume");
             }
+            self.set_densities(self.bodies.len() as BodyId - 1, &densities);
         }
         let ids: Vec<BodyId> = (slots..self.bodies.len()).map(|i| i as BodyId).collect();
-        for &new in &ids {
-            let body = self.body(new).unwrap();
-            let shift = (origin - body.origin).as_dvec3();
-            let arm = |rotation: DQuat| rotation * (shift + body.moments.com - com);
-            let place = |(position, rotation): (D3, DQuat)| (position + rotation * shift, rotation);
-            let state = State {
-                pose: place(state.pose),
+        for (&new, sources) in ids.iter().zip(&sources) {
+            self.set_state(new, self.joint_state(new, sources));
+            if sources.iter().any(|&id| self.body(id).unwrap().fixed) {
+                self.set_fixed(new, true);
+            }
+        }
+        let mut replaced = sources.concat();
+        replaced.sort_unstable();
+        replaced.dedup();
+        for (&new, sources) in ids.iter().zip(&sources) {
+            self.inherit_contacts(new, sources, &replaced);
+        }
+        for &(id, group) in mates {
+            let Some(&new) = ids.get(group) else { continue };
+            let Some(mut mate) = self.mates.get_mut(id as usize).and_then(Option::take) else { continue };
+            for k in 0..2 {
+                if sources[group].contains(&mate.bodies[k]) {
+                    let (old, body) = (self.body(mate.bodies[k]).unwrap(), self.body(new).unwrap());
+                    let turn = body.rotation.conjugate();
+                    let shift = (turn * (old.position - body.position)).as_vec3();
+                    mate.transfer(k, new, (turn * old.rotation).as_quat(), shift);
+                }
+            }
+            if mate.bodies[0] != mate.bodies[1] {
+                self.mates[id as usize] = Some(mate);
+            }
+        }
+        replaced.iter().for_each(|&id| self.remove_body(id));
+        Ok(ids)
+    }
+
+    /// The motion of a body that has just been made of the given ones or of a part of the only one.
+    fn joint_state(&self, new: BodyId, sources: &[BodyId]) -> State {
+        let (body, first) = (self.body(new).unwrap(), self.body(sources[0]).unwrap());
+        let shift = (first.origin - body.origin).as_dvec3();
+        let place = |(position, rotation): (D3, DQuat)| (position + rotation * shift, rotation);
+        let state = self.state(sources[0]).unwrap();
+        let pose = place(state.pose);
+        if sources.len() == 1 {
+            let arm = |rotation: DQuat| rotation * (shift + body.com - first.com);
+            return State {
+                pose,
                 past: place(state.past),
                 velocity: state.velocity + state.spin.cross(arm(state.pose.1)),
                 spin: state.spin,
                 last: (state.last.0 + state.last.1.cross(arm(state.past.1)), state.last.1),
             };
-            self.set_state(new, state);
-            if fixed {
-                self.set_fixed(new, true);
-            }
         }
-        // The parts must not sink into whatever they have been pressed against. They only find what is near them.
-        let old = self.body(id).unwrap();
-        let mut histories = vec![];
-        for (key, history) in self.contact_history().filter(|(key, _)| key.contains(&id)).collect::<Vec<_>>()
-        {
-            // The new bodies come after the others, and the history is in the frame of the first one.
-            let (other, moved) = if key[1] == id {
-                (key[0], history)
-            } else {
-                let second = self.body(key[1]).unwrap();
-                let turn = second.rotation.conjugate();
-                let shift = turn * (old.position - second.position);
-                let rotation = (turn * old.rotation).as_quat();
-                let flip = |(p, n, dist): (V3, V3, f32)| {
-                    (rotation * (p + n * dist) + shift.as_vec3(), rotation * -n, dist)
-                };
-                (key[1], history.into_iter().map(flip).collect())
+        // It is like a perfectly inelastic collision.
+        let com = pose.0 + pose.1 * body.com;
+        let all = || sources.iter().filter_map(|&id| self.body(id));
+        let velocity = all().map(|b| b.velocity * b.mass).sum::<D3>() / body.mass;
+        let momentum: D3 =
+            all().map(|b| b.inertia() * b.spin + (b.com() - com).cross(b.velocity * b.mass)).sum();
+        let rotation = DMat3::from_quat(pose.1);
+        let spin = (rotation * body.inertia * rotation.transpose()).inverse() * momentum;
+        let back = DQuat::from_scaled_axis(-spin / RATE);
+        let past = (com - velocity / RATE + back * (pose.0 - com), (back * pose.1).normalize());
+        State { pose, past, velocity, spin, last: (velocity, spin) }
+    }
+
+    /// The parts must not sink into whatever they have been pressed against. They only find what is near them.
+    fn inherit_contacts(&mut self, new: BodyId, sources: &[BodyId], replaced: &[BodyId]) {
+        let histories: Vec<_> = self.contact_history().collect();
+        let mut inherited: BTreeMap<BodyId, Vec<(V3, V3, f32)>> = BTreeMap::new();
+        for ([a, b], history) in histories {
+            let (old, other) = if sources.contains(&a) { (a, b) } else { (b, a) };
+            if !sources.contains(&old) || replaced.contains(&other) {
+                continue;
+            }
+            // The history is in the frame of the first one, and the new bodies come after the others.
+            let body = self.body(new).unwrap();
+            let (center, half) = body.mesh.bounds();
+            let (first, second) = (self.body(a).unwrap(), self.body(other).unwrap());
+            let relative = |to: &Body| {
+                let turn = to.rotation.conjugate();
+                ((turn * (first.position - to.position)).as_vec3(), (turn * first.rotation).as_quat())
             };
-            histories.push((other, moved));
-        }
-        for (other, history) in histories {
-            let first = self.body(other).unwrap().position;
-            let first_rotation = self.body(other).unwrap().rotation;
-            for &new in &ids {
-                let body = self.body(new).unwrap();
-                let turn = body.rotation.conjugate();
-                let shift = (turn * (first - body.position)).as_vec3();
-                let rotation = (turn * first_rotation).as_quat();
-                let (center, half) = body.mesh.bounds();
-                let is_near = |(p, n, dist): &(V3, V3, f32)| {
-                    let point = rotation * (p + n * dist) + shift;
-                    (point - center).abs().cmple(half + 1.0).all()
-                };
-                let own: Vec<_> = history.iter().copied().filter(is_near).collect();
-                if !own.is_empty() {
-                    self.restore_contacts([other, new], own.into_iter());
+            let (to_new, to_other) = (relative(body), relative(second));
+            let own = inherited.entry(other).or_default();
+            for (p, n, dist) in history {
+                let end = p + n * dist;
+                let point = to_new.1 * end + to_new.0;
+                if !(point - center).abs().cmple(half + 1.0).all() {
+                    continue;
                 }
+                own.push(if other == a {
+                    (p, n, dist)
+                } else {
+                    (to_other.1 * end + to_other.0, to_other.1 * -n, dist)
+                });
             }
         }
-        for &(mate, group) in mates {
-            let Some(&new) = ids.get(group) else { continue };
-            let shift = self.body(new).unwrap().origin - origin;
-            let Some(mate) = self.mates.get_mut(mate as usize).and_then(Option::as_mut) else { continue };
-            for k in 0..2 {
-                if mate.bodies[k] == id {
-                    mate.bodies[k] = new;
-                    mate.points[k] += shift;
-                }
-            }
+        for (other, history) in inherited.into_iter().filter(|(_, h)| !h.is_empty()) {
+            self.restore_contacts([other, new], history.into_iter());
         }
-        self.remove_body(id);
-        Ok(ids)
     }
 
     /// Moves the body to the given place, at rest.
@@ -578,6 +659,13 @@ impl Sim {
             spin: b.spin,
             last: b.last,
         })
+    }
+
+    /// Linear and angular momentum, the latter about the origin of the world.
+    pub fn momentum(&self, id: BodyId) -> Option<(D3, D3)> {
+        let b = self.body(id)?;
+        let linear = b.velocity * b.mass;
+        Some((linear, b.inertia() * b.spin + b.com().cross(linear)))
     }
 
     /// Continues the motion from the state obtained from `state`.
@@ -726,7 +814,7 @@ impl Sim {
 
     pub fn release(&mut self) {
         let Some(grab) = self.grab.take() else { return };
-        for id in self.assembly(grab.body, false) {
+        for id in self.assembly(grab.body) {
             if let Some(body) = self.body_mut(id) {
                 body.velocity = body.velocity.clamp_length_max(THROW_SPEED);
                 body.wake();
@@ -735,14 +823,12 @@ impl Sim {
     }
 
     /// The free bodies that are connected to the given one by mates, including itself.
-    /// If `rigid` is set, only the mates that do not permit any motion are considered.
-    fn assembly(&self, id: BodyId, rigid: bool) -> Vec<BodyId> {
+    fn assembly(&self, id: BodyId) -> Vec<BodyId> {
         let mut found = vec![id];
         let mut i = 0;
         while i < found.len() {
             let current = found[i];
-            let relevant = |m: &&Mate| m.bodies.contains(&current) && (!rigid || m.kind == MateKind::Lock);
-            for mate in self.mates.iter().flatten().filter(relevant) {
+            for mate in self.mates.iter().flatten().filter(|m| m.bodies.contains(&current)) {
                 for b in mate.bodies {
                     if !found.contains(&b) && self.body(b).is_some_and(Body::dynamic) {
                         found.push(b);
@@ -852,7 +938,7 @@ impl Sim {
             shift *= PULL_CAUTION;
             let turn = |q| pull(rotation_between(held.rotation, q), held.spin);
             let (shift, turn) = limited(shift, grab.orientation.map_or(D3::ZERO, turn), held);
-            pulls.extend(self.assembly(grab.body, false).into_iter().map(|id| (id, shift, turn)));
+            pulls.extend(self.assembly(grab.body).into_iter().map(|id| (id, shift, turn)));
         }
         for mate in self.mates.iter().flatten().filter(|m| m.settling && m.is_active()) {
             let Some((shift, turn)) = self.mate_error(mate) else { continue };
@@ -873,12 +959,11 @@ impl Sim {
         let grab = self.grab.clone();
         let before: Vec<_> =
             self.bodies.iter().map(|b| b.as_ref().map(|b| (b.velocity, b.spin, b.last))).collect();
-        // A firm grip carries the weight of the held body and of whatever is rigidly attached to it.
-        let firm = self.grab.as_ref().filter(|g| g.orientation.is_some());
-        let held = firm.map_or(vec![], |g| self.assembly(g.body, true));
+        // A firm grip carries the weight of the body.
+        let held = self.grab.as_ref().filter(|g| g.orientation.is_some()).map(|g| g.body);
         for (id, body) in self.bodies.iter_mut().enumerate() {
             if let Some(body) = body.as_mut().filter(|b| b.awake()) {
-                let gravity = if held.contains(&(id as BodyId)) { 0.0 } else { GRAVITY };
+                let gravity = if held == Some(id as BodyId) { 0.0 } else { GRAVITY };
                 body.begin(gravity, self.dt);
             }
         }
@@ -897,7 +982,7 @@ impl Sim {
         for _ in 0..MAX_PASSES {
             let expected: Vec<_> =
                 self.bodies.iter().map(|b| b.as_ref().map(|b| (b.velocity, b.spin, b.asleep))).collect();
-            self.solve(&held);
+            self.solve();
             let woken = self.disturb();
             let mut farthest = 0.0_f64;
             let mut changed = vec![false; self.bodies.len()];
@@ -930,7 +1015,7 @@ impl Sim {
                 let (velocity, spin) = body.plausible();
                 let com = body.com() + velocity * self.dt;
                 body.rotation = (DQuat::from_scaled_axis(spin * self.dt) * body.rotation).normalize();
-                body.position = com - body.rotation * body.moments.com;
+                body.position = com - body.rotation * body.com;
             }
         }
         None
@@ -1010,7 +1095,7 @@ impl Sim {
             }
             self.num_groups += 1;
             let group = self.num_groups;
-            let members = self.assembly(id, false);
+            let members = self.assembly(id);
             // The forces of the others must not be forgotten, otherwise they could grow slowly without being noticed.
             for (_, pair) in
                 self.pairs.iter_mut().filter(|(key, _)| key.iter().any(|id| members.contains(id)))
@@ -1046,8 +1131,7 @@ impl Sim {
     fn disturb(&mut self) -> bool {
         let mut groups = vec![];
         // Friction does not hold the parts that are movable about each other.
-        let mechanism: Vec<BodyId> =
-            self.mates.iter().flatten().filter(|m| m.kind != MateKind::Lock).flat_map(|m| m.bodies).collect();
+        let mechanism: Vec<BodyId> = self.mates.iter().flatten().flat_map(|m| m.bodies).collect();
         for (key, pair) in &self.pairs {
             let [Some(a), Some(b)] = key.map(|id| self.body(id)) else { continue };
             let force = pair.force - pair.rest_force;
@@ -1080,12 +1164,6 @@ impl Sim {
         }
     }
 
-    /// Pairs of bodies that are locked together, so they do not collide.
-    fn locked(&self) -> Vec<[BodyId; 2]> {
-        let locks = self.mates.iter().flatten().filter(|m| m.kind == MateKind::Lock);
-        locks.map(|m| [m.bodies[0].min(m.bodies[1]), m.bodies[0].max(m.bodies[1])]).collect()
-    }
-
     /// Pairs of bodies whose bounding boxes may meet during the step.
     fn broad_phase(&self) -> Vec<[BodyId; 2]> {
         struct Entry {
@@ -1102,7 +1180,6 @@ impl Sim {
             entries.push(Entry { id: id as BodyId, lo: center - half, hi: center + half });
         }
         entries.sort_by(|a, b| a.lo.x.total_cmp(&b.lo.x));
-        let locked = self.locked();
         let mut keys: Vec<[BodyId; 2]> = vec![];
         for (i, a) in entries.iter().enumerate() {
             if a.lo.z < 0.0 {
@@ -1110,10 +1187,7 @@ impl Sim {
             }
             for b in entries[i + 1..].iter().take_while(|b| b.lo.x <= a.hi.x) {
                 if a.lo.y <= b.hi.y && b.lo.y <= a.hi.y && a.lo.z <= b.hi.z && b.lo.z <= a.hi.z {
-                    let key = [a.id.min(b.id), a.id.max(b.id)];
-                    if !locked.contains(&key) {
-                        keys.push(key);
-                    }
+                    keys.push([a.id.min(b.id), a.id.max(b.id)]);
                 }
             }
         }
@@ -1168,12 +1242,6 @@ impl Sim {
             self.wake_groups(&disturbed);
             waiting = later;
         }
-        for key in self.locked() {
-            if let Some(mut pair) = old.remove(&key) {
-                pair.suspend();
-                self.pairs.insert(key, pair);
-            }
-        }
     }
 
     /// Finds the contacts without moving anything, for display.
@@ -1182,7 +1250,7 @@ impl Sim {
         let motion: Vec<_> = self.bodies.iter().flatten().map(|b| (b.velocity, b.spin, b.last)).collect();
         self.bodies.iter_mut().flatten().filter(|b| b.awake()).for_each(|b| b.begin(GRAVITY, 1.0 / RATE));
         self.detect(None);
-        self.solve(&[]);
+        self.solve();
         for (body, motion) in self.bodies.iter_mut().flatten().zip(motion) {
             (body.velocity, body.spin, body.last) = motion;
         }
@@ -1250,7 +1318,7 @@ impl Sim {
     }
 
     /// Finds the new velocities.
-    fn solve(&mut self, held: &[BodyId]) {
+    fn solve(&mut self) {
         // Group the interacting bodies.
         let n = self.bodies.len();
         let mut parent: Vec<u32> = (0..n as u32).collect();
@@ -1301,18 +1369,11 @@ impl Sim {
 
         self.num_contacts = 0;
         for island in &mut islands {
-            self.solve_island(&island.bodies, &island.pairs, &island.mates, &slot, held);
+            self.solve_island(&island.bodies, &island.pairs, &island.mates, &slot);
         }
     }
 
-    fn solve_island(
-        &mut self,
-        ids: &[BodyId],
-        keys: &[[BodyId; 2]],
-        mates: &[usize],
-        slot: &[u32],
-        held: &[BodyId],
-    ) {
+    fn solve_island(&mut self, ids: &[BodyId], keys: &[[BodyId; 2]], mates: &[usize], slot: &[u32]) {
         let mut free: Vec<Free> = ids
             .iter()
             .filter_map(|&id| self.body(id))
@@ -1397,7 +1458,7 @@ impl Sim {
             }
         }
         if let Some(grab) = self.grab.as_ref().filter(|g| ids.contains(&g.body)) {
-            self.hand_rows(grab, held, slot_of(grab.body), &mut rows);
+            self.hand_rows(grab, slot_of(grab.body), &mut rows);
         }
 
         let guess: Vec<[D3; 2]> =
@@ -1441,7 +1502,7 @@ impl Sim {
         let mut found = vec![id];
         let mut i = 0;
         while i < found.len() {
-            let mated = self.assembly(found[i], false);
+            let mated = self.assembly(found[i]);
             let resting = resting.iter().filter(|[lower, _]| *lower == found[i]).map(|[_, upper]| *upper);
             for id in mated.into_iter().chain(resting).collect::<Vec<_>>() {
                 if !found.contains(&id) {
@@ -1455,8 +1516,8 @@ impl Sim {
 
     /// The hand is a damped spring of limited force. It either maintains the position of the held point
     /// and lets the body swing, or maintains the orientation as well. In the latter case, gravity does not
-    /// act on the held body and on what is rigidly attached to it.
-    fn hand_rows(&self, grab: &Grab, held: &[BodyId], slot: u32, rows: &mut Vec<Row>) {
+    /// act on the held body.
+    fn hand_rows(&self, grab: &Grab, slot: u32, rows: &mut Vec<Row>) {
         let Some(body) = self.body(grab.body) else { return };
         let load: f64 = self.carried(grab.body).iter().filter_map(|&id| self.body(id)).map(|b| b.mass).sum();
         // The spring and the damper are integrated implicitly.
@@ -1488,17 +1549,10 @@ impl Sim {
             return;
         };
 
-        let members: Vec<&Body> = held.iter().filter_map(|&id| self.body(id)).collect();
-        let mass: f64 = members.iter().map(|b| b.mass).sum();
-        let com = members.iter().map(|b| b.com() * b.mass).sum::<D3>() / mass;
-        let inertia: f64 = members
-            .iter()
-            .map(|b| {
-                let i = b.inertia();
-                (i.x_axis.x + i.y_axis.y + i.z_axis.z) / 2.0 + b.mass * b.com().distance_squared(com)
-            })
-            .sum();
-        let square = inertia / mass;
+        let com = body.com();
+        let i = body.inertia();
+        let inertia = (i.x_axis.x + i.y_axis.y + i.z_axis.z) / 2.0;
+        let square = inertia / body.mass;
         // The force is applied to the center of mass in order to not disturb the orientation. Its target
         // is such that the held point ends up in the right place when the orientation is right.
         let local = body.rotation.conjugate() * (com - body.position);
@@ -1506,7 +1560,7 @@ impl Sim {
         let shift = (target - com) * speed;
         let turn = rotation_between(body.rotation, orientation) * speed;
         for (k, axis) in D3::AXES.into_iter().enumerate() {
-            row(axis, (com - body.com()).cross(axis), shift[k], load * gain, limit);
+            row(axis, D3::ZERO, shift[k], load * gain, limit);
             row(D3::ZERO, axis, turn[k], load * square * gain, limit * square.sqrt());
         }
     }

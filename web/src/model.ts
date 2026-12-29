@@ -285,3 +285,13 @@ export function weld(mesh: ItemMesh): Uint32Array {
   welded.set(mesh, ids);
   return ids;
 }
+
+/** The product of two column-major 4×4 matrices. */
+export function multiply(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
+  return Array.from({ length: 16 }, (_, i) => {
+    const [row, column] = [i % 4, 4 * Math.floor(i / 4)];
+    return [0, 1, 2, 3].reduce((sum, k) => sum + a[row + 4 * k]! * b[column + k]!, 0);
+  });
+}
+
+export const IDENTITY: readonly number[] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];

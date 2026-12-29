@@ -299,6 +299,11 @@ dialog {
   color: #a5afbb;
 }
 
+#parts .glue {
+  display: flex;
+  color: var(--muted);
+}
+
 #parts .pin {
   display: none;
   color: var(--muted);

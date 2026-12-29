@@ -7,7 +7,7 @@ const ICONS = {
   coaxial: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3.2"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3"/>',
   coplanar: '<path d="M12 7H4v10h8M12 9.5h7.5v5H12"/><path d="M12 2v20" stroke-dasharray="3 2.2"/>',
   parallel: '<path d="M4.5 20l8-16M11.5 20l8-16"/>',
-  lock: '<rect x="5" y="11" width="14" height="9.5" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3M12 15v2"/>',
+  glue: '<path d="M4 4h7v7H4zM13 13h7v7h-7z"/><path d="M11 7.500h2.500a3 3 0 0 1 3 3V13M13 16.500h-2.500a3 3 0 0 1-3-3V11"/>',
   pause: '<path d="M8.5 5v14M15.5 5v14"/>',
   play: '<path d="M7.5 4.5v15l12-7.5z"/>',
   contacts: '<path d="M3 18h18"/><circle cx="12" cy="11" r="7"/><circle cx="12" cy="18" r="2" fill="currentColor"/>',

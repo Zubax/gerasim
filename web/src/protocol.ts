@@ -129,10 +129,24 @@ export interface BodyInfo {
   mass: number;
 }
 
+/** What the solids are made from. */
+export type SolidData = Pick<SourceData, "items" | "parts" | "tolerance">;
+
+/** Some parts of a file that belong to one body. */
+export interface PieceSpec {
+  /** Index of the file. */
+  source: number;
+  parts: number[];
+  /** Column-major matrix from the model of the file to that of the body. */
+  place: number[];
+  /** kg/m³ */
+  density: number;
+}
+
 /** State of the world that changes with time. */
 export interface Snapshot {
-  /** See `World.state`; the mass is in grams. */
-  bodies: Map<number, { state: number[]; mass: number }>;
+  /** See `World.state`. */
+  bodies: Map<number, number[]>;
   /** States of the mates; the bodies are given by their identifiers. */
   mates: Map<number, MateState>;
   contacts: Float32Array;
@@ -149,7 +163,7 @@ export interface PickHit {
   onCut: boolean;
 }
 
-export type MateKind = "coaxial" | "coplanar" | "parallel" | "lock";
+export type MateKind = "coaxial" | "coplanar" | "parallel";
 
 /** A point and a direction in the frame of the body. */
 export interface FeatureSpec {
@@ -178,29 +192,29 @@ export interface PhysicsApi {
   ): (BodyInfo | null)[];
   removeBody(id: number): void;
   /**
-   * Replaces a body with the ones made of the given groups of its parts, which continue its motion. The mates are given
-   * along with the group that they go to; the others are removed. The masks are the same as in `setMasks`.
+   * Replaces bodies with others that are made of the same pieces, which stay where they are and keep moving. Every new body
+   * is made either of several bodies as a whole or of a part of one of them; `from` is their identifier. The mates are
+   * given along with the group that they go to; the others are removed. The masks are the same as in `setMasks`.
    */
-  splitBody(
-    id: number,
-    items: Map<number, ItemMesh>,
-    groups: PartRef[][],
-    tolerance: number,
-    mates: [number, number][],
+  regroup(
+    sources: SolidData[],
+    groups: (PieceSpec & { from: number })[][],
+    mates: [mate: number, group: number][],
     masks: Uint32Array[],
-  ): BodyInfo[];
+  ): { id: number; origin: Vec3; places: number[][]; volumes: number[] }[];
   snapshot(): Snapshot;
   /**
    * Puts everything that was saved in place of the given bodies and of all the mates; returns the identifiers. If it
    * fails, nothing changes.
    */
   restore(scene: Pick<Scene, "sources" | "bodies" | "mates" | "contacts">, replaced: number[]): {
-    bodies: BodyInfo[];
+    /** The volumes are those of the pieces. */
+    bodies: { id: number; origin: Vec3; volumes: number[] }[];
     mates: number[];
   };
   setFixed(id: number, fixed: boolean): void;
-  /** All of them at once, such that whatever is balanced stays so. Returns the masses. */
-  setMasses(masses: [id: number, mass: MassSpec][]): number[];
+  /** Of every part of the bodies, kg/m³. This is done at once, such that whatever is balanced stays so. */
+  setDensities(densities: [id: number, densities: number[]][]): void;
   /** What is transparent to the rays, for every part of the body: `HIDDEN`, or one bit for every cut of this part and perhaps `OPEN`. */
   setMasks(id: number, masks: Uint32Array): void;
   /** The normals and the offsets of the planes; what is left is on the positive side. */

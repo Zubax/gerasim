@@ -133,11 +133,11 @@ function restoreLook({ files, cuts, measurements }: Look): void {
   refresh();
 }
 
-// The bodies that have been removed or divided get them too, because they may be brought back.
+// The bodies that have been removed or replaced get them too, because they may be brought back.
 detailsAdded.connect((source, mesh) => {
-  const known = [...past, ...future].flatMap((step) => step.world?.bodies.map(({ body }) => body) ?? []);
-  const gone = [...new Set(known)].filter((body) => body.source === source && bodies.get(body.id) !== body);
-  gone.forEach((body) => addDetail(body, mesh));
+  const known = [...past, ...future].flatMap((step) => step.world?.bodies.flatMap(({ body }) => body.pieces) ?? []);
+  const gone = [...new Set(known)].filter((piece) => piece.source === source && bodies.get(piece.body.id) !== piece.body);
+  gone.forEach((piece) => addDetail(piece, mesh));
 });
 
 function update(): void {
