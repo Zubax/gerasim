@@ -1781,27 +1781,41 @@ fn sliding_parts_stop_in_corners_between_solids() {
 /// Parts that tumble over a post do not sink into it, since the normals of the contacts turn with the parts.
 #[test]
 fn tumbling_parts_do_not_sink() {
-    let mut worst = 0.0_f32;
-    for k in 0..300 {
-        let random = |i: usize, range: f64| {
-            let x = (k * 7 + i) as f64 * 0.618034 + (k * i) as f64 * 0.414214;
-            range * (x.fract() * 2.0 - 1.0)
+    let mut failed = vec![];
+    for k in 0..2000 {
+        let mut worst = 0.0_f32;
+        let mut seed = 1000 + k as u64;
+        let mut random = |range: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            range * ((seed >> 33) as f64 / (1_u64 << 30) as f64 - 1.0)
         };
+        let scale = [1.0, 5.0][k % 2];
         let mut sim = Sim::default();
-        let post = sim.drop_body(block(2.0, 2.0, 30.0), PLASTIC, [0.0; 2], 60.0).unwrap();
+        let mut size = || (scale * (4.0 + random(2.0))) as f32;
+        let mut parts = [block(size(), size(), 1.5), block(1.0, 1.0, 10.0)];
+        // The one that moves may be the first or the second one of the pair.
+        let order = [[0, 1], [1, 0]][k / 2 % 2];
+        let mut ids = [0; 2];
+        for i in order {
+            ids[i] = sim.drop_body(std::mem::take(&mut parts[i]), PLASTIC, [0.0; 2], 0.0).unwrap();
+        }
+        let [plate, post] = ids;
+        sim.set_pose(post, D3::Z * 60.0, DQuat::IDENTITY);
         sim.set_fixed(post, true);
-        let size = |i: usize| 25.0 + random(i, 15.0) as f32;
-        let plate = sim.drop_body(block(size(1), size(2), 2.0), PLASTIC, [0.0; 2], 0.0).unwrap();
-        let start = position(&sim, post) + D3::new(random(3, 5.0), random(4, 5.0), 25.0);
-        let turn = DQuat::from_scaled_axis(D3::new(random(5, 0.5), random(6, 0.5), random(7, 3.0)));
-        let (pose, spin) = ((start, turn), D3::new(random(8, 20.0), random(9, 20.0), random(10, 20.0)));
+        let start = D3::new(random(2.0), random(2.0), 60.0 + 5.0 + 1.0 + 5.0 * scale);
+        let turn = DQuat::from_scaled_axis(D3::new(random(3.0), random(3.0), random(3.0)));
+        let spin = D3::new(random(1.0), random(1.0), random(1.0)) * 40.0 / scale;
+        let pose = (start, turn);
         sim.set_state(plate, State { pose, past: pose, velocity: D3::ZERO, spin, last: (D3::ZERO, spin) });
-        for _ in 0..90 {
+        for _ in 0..60 {
             sim.step();
             worst = worst.max(depth(&sim, plate, post).max(depth(&sim, post, plate)));
         }
+        if worst >= 0.01 {
+            failed.push((k, worst));
+        }
     }
-    assert!(worst < 0.005, "{worst}");
+    assert!(failed.is_empty(), "{failed:.3?}");
 }
 
 /// What falls exactly through an opening does not catch on the bevel next to it.

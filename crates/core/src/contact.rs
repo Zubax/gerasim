@@ -367,17 +367,21 @@ impl Field {
 
     /// The displacement during the next step.
     fn next(m1: &Motion, m2: &Motion) -> Self {
-        let turn = m2.turn - m1.turn;
-        let linear = Mat3::from_cols(turn.cross(V3::X), turn.cross(V3::Y), turn.cross(V3::Z));
-        let constant = m2.shift - m2.turn.cross(m2.com) - m1.shift + m1.turn.cross(m1.com);
-        Self { linear, constant }
+        let pose = |m: &Motion| {
+            let rotation = Quat::from_scaled_axis(m.turn);
+            Pose { rotation, translation: m.com + m.shift - rotation * m.com }
+        };
+        Self::between(&pose(m2).then(&pose(m1).inverse()))
     }
 
     /// The displacement from the current to the previous position.
     fn past(past: &Pose, current: &Pose) -> Self {
-        let back = current.inverse().then(past);
-        let linear = Mat3::from_quat(back.rotation) - Mat3::IDENTITY;
-        Self { linear, constant: back.translation }
+        Self::between(&current.inverse().then(past))
+    }
+
+    /// The displacement from the origin to the given pose.
+    fn between(to: &Pose) -> Self {
+        Self { linear: Mat3::from_quat(to.rotation) - Mat3::IDENTITY, constant: to.translation }
     }
 }
 
@@ -421,7 +425,9 @@ impl Query<'_> {
                 let d = c.p1 - p.p1;
                 d.length_squared() < r * r || d.dot(c.n).abs() < HISTORY_DEPTH
             };
-            let known = |p: &Past| p.n.dot(c.n) > 0.98 && near(p) && same_depth(p);
+            let past_n = self.past_normal(&c);
+            let same_normal = |p: &Past| p.n.dot(c.n).max(p.n.dot(past_n)) > 0.98;
+            let known = |p: &Past| same_normal(p) && near(p) && same_depth(p);
             if !self.ws.past.iter().any(known) && !self.is_overlap(&c) {
                 return c.extended;
             }
@@ -434,6 +440,21 @@ impl Query<'_> {
         }
         self.ws.candidates.push(c);
         false
+    }
+
+    /// The normal between the same features at the previous step.
+    fn past_normal(&self, c: &Candidate) -> V3 {
+        let turned = |v: V3| v + self.past.linear * v;
+        match (c.fid.map(|fid| fid & FID_FACE), &self.shapes) {
+            ([_, FID_FACE], _) => turned(c.n),
+            ([FID_EDGE, FID_EDGE], Some((m1, m2, pos21))) => {
+                let edge = |m: &CollisionMesh, k: usize| m.edges[(c.fid[k] & !FID_FACE) as usize];
+                let (e, f) = (edge(m1, 0), edge(m2, 1));
+                let (u, v) = (e.b - e.a, pos21.rotation.conjugate() * (f.b - f.a));
+                u.cross(turned(v)).normalize_or_zero() * u.cross(v).dot(c.n).signum()
+            }
+            _ => c.n,
+        }
     }
 
     /// Whether there is an actual overlap between the features that could not have been there initially.
