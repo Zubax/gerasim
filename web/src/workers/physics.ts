@@ -203,9 +203,9 @@ const api: PhysicsApi = {
   setFixed: (id, fixed) => world.set_fixed(id, fixed),
   setMasks: (id, masks) => world.set_masks(id, masks),
   setCuts: (planes) => world.set_cuts(planes),
-  setMass(id, mass) {
-    world.set_mass(id, mass.value, mass.total);
-    return world.mass(id);
+  setMasses(masses) {
+    masses.forEach(([id, { value, total }]) => world.set_mass(id, value, total));
+    return masses.map(([id]) => world.mass(id));
   },
   raycast(origin, direction) {
     const hit = world.raycast(new Float64Array(origin), new Float64Array(direction));

@@ -221,24 +221,29 @@ function updateProperties(): void {
 
 /** The density and the mass depend on each other. */
 function makeMassFields(chosen: Body[]) {
+  /** The field that the user is typing into. */
+  let edited: HTMLInputElement | null = null;
   const material = materialField((value) => void setMass(chosen, { value, total: false }));
   const field = (name: string, unit: string, className: string, total: boolean) => {
     const input = el("input", { type: "number", min: "0", step: "any" });
+    input.oninput = () => (edited = input);
+    input.onblur = () => (edited = null);
     input.onchange = () => {
+      edited = null;
       if (input.valueAsNumber > 0) void setMass(chosen, { value: input.valueAsNumber, total });
-      else update(true);
+      else update();
     };
     const label = el("label", { className: `property ${className}` }, el("span", null, name), input, el("span", { className: "unit" }, unit));
     return { input, label };
   };
   const density = field("Density", "kg/m³", "density-field", false);
   const mass = field("Mass", "g", "mass-field", true);
-  const update = (all = false) => {
+  const update = () => {
     const common = commonDensity(chosen);
     material.show(common);
     density.input.placeholder = common === undefined ? "Various" : "";
     for (const [{ input }, value] of [[density, common], [mass, totalMass(chosen)]] as const) {
-      if (all || input !== document.activeElement) input.value = value === undefined ? "" : String(Number(value.toPrecision(4)));
+      if (input !== edited) input.value = value === undefined ? "" : String(Number(value.toPrecision(4)));
     }
   };
   update();

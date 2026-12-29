@@ -101,11 +101,11 @@ export async function setMass(bodies: Body[], { value, total }: MassSpec): Promi
   await inOrder(async () => {
     checkpoint("world", { inTask: true });
     // They may have been divided in the meantime.
-    const present = new Set(bodies.flatMap(({ source, parts }) => parts.map((p) => source.owners[p]).filter((b) => b !== undefined)));
-    const sum = totalMass([...present]);
-    for (const body of present) {
-      body.mass = await physics.call.setMass(body.id, { value: total ? (body.mass / sum) * value : value, total });
-    }
+    const owners = bodies.flatMap(({ source, parts }) => parts.map((p) => source.owners[p]));
+    const present = [...new Set(owners.filter((b) => b !== undefined))];
+    const sum = totalMass(present);
+    const masses = await physics.call.setMasses(present.map((b) => [b.id, { value: total ? (b.mass / sum) * value : value, total }]));
+    present.forEach((body, i) => (body.mass = masses[i]!));
   });
   stateChanged.emit();
 }

@@ -99,9 +99,13 @@ export function materialField(onChoice: (density: number) => void) {
     found[active]?.scrollIntoView({ block: "nearest" });
   };
   const choose = (chosen: string, density: number) => {
-    name = chosen;
+    input.value = name = chosen;
     input.blur();
     onChoice(density);
+  };
+  const cancel = () => {
+    input.value = name;
+    input.blur();
   };
   /** Shows the materials whose names contain all of the words. */
   const search = (text: string) => {
@@ -141,13 +145,16 @@ export function materialField(onChoice: (density: number) => void) {
   input.oninput = () => search(input.value);
   input.onblur = () => {
     list.hidePopover();
+    const isExact = found[0]?.firstChild!.textContent!.toLowerCase() === input.value.trim().toLowerCase();
+    // There is no need to confirm what is unambiguous.
+    if (input.value !== name && (found.length === 1 || isExact)) found[0]!.click();
     input.value = name;
   };
   input.onkeydown = (e) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (step && found.length) activate((Math.max(active, step > 0 ? -1 : 0) + step + found.length) % found.length);
     else if (e.key === "Enter") found[active]?.click();
-    else if (e.key === "Escape") input.blur();
+    else if (e.key === "Escape") cancel();
     else return;
     // This must not close the dialog or affect anything else.
     e.preventDefault();

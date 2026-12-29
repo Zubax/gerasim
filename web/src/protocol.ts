@@ -197,7 +197,8 @@ export interface PhysicsApi {
     mates: number[];
   };
   setFixed(id: number, fixed: boolean): void;
-  setMass(id: number, mass: MassSpec): number;
+  /** All of them at once, such that whatever is balanced stays so. Returns the masses. */
+  setMasses(masses: [id: number, mass: MassSpec][]): number[];
   /** What is transparent to the rays, for every part of the body: `HIDDEN`, or one bit for every cut of this part and perhaps `OPEN`. */
   setMasks(id: number, masks: Uint32Array): void;
   /** The normals and the offsets of the planes; what is left is on the positive side. */
