@@ -882,7 +882,7 @@ await run(4183, async (page, url) => {
 
   // The hidden parts remind of themselves while they are moving.
   const ghosts = () =>
-    page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].filter((b) => b.ghost?.children.length).length);
+    page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].filter((b) => b.ghost?.visible && b.ghost.children.length).length);
   const expectGhosts = async (count: number, what: string) => {
     for (let k = 0; k < 50 && (await ghosts()) !== count; k++) await page.waitForTimeout(100);
     check((await ghosts()) === count, `${what}: ${await ghosts()}`);

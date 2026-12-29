@@ -124,8 +124,11 @@ function correctTurn(c: TransformControls): void {
     pointEnd: Vector3;
   };
   const own = new Vector3(+(axis === "X"), +(axis === "Y"), 0).applyQuaternion(worldQuaternion).normalize();
-  if (Math.abs(own.dot(eye)) < FACING) return;
-  const [from, to] = [pointStart, pointEnd].map((p) => p.clone().projectOnPlane(own)) as [Vector3, Vector3];
+  const facing = own.dot(eye);
+  if (Math.abs(facing) < FACING) return;
+  // These points are in the plane that faces the viewer, and the ones behind them on the ring are needed.
+  const onRing = (p: Vector3) => p.clone().addScaledVector(eye, -p.dot(own) / facing);
+  const [from, to] = [onRing(pointStart), onRing(pointEnd)];
   const angle = Math.atan2(from.clone().cross(to).dot(own), from.dot(to));
   object.quaternion.multiply(new Quaternion().setFromAxisAngle(rotationAxis, -rotationAngle));
   object.quaternion.premultiply(new Quaternion().setFromAxisAngle(own, angle)).normalize();
@@ -315,6 +318,8 @@ function buildRow(cut: Cut): void {
     e.stopPropagation();
     checkpoint("look");
     cut.parts = selection.size ? partSet(selection.values()) : null;
+    // The axes may be different.
+    direct(cut, cut.cut.plane.normal.clone());
     updateRow(cut);
     updateRange(cut);
     changed();
@@ -333,7 +338,7 @@ function buildRow(cut: Cut): void {
   };
   // The handle cannot be pulled if the plane faces the camera.
   const slider = el("input", { type: "range", step: "any", title: "Position" });
-  slider.onpointerdown = slider.onfocus = () => updateRange(cut);
+  slider.onpointerdown = slider.onfocus = slider.onkeydown = () => updateRange(cut);
   slider.oninput = () => {
     checkpoint("look", { key: `position of ${name}` });
     moveTo(slider.valueAsNumber);

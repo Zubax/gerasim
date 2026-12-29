@@ -375,8 +375,9 @@ viewer.onFrame = (dt) => {
     if (move) viewer.navigation.move(move[0] * MOVE_SPEED * dt, move[1] * MOVE_SPEED * dt);
   }
   updatePoses();
-  updateHover();
 };
+// After the dimensions have been moved.
+viewer.beforeRender.push(updateHover);
 
 physics.onContacts = (contacts) => viewer.setContacts(showContacts ? contacts : new Float32Array());
 physics.onStats = (stats) => {

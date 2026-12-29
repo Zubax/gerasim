@@ -96,7 +96,7 @@ export interface BodyView {
   styles: ReadonlyMap<number, Look>;
   /** Bounding boxes of the parts in the frame of the body. */
   boxes: Map<number, Box3>;
-  /** The edges of the hidden parts, while the body is moving. */
+  /** The edges of the hidden parts, which are visible while the body is moving. */
   ghost: Group | null;
   /** When it has last moved, and where it was. */
   motion: { time: number; position: Vector3; rotation: Quaternion };
@@ -126,7 +126,6 @@ export class Viewer {
   private readonly centerMark = makeCenterMark();
   private readonly grid = new Group();
   private edgesShown = true;
-  private readonly ghostMaterial = edgeMaterial(GHOST_LOOK);
   /** The body that is in the hand. */
   held: number | null = null;
   private needsRender = true;
@@ -341,27 +340,32 @@ export class Viewer {
     const now = performance.now();
     for (const [id, body] of this.bodies) {
       const isWanted = id === this.held || now - body.motion.time < GHOST_TIME;
-      if (isWanted === (body.ghost !== null)) continue;
-      if (!isWanted) {
-        if (body.ghost!.children.length) this.invalidate();
-        this.clearGhost(body);
-      } else {
-        const hidden = new Set([...body.styles].filter(([, look]) => look.opacity <= 0).map(([part]) => part));
-        body.ghost = new Group();
-        body.ghost.position.set(...body.origin);
-        for (const layer of hidden.size ? body.layers.filter((l) => !l.detail) : []) {
-          const edges = this.subset(body, layer, hidden, "edges");
-          if (edges) body.ghost.add(new LineSegments(edges, this.ghostMaterial));
-        }
-        body.group.add(body.ghost);
-        if (body.ghost.children.length) this.invalidate();
-      }
+      if (isWanted === (body.ghost?.visible ?? false)) continue;
+      body.ghost ??= this.makeGhost(body);
+      body.ghost.visible = isWanted;
+      if (body.ghost.children.length) this.invalidate();
     }
+  }
+
+  private makeGhost(body: BodyView): Group {
+    const ghost = new Group();
+    ghost.position.set(...body.origin);
+    const hidden = new Set([...body.styles].filter(([, look]) => look.opacity <= 0).map(([part]) => part));
+    const material = edgeMaterial(GHOST_LOOK);
+    for (const layer of hidden.size ? body.layers.filter((l) => !l.detail) : []) {
+      const edges = this.subset(body, layer, hidden, "edges");
+      if (edges) ghost.add(new LineSegments(edges, material));
+    }
+    body.group.add(ghost);
+    return ghost;
   }
 
   private clearGhost(body: BodyView): void {
     const own = new Set(body.layers.map((l) => l.edges));
-    for (const { geometry } of (body.ghost?.children ?? []) as LineSegments[]) if (!own.has(geometry)) disposeIndex(geometry);
+    for (const { geometry, material } of (body.ghost?.children ?? []) as LineSegments<BufferGeometry, LineBasicNodeMaterial>[]) {
+      material.dispose();
+      if (!own.has(geometry)) disposeIndex(geometry);
+    }
     body.ghost?.removeFromParent();
     body.ghost = null;
   }
@@ -579,27 +583,35 @@ export class Viewer {
     if (!body) return [];
     // The pose may be newer than what has been drawn.
     body.group.updateWorldMatrix(true, true);
-    return this.shownParts(body, parts).map((box) => box.clone().applyMatrix4(body.group.matrixWorld));
+    return this.shownParts(body, parts).map(([, box]) => box.clone().applyMatrix4(body.group.matrixWorld));
   }
 
-  /** How far along the direction in the world the given parts extend; same as `boxes`, but their own ones are used. */
+  /** How far along the direction in the world the visible ones of the given parts extend. */
   extents(id: number, direction: Vector3, parts?: ReadonlySet<number>): [number, number][] {
     const body = this.bodies.get(id);
     if (!body) return [];
-    const { position, quaternion } = body.group;
-    const own = direction.clone().applyQuaternion(quaternion.clone().invert());
-    return this.shownParts(body, parts).map((box) => {
-      const middle = box.getCenter(new Vector3()).dot(own) + position.dot(direction);
-      const size = box.getSize(new Vector3());
-      const half = own.toArray().reduce((sum, d, k) => sum + (Math.abs(d) * size.getComponent(k)) / 2, 0);
-      return [middle - half, middle + half];
+    const place = body.group.matrixWorld.clone().compose(body.group.position, body.group.quaternion, new Vector3(1, 1, 1));
+    return this.shownParts(body, parts).map(([part, box]): [number, number] => {
+      const solid = body.solids.get(part);
+      const matrix = solid ? place.clone().multiply(new Matrix4().makeTranslation(...body.origin)).multiply(solid.matrix) : place;
+      // The direction and the offset in the coordinates of the item.
+      const e = matrix.elements;
+      const [x, y, z, offset] = [0, 4, 8, 12].map((k) => e[k]! * direction.x + e[k + 1]! * direction.y + e[k + 2]! * direction.z) as [number, number, number, number];
+      let [min, max] = [Infinity, -Infinity];
+      const { positions: p } = solid?.mesh ?? { positions: cornersOf(box) };
+      for (let i = 0; i < p.length; i += 3) {
+        const along = p[i]! * x + p[i + 1]! * y + p[i + 2]! * z;
+        if (along < min) min = along;
+        if (along > max) max = along;
+      }
+      return [min + offset, max + offset];
     });
   }
 
   /** The boxes in the frame of the body. */
-  private shownParts(body: BodyView, parts?: ReadonlySet<number>): Box3[] {
+  private shownParts(body: BodyView, parts?: ReadonlySet<number>): [number, Box3][] {
     const isShown = (part: number) => (parts?.has(part) ?? true) && (body.styles.get(part) ?? DEFAULT_LOOK).opacity > 0;
-    return [...body.boxes].filter(([part]) => isShown(part)).map(([, box]) => box);
+    return [...body.boxes].filter(([part]) => isShown(part));
   }
 
   /** Points the camera at the given boxes, or at everything visible. If it is falling, at where it lands. */
@@ -750,6 +762,10 @@ function makeCenterMark(): Group {
   add(new BoxGeometry(2, 2, 34), 0x1d4ed8);
   add(new SphereGeometry(4.5, 16, 12), 0xf2a900);
   return mark;
+}
+
+function cornersOf({ min, max }: Box3): number[] {
+  return Array.from({ length: 8 }, (_, k) => [k & 1 ? max.x : min.x, k & 2 ? max.y : min.y, k & 4 ? max.z : min.z]).flat();
 }
 
 /** Horizontal grid with the given step. */
