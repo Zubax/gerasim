@@ -923,6 +923,22 @@ await run(4183, async (page, url) => {
   await page.waitForTimeout(100);
   check((await page.locator("#cuts li").count()) === 0 && (await page.locator(BODY).count()) === 3, "only the cut is deleted");
 
+  // The shortcuts of the selection.
+  await page.keyboard.press("Control+i");
+  await expectRows("inverted", "group rig", "body base selected fixed", "group back", "body block", "body pin");
+  await page.keyboard.press("Control+a");
+  await expectRows("all are selected", "group rig", "body base selected fixed", "group back", "body block selected", "body pin selected");
+  await page.keyboard.press("Control+i");
+  await expectRows("none are left", "group rig", "body base fixed", "group back", "body block", "body pin");
+  await page.keyboard.press("Control+i");
+  await expectRows("all of them again", "group rig", "body base selected fixed", "group back", "body block selected", "body pin selected");
+  // The text fields keep their own meaning of the first one.
+  await row("block").click();
+  await page.locator("#properties .mass-field input").click();
+  await page.keyboard.press("Control+a");
+  await expectRows("only the text is selected", "group rig", "body base fixed", "group back", "body block selected", "body pin");
+  await page.keyboard.press("Escape");
+
   // The hidden parts remind of themselves while they are moving.
   const ghosts = () =>
     page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].filter((b) => b.ghost?.visible && b.ghost.children.length).length);

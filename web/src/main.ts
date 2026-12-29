@@ -3,8 +3,10 @@
 import {
   divideSelected,
   fit,
+  invertSelection,
   isolate,
   removeSelected,
+  selectAll,
   showAll,
   toggleFixed,
   toggleTranslucent,
@@ -248,6 +250,12 @@ function setUpKeyboard(): void {
       e.preventDefault();
       closeMenu();
       afterClicks(code === "KeyY" || e.shiftKey ? COMMANDS.redo : COMMANDS.undo);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (code === "KeyA" || code === "KeyI") && !isTyping(e) && !isBlocked()) {
+      e.preventDefault();
+      closeMenu();
+      afterClicks(code === "KeyA" ? selectAll : invertSelection);
       return;
     }
     // Otherwise the field would keep receiving the keys.

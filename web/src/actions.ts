@@ -4,6 +4,7 @@ import {
   type Body,
   type PartSet,
   allParts,
+  bodies,
   bodiesOf,
   bodyDisturbed,
   divide,
@@ -17,6 +18,7 @@ import {
   physics,
   refresh,
   removeBodies,
+  select,
   selection,
   setOpacity,
   show,
@@ -49,6 +51,17 @@ function chosenBodies(): Body[] {
 export function areAllWhole(parts = current()): boolean {
   const whole = wholeBodies(parts);
   return whole.length > 0 && whole.length === bodiesOf(parts).length;
+}
+
+/** Including the hidden ones. */
+export function selectAll(): void {
+  select([...bodies.values()].map(itemOf));
+}
+
+/** Selects the bodies that are not selected, not even in part. */
+export function invertSelection(): void {
+  const chosen = new Set(bodiesOf(current()));
+  select([...bodies.values()].filter((b) => !chosen.has(b)).map(itemOf));
 }
 
 export function toggleVisible(parts = current()): void {
