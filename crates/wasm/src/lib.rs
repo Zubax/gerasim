@@ -212,7 +212,6 @@ impl MeshFile {
     /// Same as that of a STEP file. There are no faces until they are recognized.
     pub fn info(&self) -> Result<String, JsError> {
         let m = &self.model;
-        let (lo, hi) = m.extent();
         let info = ModelInfo {
             nodes: m.nodes.iter().map(NodeInfo::new).collect(),
             items: m
@@ -231,8 +230,8 @@ impl MeshFile {
                 .collect(),
             chunks: &[],
             hosts: vec![],
-            lo: lo.to_array(),
-            hi: hi.to_array(),
+            lo: m.lo.to_array(),
+            hi: m.hi.to_array(),
             tolerance: m.deviation(),
             detail_thickness: 0.0,
         };

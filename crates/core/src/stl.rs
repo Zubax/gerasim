@@ -52,7 +52,7 @@ impl Stl {
     fn parse_text(data: &[u8]) -> Result<Self, String> {
         let mut solids: Vec<(String, Triangles)> = vec![];
         let mut corners: Vec<D3> = vec![];
-        let mut precision = Precision::default();
+        let mut precisions: Vec<Precision> = vec![];
         let mut is_ended = false;
         for line in data.split(|c| matches!(c, b'\n' | b'\r')) {
             let line = String::from_utf8_lossy(line);
@@ -61,20 +61,23 @@ impl Stl {
             match keyword.to_ascii_lowercase().as_str() {
                 "solid" => {
                     solids.push((rest.trim().into(), Triangles::default()));
+                    precisions.push(Precision::default());
                     is_ended = false;
                 }
                 "endsolid" => is_ended = true,
                 "outer" => corners.clear(),
                 "vertex" => {
+                    if solids.is_empty() {
+                        solids.push(Default::default());
+                        precisions.push(Precision::default());
+                    }
+                    let precision = precisions.last_mut().unwrap();
                     let mut numbers = rest.split_whitespace().map(|x| precision.parse(x));
                     let mut next = || numbers.next().flatten().unwrap_or(f64::NAN);
                     corners.push(D3::new(next(), next(), next()));
                 }
                 "endloop" => {
-                    if solids.is_empty() {
-                        solids.push(Default::default());
-                    }
-                    let solid = &mut solids.last_mut().unwrap().1;
+                    let Some((_, solid)) = solids.last_mut() else { continue };
                     // There are only triangles in valid files.
                     for k in 2..corners.len() {
                         solid.add([corners[0], corners[k - 1], corners[k]]);
@@ -84,7 +87,7 @@ impl Stl {
                 _ => {}
             }
         }
-        for (_, solid) in &mut solids {
+        for ((_, solid), precision) in solids.iter_mut().zip(precisions) {
             solid.noise = precision.error(solid.largest());
         }
         Ok(Self { solids, is_truncated: !is_ended })
@@ -100,7 +103,7 @@ impl Stl {
 
     /// There are no units in the file, so the number of millimeters in one has to be given.
     pub fn model(&self, scale: f64) -> Model {
-        let mut model = Model::default();
+        let mut model = Model::new(vec![]);
         let is_single = self.solids.len() == 1;
         for (k, (name, solid)) in self.solids.iter().enumerate() {
             let mut solid = solid.clone();
@@ -145,35 +148,31 @@ impl Triangles {
 /// How exact the numbers in a text are.
 #[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct Precision {
-    /// Most digits after the point.
-    decimals: i32,
     /// Most digits after the leading zeros.
-    significant: i32,
+    digits: usize,
+    /// The largest weight of the last digit among the numbers that have this many digits. The other ones may be exact.
+    unit: f64,
 }
 
 impl Precision {
     pub fn parse(&mut self, text: &str) -> Option<f64> {
         let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
         let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len() as i32);
-        let digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|c| *c == b'0').count() as i32;
-        self.decimals = self.decimals.max(fraction - exponent.parse::<i32>().unwrap_or(0));
-        self.significant = self.significant.max(digits);
+        let digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|c| *c == b'0').count();
+        if digits >= self.digits {
+            let unit = 10.0_f64.powi(exponent.parse::<i32>().unwrap_or(0) - fraction);
+            self.unit = if digits > self.digits { unit } else { self.unit.max(unit) };
+            self.digits = digits;
+        }
         text.parse().ok()
     }
 
     /// Rounding error of the numbers up to the given one.
     pub fn error(&self, largest: f64) -> f64 {
-        if largest == 0.0 {
-            return 0.0;
-        }
         // They have probably been stored with a single precision before.
         let stored = largest * f32::EPSILON as f64 / 2.0;
-        // Nobody rounds the numbers more than this, so they must be exact.
-        if self.significant < 5 && self.decimals < 3 {
-            return stored;
-        }
-        let whole = largest.log10().floor() as i32 + 1;
-        let shown = 10.0_f64.powi(-self.decimals).max(10.0_f64.powi(whole - self.significant)) / 2.0;
+        // Nobody rounds the numbers more than this, so shorter ones must be exact.
+        let shown = if self.digits < 4 { 0.0 } else { (self.unit / 2.0).min(5.0e-5 * largest) };
         shown.max(stored)
     }
 }

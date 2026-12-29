@@ -13,8 +13,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Facets that make a larger angle than this with each other belong to different faces, rad. Regular polygons with up to
 /// ten sides are not round. The contacts and the edges are treated in the same way, see `SMOOTH_ANGLE` and `CORNER_ANGLE`.
 const MAX_STEP: f64 = 0.6;
-/// Same for the surfaces that are neither flat nor round.
-const MAX_BEND: f64 = 0.5;
 /// Facets that make a smaller angle than this are parts of the same plane if their vertices agree, rad.
 const FLAT_ANGLE: f64 = 0.02;
 /// Fewest facets of a round face. They have to be parallel and of the same width unless there are many of them.
@@ -24,6 +22,9 @@ const MANY_FACETS: usize = 12;
 const PATCH: usize = 16;
 /// Number of places where there is no cone, after which the rest of the surface is not checked.
 const MAX_FAILURES: usize = 32;
+/// Triangles of a ragged surface have an area less than this fraction of the total and make angles up to this, rad.
+const RAGGED: f64 = 1.0e-3;
+const RAGGED_BEND: f64 = 1.1;
 /// Fewest facets of a face that is neither flat nor round. Otherwise, each of them is a flat face.
 const MIN_PIECES: usize = 6;
 /// Something whose facets are this many times larger than the adjacent ones is a separate face even if it is tangent to
@@ -31,7 +32,7 @@ const MIN_PIECES: usize = 6;
 const DOMINANT: f64 = 6.0;
 /// How many times longer the facets of a round face may be than the adjacent ones to be parts of the same surface that is
 /// curved in two directions.
-const MAX_RATIO: f64 = 2.0;
+const MAX_RATIO: f64 = 3.0;
 /// Same for the width of a flat face.
 const DOMINANT_WIDTH: f64 = 4.0;
 
@@ -273,8 +274,7 @@ fn find_facets(verts: &[D3], tris: &[[u32; 3]], colors: &[u32], tolerance: f64) 
         let [f, g] = [i, j].map(|k| &facets[k as usize]);
         let angle = f.normal.cross(g.normal).length().atan2(f.normal.dot(g.normal));
         // Whether the other facet is above this one.
-        let above = g.verts.iter().map(|&v| f.normal.dot(verts[v as usize]) - f.offset).sum::<f64>();
-        let angle = if above > 0.0 { -angle } else { angle };
+        let angle = if f.normal.dot(g.center) > f.offset { -angle } else { angle };
         for (from, to) in [(i, j), (j, i)] {
             facets[from as usize].links.push((to, angle, *ends));
         }
@@ -744,9 +744,8 @@ impl<'a> Finder<'a> {
         let center =
             members.iter().map(|&m| self.facets[m as usize].center).sum::<D3>() / members.len() as f64;
         let mut similar = vec![];
-        // Everything, and only what is smooth, for each of the ends.
-        let (mut total, mut smooth) = ([0.0; 2], [0.0; 2]);
-        let (mut convex, mut concave) = (0.0, 0.0);
+        // Everything, only what is smooth, and the difference between the convex and the concave edges for each of the ends.
+        let (mut total, mut smooth, mut bend) = ([0.0; 2], [0.0; 2], [0.0; 2]);
         for &m in members {
             for &(next, angle, ends) in self.facets[m as usize].links.iter().filter(|l| !own.contains(&l.0)) {
                 let [p, q] = ends.map(|v| self.verts[v as usize]);
@@ -758,11 +757,11 @@ impl<'a> Finder<'a> {
                 let length = p.distance(q);
                 let end = ((middle - center).dot(shape.axis) > 0.0) as usize;
                 total[end] += length;
-                if angle.abs() > MAX_BEND {
+                if angle.abs() > MAX_STEP {
                     continue;
                 }
                 smooth[end] += length;
-                *if angle > 0.0 { &mut convex } else { &mut concave } += length;
+                bend[end] += length * angle.signum();
                 let direction = (q - p).normalize_or_zero();
                 let reach = |f: u32| {
                     self.points(f)
@@ -778,7 +777,7 @@ impl<'a> Finder<'a> {
         let length = total[0] + total[1];
         let is_smooth = (0..2).all(|k| total[k] > 0.2 * length && smooth[k] > 0.6 * total[k]);
         // A cone between two cylinders is bent in different directions at its ends.
-        let is_step = f64::min(convex, concave) > 0.1 * (convex + concave);
+        let is_step = bend[0] * bend[1] < 0.0 && (0..2).all(|k| bend[k].abs() > 0.6 * smooth[k]);
         let ends = Ends { is_blended: false, similar, length };
         Ends { is_blended: is_smooth && !is_step && ends.is_similar(), ..ends }
     }
@@ -945,20 +944,38 @@ fn smallest_eigenvector(m: DMat3) -> D3 {
 /// Joins the facets that are neither on a cylinder nor on a cone if they make a smooth surface.
 fn other_faces(facets: &[Facet], owner: &[Option<usize>]) -> Vec<(Surface, Vec<u32>)> {
     let bends = |i: usize| {
-        let is_free = move |l: &&(u32, f64, [u32; 2])| owner[l.0 as usize].is_none() && l.1.abs() < MAX_BEND;
+        let is_free = move |l: &&(u32, f64, [u32; 2])| owner[l.0 as usize].is_none() && l.1.abs() < MAX_STEP;
         facets[i].links.iter().filter(is_free).map(|l| l.0)
     };
+    // Even a very long strip is narrow.
+    let width = |i: usize| facets[i].area / facets[i].perimeter.max(f64::MIN_POSITIVE);
+    // There may be a sliver next to any facet, so compare it with the whole of the surface too.
+    let mut typical = vec![0.0; facets.len()];
+    for region in smooth_regions(facets, |i| owner[i as usize].is_none()) {
+        let mut widths: Vec<f64> = region.iter().map(|&i| width(i as usize)).collect();
+        let middle = widths.len() / 2;
+        let median = *widths.select_nth_unstable_by(middle, f64::total_cmp).1;
+        region.iter().for_each(|&i| typical[i as usize] = median);
+    }
     let is_flat = |i: usize| {
-        // Even a very long strip is narrow.
-        let width = |i: usize| facets[i].area / facets[i].perimeter.max(f64::MIN_POSITIVE);
         let widths: Vec<f64> = bends(i).map(|j| width(j as usize)).collect();
-        width(i) > DOMINANT_WIDTH * widths.iter().sum::<f64>() / widths.len().max(1) as f64
+        let limit = widths.iter().sum::<f64>() / widths.len().max(1) as f64;
+        // One or two triangles do not make a face unless they are really large.
+        let least = if facets[i].tris.len() > 2 { 1.0 } else { 2.0 };
+        width(i) > DOMINANT_WIDTH * f64::max(limit, least * typical[i])
     };
     let flat: Vec<bool> = (0..facets.len()).map(is_flat).collect();
     let mut parent: Vec<u32> = (0..facets.len() as u32).collect();
-    for i in (0..facets.len()).filter(|&i| owner[i].is_none() && !flat[i]) {
-        for j in bends(i).filter(|&j| !flat[j as usize]) {
-            join(&mut parent, i as u32, j);
+    // The meshes of narrow fillets are ragged: some of their tiny triangles stick out.
+    let total: f64 = facets.iter().map(|f| f.area).sum();
+    let is_ragged = |i: usize| facets[i].tris.len() == 1 && facets[i].area < RAGGED * total;
+    for i in (0..facets.len()).filter(|&i| owner[i].is_none()) {
+        for &(j, angle, _) in facets[i].links.iter().filter(|l| owner[l.0 as usize].is_none()) {
+            let pair = [i, j as usize];
+            let is_smooth = is_smooth(angle) && !pair.iter().any(|&k| flat[k]);
+            if is_smooth || angle.abs() < RAGGED_BEND && pair.iter().all(|&k| is_ragged(k)) {
+                join(&mut parent, i as u32, j);
+            }
         }
     }
     let mut groups: BTreeMap<u32, Vec<u32>> = BTreeMap::new();

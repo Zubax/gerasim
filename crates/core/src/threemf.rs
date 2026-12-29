@@ -61,6 +61,7 @@ struct Note {
 struct Object {
     name: String,
     triangles: Triangles,
+    precision: Precision,
     components: Vec<Component>,
     /// Auxiliary shapes such as the supports for printing.
     hidden: bool,
@@ -138,7 +139,7 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
         }
     }
     reader.read_notes(&archive, &root)?;
-    let mut model = Model { palette: std::mem::take(&mut reader.palette), ..Default::default() };
+    let mut model = Model::new(std::mem::take(&mut reader.palette));
     let mut items = std::mem::take(&mut reader.items);
     if items.is_empty() {
         let used: HashSet<&Key> =
@@ -368,12 +369,11 @@ impl Reader3mf {
             })
         };
         let mut scale = 1.0;
-        let mut precision = Precision::default();
         // Palettes by their identifiers.
         let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut group = 0;
         let mut object: Option<(u32, Object, Option<u32>)> = None;
-        let mut coordinate = |a: &Attributes, name: &str| -> Result<f64, String> {
+        let coordinate = |a: &Attributes, name: &str, precision: &mut Precision| -> Result<f64, String> {
             let value = a.get(name).and_then(|x| precision.parse(x.trim()));
             value.filter(|x| x.is_finite()).ok_or_else(|| "some of the coordinates are not valid".into())
         };
@@ -406,7 +406,11 @@ impl Reader3mf {
                     }
                     "vertex" => {
                         if let Some((_, object, _)) = &mut object {
-                            let p = D3::new(coordinate(a, "x")?, coordinate(a, "y")?, coordinate(a, "z")?);
+                            let p = D3::new(
+                                coordinate(a, "x", &mut object.precision)?,
+                                coordinate(a, "y", &mut object.precision)?,
+                                coordinate(a, "z", &mut object.precision)?,
+                            );
                             object.triangles.verts.push(p);
                         }
                     }
@@ -447,7 +451,7 @@ impl Reader3mf {
         })?;
         for object in self.objects.iter_mut().filter(|((path, _), _)| *path == own).map(|(_, o)| o) {
             let triangles = &mut object.triangles;
-            triangles.noise = precision.error(triangles.largest()) * scale;
+            triangles.noise = object.precision.error(triangles.largest()) * scale;
             triangles.verts.iter_mut().for_each(|v| *v *= scale);
         }
         Ok(others)

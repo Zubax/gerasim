@@ -46,8 +46,6 @@ pub struct Item {
     pub closed: bool,
     /// They are here until the faces are recognized.
     pub triangles: Triangles,
-    pub lo: D3,
-    pub hi: D3,
     /// The rest is not known until then.
     pub mesh: Mesh,
     pub face_colors: Vec<(u32, Color)>,
@@ -55,17 +53,29 @@ pub struct Item {
     pub deviation: f64,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Model {
     pub nodes: Vec<Node>,
     pub items: Vec<Item>,
+    /// Bounding box, mm.
+    pub lo: D3,
+    pub hi: D3,
     pub palette: Vec<Color>,
     /// Number of shapes that are supposed to be subtracted from the others, which are not there.
     pub num_negative: u32,
 }
 
 impl Model {
+    pub fn new(palette: Vec<Color>) -> Self {
+        let (lo, hi) = (D3::INFINITY, D3::NEG_INFINITY);
+        Self { nodes: vec![], items: vec![], lo, hi, palette, num_negative: 0 }
+    }
+
     pub fn add_node(&mut self, name: String, parent: Option<u32>, placement: DMat4, items: Vec<u32>) -> u32 {
+        for v in items.iter().flat_map(|&i| &self.items[i as usize].triangles.verts) {
+            let p = placement.transform_point3(*v);
+            (self.lo, self.hi) = (self.lo.min(p), self.hi.max(p));
+        }
         let (colors, face_colors, occurrence) = (vec![], vec![], None);
         self.nodes.push(Node { name, parent, placement, items, colors, face_colors, occurrence });
         self.nodes.len() as u32 - 1
@@ -83,21 +93,6 @@ impl Model {
         self.items.iter_mut().for_each(|i| i.recognize(&self.palette));
     }
 
-    /// Bounding box, mm.
-    pub fn extent(&self) -> (D3, D3) {
-        let (mut lo, mut hi) = (D3::INFINITY, D3::NEG_INFINITY);
-        for node in &self.nodes {
-            for item in node.items.iter().map(|&i| &self.items[i as usize]) {
-                for corner in 0..8 {
-                    let pick = |k: usize| if corner >> k & 1 == 0 { item.lo[k] } else { item.hi[k] };
-                    let p = node.placement.transform_point3(D3::from_array([0, 1, 2].map(pick)));
-                    (lo, hi) = (lo.min(p), hi.max(p));
-                }
-            }
-        }
-        (lo, hi)
-    }
-
     /// Largest distance between the triangles and the curved surfaces that they approximate, mm.
     pub fn deviation(&self) -> f64 {
         self.items.iter().map(|i| i.deviation).fold(0.0, f64::max)
@@ -106,9 +101,7 @@ impl Model {
 
 impl Item {
     fn new(triangles: Triangles, closed: bool) -> Self {
-        let used = || triangles.tris.iter().flatten().map(|&v| triangles.verts[v as usize]);
-        let (lo, hi) = (used().fold(D3::INFINITY, D3::min), used().fold(D3::NEG_INFINITY, D3::max));
-        Self { closed, triangles, lo, hi, mesh: Mesh::default(), face_colors: vec![], deviation: 0.0 }
+        Self { closed, triangles, mesh: Mesh::default(), face_colors: vec![], deviation: 0.0 }
     }
 
     fn recognize(&mut self, palette: &[Color]) {
@@ -403,7 +396,7 @@ impl Shell {
             holes.push((Hole::new(verts, border), color));
         }
         let area: f64 = self.tris.iter().map(|t| cross(verts, *t).length() / 2.0).sum();
-        let missing: f64 = holes.iter().map(|(h, _)| h.normal.length() / 2.0).sum();
+        let missing: f64 = holes.iter().map(|(h, _)| h.area(verts)).sum();
         // If one of them is in another one, then it is not clear what is missing.
         let is_nested = holes.iter().any(|(h, _)| holes.iter().any(|(other, _)| h.surrounds(verts, other)));
         self.closed = missing < MAX_OPENING * area && !is_nested;
@@ -475,6 +468,14 @@ impl Hole {
     fn new(verts: &[D3], border: Vec<u32>) -> Self {
         let normal = border.windows(2).map(|w| cross(verts, [border[0], w[0], w[1]])).sum();
         Self { border, normal }
+    }
+
+    /// The border may be far from flat, such as that of a cylinder that is not there completely.
+    fn area(&self, verts: &[D3]) -> f64 {
+        let n = self.border.len();
+        let point = |i: usize| verts[self.border[i % n] as usize];
+        let center = (0..n).map(point).sum::<D3>() / n as f64;
+        (0..n).map(|i| (point(i) - center).cross(point(i + 1) - center).length() / 2.0).sum()
     }
 
     /// Projects the points onto the plane of the hole.

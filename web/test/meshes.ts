@@ -100,6 +100,13 @@ for (const [name, [expected, make]] of Object.entries(shapes)) {
   check(wrong.length === 0, `${name}: ${wrong[0] ?? expected}`);
 }
 
+// The mesh of a narrow fillet is ragged, so it may be divided, but there must be no wrong faces in it.
+for (const deflection of [0.01, 0.05, 0.2]) {
+  const slightly = rounded(cad.makeCylinder(10, 10), (c, e) => cad.fillet(c, e, 0.2));
+  const found = describe(read(cad.exportStl(slightly, deflection)).meshes[0]!);
+  check(/^\d other, 2 plane, 1 r10.00$/.test(found), `a slightly rounded cylinder: ${found}`);
+}
+
 // They fit as well as the ones that come from the CAD kernel.
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 for (const r of [0.5, 3, 10, 30]) {
@@ -162,6 +169,7 @@ for (const [name, triangles, expected] of [
   ["the same if everything is inside out", inverted(hollow), "solid 12 plane, 875 mm³"],
   ["a tube", [...tube, ...annulus, ...raised], "solid 2 plane, 1 r4.00, 1 r5.00, 1410 mm³"],
   ["a tube without an end", [...tube, ...annulus], "surface"],
+  ["a tube with a slot", tube.slice(0, 2 * 46), "surface"],
   ["a concave hole", prism(corner, 40).filter((t) => t.some((p) => p[2] !== 40)), "solid 8 plane, 3000 mm³"],
   ["a pointed cone", cone(48), "solid 1 cone, 1 plane, 261 mm³"],
   ["a smooth cone", cone(300), "solid 1 cone, 1 plane, 262 mm³"],
@@ -187,6 +195,18 @@ for (const digits of [3, 4, 5]) {
   const lines = tilted.map((t) => `facet normal 0 0 0\nouter loop\n${t.map((p) => `vertex ${p.map((x) => x.toFixed(digits)).join(" ")}\n`).join("")}endloop\nendfacet\n`);
   const found = describe(read(new TextEncoder().encode(`\uFEFFsolid\n${lines.join("")}endsolid\n`)).meshes[0]!);
   check(found === "3 plane, 1 r40.00", `a tilted cylinder with ${digits} decimals: ${found}`);
+}
+
+const facet = (t: Vec3[]) => `facet normal 0 0 0\nouter loop\n${t.map((p) => `vertex ${p.join(" ")}\n`).join("")}endloop\nendfacet\n`;
+for (const [name, outline, height, scale, expected] of [
+  ["inches", [[0, 0], [12, 0], [12, 0.125], [0.125, 0.125], [0.125, 12], [0, 12]], 4, 25.4, 195619],
+  ["meters", [[0, 0], [0.1, 0], [0.1, 0.002], [0, 0.002]], 0.05, 1000, 10000],
+] as [string, [number, number][], number, number, number][]) {
+  const { file } = read(new TextEncoder().encode(`solid\n${prism(outline, height).map(facet).join("")}endsolid\n`));
+  file.rescale(scale);
+  file.recognize();
+  const [volume] = [volumeOf(file.mesh(0) as unknown as ItemMesh)];
+  check(Math.abs(volume / expected - 1) < 1e-3, `numbers without extra zeros, in ${name}: ${volume.toFixed(0)} mm³`);
 }
 
 /** A bar along X whose ridge is divided on one side only, so there is a triangle without an area. The other one is turned over. */
@@ -327,6 +347,9 @@ check(sliced.file.num_negative() === 2, `${sliced.file.num_negative()} negative 
 const project = JSON.stringify({ objects: [{ id: 4, volumes: [{ id: 1, type: "ModelPart" }, { id: 2, type: "NegativeVolume" }] }], project: {} });
 const latest = read(zip({ "3D/3dmodel.model": parts, "Metadata/PrusaSlicer3_project.json": project }), false);
 check(latest.file.num_negative() === 2 && latest.info.items.length === 4, `the newest format: ${latest.info.items.length} solids`);
+const diagonal = `${Math.SQRT1_2} ${Math.SQRT1_2} 0 ${-Math.SQRT1_2} ${Math.SQRT1_2} 0 0 0 1 0 0 0`;
+const round = read(zip({ "3D/3dmodel.model": model(`<object id="1">${meshOf(rod)}</object>`, `<item objectid="1" transform="${diagonal}"/>`) }), false).info;
+check(Math.abs(round.hi[0] - round.lo[0] - 2) < 0.01, `the size of a rod that is turned about its axis: ${round.hi[0] - round.lo[0]}`);
 // Several parts may have the same shape.
 const twins = read(
   zip({
