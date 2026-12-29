@@ -190,17 +190,36 @@ export function addMate(id: number, kind: MateKind, parts: Mate["parts"], offset
   updateMates();
 }
 
-/** The one whose faces are highlighted. */
-let active: { id: number; owners: (Piece | undefined)[]; clear: () => void } | null = null;
+/** The one whose faces are highlighted, and what is highlighted. */
+let active: { id: number; ends: string; clear: () => void } | null = null;
+
+/** The ends of the mate that can be seen now. Whatever is hidden is not highlighted. */
+function endsOf(id: number): { piece: Piece; end: MatedPart; color: number }[] {
+  return mates.get(id)!.parts.flatMap((end, i) => {
+    const piece = pieceOf(end);
+    return piece && opacityAt(end.source, end.part) ? { piece, end, color: i ? SECOND : FIRST } : [];
+  });
+}
 
 function activate(id: number): void {
   // Otherwise it would look like the keys are about the selected parts.
   select([]);
-  setActive({ hide: () => active?.clear(), remove: () => removeByUser(id) });
-  const { kind, parts, row } = mates.get(id)!;
-  const owners = parts.map(pieceOf);
-  const marks = parts.flatMap(({ source, part, face }, i) => {
-    const [piece, color] = [owners[i]!, i ? SECOND : FIRST];
+  setActive({ hide: () => deactivate(), remove: () => removeByUser(id) });
+  mates.get(id)!.row.classList.add("selected");
+  highlight(id);
+}
+
+function deactivate(): void {
+  if (!active) return;
+  active.clear();
+  mates.get(active.id)?.row.classList.remove("selected");
+  active = null;
+}
+
+function highlight(id: number): void {
+  const { kind } = mates.get(id)!;
+  const ends = endsOf(id);
+  const marks = ends.flatMap(({ piece, end: { source, part, face }, color }) => {
     // They usually touch each other.
     const mark = showFace(piece, part, face, color, { through: true });
     const { point, direction } = placeFace(source, part, face);
@@ -208,14 +227,19 @@ function activate(id: number): void {
     const hasAxis = kind === "coaxial" || kind === "parallel";
     return hasAxis ? [mark, viewer.makeAxis(piece.id, point, direction, length, color)] : [mark];
   });
-  row.classList.add("selected");
-  const clear = () => {
-    marks.forEach((f) => f());
-    row.classList.remove("selected");
-    active = null;
-  };
-  active = { id, owners, clear };
+  active = { id, ends: keyOf(ends), clear: () => marks.forEach((f) => f()) };
 }
+
+const keyOf = (ends: ReturnType<typeof endsOf>) => ends.map(({ piece, color }) => `${piece.id} ${color}`).join();
+
+/** The parts may have been hidden, or they may belong to other bodies now, which have no marks yet. */
+function updateHighlight(): void {
+  if (!active || keyOf(endsOf(active.id)) === active.ends) return;
+  active.clear();
+  highlight(active.id);
+}
+
+stateChanged.connect(updateHighlight);
 
 function removeByUser(id: number): void {
   checkpoint("world");
@@ -237,13 +261,9 @@ function updateMates(): void {
     row.title = a.body === b.body ? "It has no effect while the parts are glued together" : "";
   }
   byId("mate-section").hidden = mates.size === 0;
-  // The marks have disappeared along with the bodies that they were on.
-  if (active && mates.get(active.id)!.parts.some((p, i) => pieceOf(p) !== active!.owners[i])) hideActive();
 }
 
 structureChanged.connect(updateMates);
-// Nothing has to be highlighted on what is hidden.
-stateChanged.connect(() => active?.owners.some((o, i) => !o || !opacityAt(o.source, mates.get(active!.id)!.parts[i]!.part)) && hideActive());
 
 function forgetMate(id: number): void {
   if (active?.id === id) hideActive();

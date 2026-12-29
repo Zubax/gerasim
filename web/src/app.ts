@@ -308,10 +308,12 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
   const fixed = replaced.map((b) => b.fixed);
   const made = await physics.call.regroup(solids, specs, mates, known);
   // They might have been switched in the meantime.
-  const switched = replaced.find((b, i) => b.fixed !== fixed[i]);
+  const isSwitched = replaced.some((b, i) => b.fixed !== fixed[i]);
   const added = made.map(({ id, origin, places, volumes }, i) => {
-    const { pieces, glue, fixed: wanted } = groups[i]!;
-    const isFixed = switched ? switched.fixed : wanted;
+    const { pieces, glue: parents, fixed: wanted } = groups[i]!;
+    const isJoint = replaced.length > 1;
+    const glue = isJoint ? parents!.map((g, k) => ({ ...g, fixed: replaced[k]!.fixed })) : parents;
+    const isFixed = isSwitched ? replaced.some((b) => b.fixed) : wanted;
     if (isFixed !== wanted) void physics.call.setFixed(id, isFixed);
     const own = pieces.map(({ piece: { source, density, render, parts: all }, parts }, k): NewPiece => {
       const set = new Set(parts);

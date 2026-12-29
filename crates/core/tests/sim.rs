@@ -405,9 +405,22 @@ fn glued_bodies_remember_their_contacts() {
         let shift = sim.relation(both[0].0, both[1].0).unwrap().0.as_vec3();
         let shapes = [both[0].1.clone(), moved(&both[1].1, shift)];
         let whole = glue(&mut sim, both, &[]);
-        // This is saved too.
-        let inner = sim.contact_history().find(|(key, _)| *key == [whole; 2]).unwrap().1;
-        sim.restore_contacts([whole; 2], inner.into_iter());
+        // This is saved too, and does not accumulate.
+        let inner = |sim: &Sim, id| sim.contact_history().find(|(key, _)| *key == [id; 2]).unwrap().1;
+        let (first, count) = (inner(&sim, whole), inner(&sim, whole).len());
+        sim.restore_contacts([whole; 2], first.into_iter());
+        let (mut whole, mut shapes) = (whole, shapes);
+        for _ in 0..5 {
+            shapes = shapes.map(|s| moved(&s, sim.body(whole).unwrap().origin));
+            let origin = sim.body(whole).unwrap().origin;
+            let ids = split(&mut sim, whole, shapes.clone().map(|s| moved(&s, -origin)).into(), &[]);
+            let first = sim.body(ids[0]).unwrap().origin;
+            whole = glue(&mut sim, ids.iter().copied().zip(shapes.clone()).collect(), &[]);
+            let length = inner(&sim, whole).len();
+            assert!(length > 0 && length <= 2 * count, "{length} of {count}");
+            // They are relative to the first one now.
+            shapes = shapes.map(|s| moved(&s, first));
+        }
         let ids = split(&mut sim, whole, shapes.into(), &[]);
         let [plate, tip] = if swapped { [ids[1], ids[0]] } else { [ids[0], ids[1]] };
         sim.set_fixed(tip, false);

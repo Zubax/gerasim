@@ -5,7 +5,7 @@ use crate::geom::{CollisionMesh, D3, Moments, Part, SHEET, V3, find_root, join};
 use crate::pool;
 use crate::solver::{self, FIXED, Free, Row, Solver, Stats};
 use glam::{DMat3, DQuat};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod mates;
@@ -418,7 +418,7 @@ impl Sim {
     fn connected(&self, ids: [BodyId; 2]) -> Vec<BodyId> {
         let touching = self.pairs.iter().filter(|(k, p)| k[1] != GROUND && !p.contacts.is_empty());
         let mut links: Vec<[BodyId; 2]> = touching.map(|(k, _)| *k).collect();
-        links.extend(self.mates.iter().flatten().map(|m| m.bodies));
+        links.extend(self.outer_mates().map(|m| m.bodies));
         let mut found = ids.to_vec();
         let mut i = 0;
         while i < found.len() {
@@ -843,7 +843,7 @@ impl Sim {
         let mut i = 0;
         while i < found.len() {
             let current = found[i];
-            for mate in self.mates.iter().flatten().filter(|m| m.bodies.contains(&current)) {
+            for mate in self.outer_mates().filter(|m| m.bodies.contains(&current)) {
                 for b in mate.bodies {
                     if !found.contains(&b) && self.body(b).is_some_and(Body::dynamic) {
                         found.push(b);
@@ -871,7 +871,17 @@ impl Sim {
     pub fn restore_contacts(&mut self, key: [BodyId; 2], mut history: impl Iterator<Item = (V3, V3, f32)>) {
         let [first, second] = key;
         if first == second {
-            self.body_mut(first).into_iter().for_each(|b| b.inner = history.by_ref().collect());
+            // The same ones may come from several places if the body has been divided before.
+            let mut known = BTreeSet::new();
+            let mut is_new = |(p, n, dist): &(V3, V3, f32)| {
+                let sign = if n.dot(V3::new(1.0, 0.1, 0.01)) < 0.0 { -1.0 } else { 1.0 };
+                let round = |v: V3, unit: f32| (v / unit).round().as_ivec3().to_array();
+                known.insert([round(*p + *n * (*dist * 0.5), 0.01), round(*n * sign, 0.05)])
+            };
+            let inner = history.by_ref().filter(|c| is_new(c)).collect();
+            if let Some(body) = self.body_mut(first) {
+                body.inner = inner;
+            }
         } else if first < second {
             self.pairs.insert(key, Pair::from_history(history));
         } else if let [Some(a), Some(b)] = key.map(|id| self.body(id)) {
@@ -959,7 +969,7 @@ impl Sim {
             let (shift, turn) = limited(shift, grab.orientation.map_or(D3::ZERO, turn), held);
             pulls.extend(self.assembly(grab.body).into_iter().map(|id| (id, shift, turn)));
         }
-        for mate in self.mates.iter().flatten().filter(|m| m.settling && m.is_active()) {
+        for mate in self.outer_mates().filter(|m| m.settling && m.is_active()) {
             let Some((shift, turn)) = self.mate_error(mate) else { continue };
             for (id, sign) in [(mate.bodies[0], -1.0), (mate.bodies[1], 1.0)] {
                 if let Some(body) = self.body(id).filter(|b| b.awake()) {
@@ -1087,7 +1097,7 @@ impl Sim {
             return;
         }
         let mut links: Vec<[BodyId; 2]> = vec![];
-        for [a, b] in self.mates.iter().flatten().map(|m| m.bodies) {
+        for [a, b] in self.outer_mates().map(|m| m.bodies) {
             // What is attached to the same fixed body is independent.
             if [a, b].iter().all(|&id| self.body(id).is_some_and(|b| !b.fixed)) {
                 links.extend([[a, b], [b, a]]);
@@ -1150,8 +1160,7 @@ impl Sim {
     fn disturb(&mut self) -> bool {
         let mut groups = vec![];
         // Friction does not hold the parts that are movable about each other.
-        let mates = self.mates.iter().flatten().filter(|m| !m.is_inner());
-        let mechanism: Vec<BodyId> = mates.flat_map(|m| m.bodies).collect();
+        let mechanism: Vec<BodyId> = self.outer_mates().flat_map(|m| m.bodies).collect();
         for (key, pair) in &self.pairs {
             let [Some(a), Some(b)] = key.map(|id| self.body(id)) else { continue };
             let force = pair.force - pair.rest_force;
@@ -1292,7 +1301,7 @@ impl Sim {
 
     /// The axes that the bodies share, in the frame of the first one.
     fn joints(&self, key: [BodyId; 2]) -> Vec<Joint> {
-        let coaxial = self.mates.iter().flatten().filter(|m| m.kind == MateKind::Coaxial && !m.settling);
+        let coaxial = self.outer_mates().filter(|m| m.kind == MateKind::Coaxial && !m.settling);
         let index =
             |m: &Mate| m.bodies.iter().position(|&b| b == key[0]).filter(|_| m.bodies.contains(&key[1]));
         coaxial.filter_map(|m| index(m).map(|i| Joint { point: m.points[i], axis: m.axes[i] })).collect()
@@ -1344,7 +1353,7 @@ impl Sim {
         let mut parent: Vec<u32> = (0..n as u32).collect();
         let awake = |id: BodyId| self.body(id).is_some_and(Body::awake);
         let touching = self.pairs.iter().filter(|(_, p)| !p.contacts.is_empty()).map(|(k, _)| *k);
-        for [a, b] in touching.chain(self.mates.iter().flatten().map(|m| m.bodies)) {
+        for [a, b] in touching.chain(self.outer_mates().map(|m| m.bodies)) {
             if awake(a) && awake(b) {
                 join(&mut parent, a, b);
             }

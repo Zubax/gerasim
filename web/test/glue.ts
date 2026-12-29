@@ -226,13 +226,23 @@ await run(4186, async (page) => {
   await page.keyboard.press("p");
   await expectBodies(2, "split");
   check((await mates()).startsWith("Parallel") && (await inner()) === 0, "it works again");
-  // Hiding one of the parts removes the highlight.
+  // Whatever is hidden is not highlighted.
+  const marks = () =>
+    page.evaluate(() => {
+      const all = [...(window as unknown as Exposed).gerasim.viewer.pieces.values()];
+      return all.flatMap((p) => p.group.children).filter((c) => "clippingPlanes" in c && c.children[0]?.renderOrder === 10).length;
+    });
   await page.locator("#mates .name").click();
-  check((await page.locator("#mates li.selected").count()) === 1, "the mate is highlighted");
-  await row(names[1]!).locator(".eye").click({ force: true });
+  check((await marks()) === 2, "the mate is highlighted");
+  const eye = row(names[1]!).locator(".eye");
+  await eye.click({ force: true });
   await page.waitForTimeout(100);
-  check((await page.locator("#mates li.selected").count()) === 0, "not on what is hidden");
-  await page.keyboard.press("Shift+H");
+  check((await marks()) === 1 && (await page.locator("#mates li.selected").count()) === 1, "but not on what is hidden");
+  await eye.click({ force: true });
+  await page.waitForTimeout(100);
+  check((await marks()) === 2, "it is back");
+  await page.keyboard.press("Escape");
+  check((await marks()) === 0, "it is gone");
 
   // What the user does while the bodies are being glued does not affect the wrong ones.
   await page.keyboard.press("Control+a");

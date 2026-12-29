@@ -59,6 +59,9 @@ let anchor: string | null = null;
 
 const list = byId("parts");
 
+/** How many of the pieces that something is glued to are listed. */
+const MAX_NAMES = 5;
+
 /** Makes the rows anew. */
 function build(): void {
   rows = new Map();
@@ -83,7 +86,8 @@ function build(): void {
     const kind = piece ? "body" : inside ? "inner" : "group";
     const { name } = source.tree[node]!;
     const mass = piece && el("span", { className: "mass" });
-    const others = piece?.body.pieces.filter((p) => p !== piece).map((p) => p.name) ?? [];
+    const others = piece?.body.pieces.slice(0, MAX_NAMES + 1).filter((p) => p !== piece).map((p) => p.name) ?? [];
+    if (piece && piece.body.pieces.length > MAX_NAMES + 1) others.push("…");
     // They are numbered if there are several of them.
     const number = piece && glued.length > 1 ? String(glued.indexOf(piece.body) + 1) : "";
     const glue = others.length > 0 && el("span", { className: "glue", title: `Glued to ${others.join(", ")}` }, icon("glue"), number);
@@ -124,7 +128,8 @@ function build(): void {
 function complete(items: Item[]): Item[] {
   const parts = partSet(items);
   const pieces = piecesOf(parts).filter((p) => p.parts.every((part) => parts.get(p.source)!.has(part)));
-  return [...items, ...pieces.flatMap((p) => itemsOf(p.body))];
+  const glued = new Set(pieces.map((p) => p.body).filter((b) => b.pieces.length > 1));
+  return [...items, ...[...glued].flatMap(itemsOf)];
 }
 
 /** Clicking a piece of a body that has been glued together selects all of it, and then only this one. */

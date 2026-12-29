@@ -159,7 +159,15 @@ const changing = new Set<Body>();
 export async function divideSelected(): Promise<void> {
   const chosen = chosenBodies().filter((b) => canDivide(b) && !changing.has(b));
   if (!chosen.length) return;
-  await change("split", chosen, checkpoint("world"), () => Promise.all(chosen.map(divide)));
+  const cancel = checkpoint("world");
+  let isChanged = false;
+  await change("split", chosen, () => isChanged || cancel(), async () => {
+    const results = await Promise.allSettled(chosen.map(divide));
+    isChanged = results.some((r) => r.status === "fulfilled");
+    const failure = results.find((r) => r.status === "rejected");
+    if (failure) throw failure.reason;
+    return results.map((r) => (r as PromiseFulfilledResult<Body[]>).value);
+  });
 }
 
 export const canJoin = (bodies = wholeBodies()) => bodies.length > 1;

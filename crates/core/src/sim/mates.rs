@@ -113,6 +113,11 @@ impl Sim {
         Ok(self.mates.len() as MateId - 1)
     }
 
+    /// The ones between different bodies.
+    pub(super) fn outer_mates(&self) -> impl Iterator<Item = &Mate> {
+        self.mates.iter().flatten().filter(|m| !m.is_inner())
+    }
+
     /// Turns one of the mated bodies over.
     pub fn flip_mate(&mut self, id: MateId) {
         self.change_mate(id, |m| m.axes[1] = -m.axes[1]);
@@ -152,7 +157,12 @@ impl Sim {
                 if either && !new {
                     continue;
                 }
-                self.mates.iter_mut().flatten().chain([&mut *mate]).for_each(|m| m.permit_either(either));
+                self.mates
+                    .iter_mut()
+                    .flatten()
+                    .filter(|m| !m.is_inner())
+                    .chain([&mut *mate])
+                    .for_each(|m| m.permit_either(either));
                 let Some(other) = self.find_placement(mate, new, !raise).filter(settled) else { continue };
                 if raise {
                     raised = self.raise(mate, &other.1);
@@ -197,7 +207,7 @@ impl Sim {
         let is_loose = |id: BodyId| self.body(id).is_some_and(Body::dynamic);
         let anchored =
             |m: &Mate| m.bodies.iter().any(|b| all.contains(b)) && !m.bodies.iter().all(|&b| is_loose(b));
-        if !all.iter().all(|&id| is_loose(id)) || self.mates.iter().flatten().any(anchored) {
+        if !all.iter().all(|&id| is_loose(id)) || self.outer_mates().any(anchored) {
             return None;
         }
         let shift = D3::Z * height;
@@ -291,7 +301,7 @@ impl Sim {
     /// Whether the existing mates of the displaced bodies hold.
     fn permits(&self, placement: &Placement) -> bool {
         let affected = |m: &&Mate| m.bodies.iter().any(|b| placement.members.contains(b));
-        self.mates.iter().flatten().filter(affected).all(|m| self.holds(m, placement))
+        self.outer_mates().filter(affected).all(|m| self.holds(m, placement))
     }
 
     /// The nearest place where the mate holds.
@@ -332,7 +342,7 @@ impl Sim {
         let body = self.body(id).filter(|b| b.dynamic())?;
         let relevant = |m: &&Mate| m.bodies.contains(&id);
         let mates: Vec<_> =
-            self.mates.iter().flatten().filter(relevant).chain([mate]).map(|m| (m, self.place(m))).collect();
+            self.outer_mates().filter(relevant).chain([mate]).map(|m| (m, self.place(m))).collect();
         // The lengths are normalized to the size of the body.
         let scale = body.radius.max(1.0e-3);
         let com = start.0 + start.1 * body.com;
@@ -445,7 +455,7 @@ impl Sim {
         let free = |b: BodyId| self.body(b).is_some_and(Body::dynamic);
         let anchored =
             |m: &Mate| m.bodies.iter().any(|b| members.contains(b)) && !m.bodies.iter().all(|&b| free(b));
-        let possible = free(id) && !members.contains(&other) && !self.mates.iter().flatten().any(anchored);
+        let possible = free(id) && !members.contains(&other) && !self.outer_mates().any(anchored);
         possible.then_some(members)
     }
 
