@@ -318,9 +318,8 @@ impl World {
         DMat4::from_rotation_translation(turn, shift).to_cols_array().to_vec()
     }
 
-    /// The parts added so far are going to be one of the bodies made by `regroup` instead of the given ones. They have to be
-    /// given in the frame of the first one, see `relation`. The densities
-    /// are given for every part, kg/m^3.
+    /// The parts added so far are going to be one of the bodies made by `regroup` instead of the given ones. They have to
+    /// be given in the frame of the first one, see `relation`. The densities are given for every part, kg/m^3.
     pub fn end_group(&mut self, sources: &[u32], densities: &[f64], fixed: bool) {
         let parts = std::mem::take(&mut self.parts);
         self.groups.push(Group { sources: sources.to_vec(), parts, densities: densities.to_vec(), fixed });

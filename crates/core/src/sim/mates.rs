@@ -133,7 +133,7 @@ impl Sim {
         if let Some(mut mate) = self.mates.get_mut(id as usize).and_then(Option::take) {
             change(&mut mate);
             if mate.is_inner() {
-                mate.settling = true;
+                (mate.settling, mate.elapsed) = (true, 0.0);
             } else {
                 self.attach(&mut mate, false);
                 self.reconsider(mate.bodies);

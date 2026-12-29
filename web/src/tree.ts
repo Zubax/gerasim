@@ -18,6 +18,7 @@ import {
   type Body,
   type Item,
   type Piece,
+  bodiesOf,
   canDivide,
   descendants,
   selectedAncestors,
@@ -218,7 +219,7 @@ function updateProperties(): void {
     shown = key;
     massFields = null;
     const [first] = selection.values();
-    const isOne = whole.length === 1 && whole[0]!.pieces.length === selection.size;
+    const isOne = whole.length === 1 && bodiesOf(parts).length === 1;
     const names = isOne ? whole[0]!.pieces.map((p) => p.name).join(" + ") : `${selection.size} selected`;
     const title = selection.size === 1 ? first!.source.tree[first!.node]!.name : names;
     const content: HTMLElement[] = [el("h2", { title }, title)];
@@ -230,7 +231,7 @@ function updateProperties(): void {
     if (whole.length) {
       const fix = iconButton("pin", "Fix", "Fix (L)", toggleFixed);
       fix.ariaPressed = String(whole.every((b) => b.fixed));
-      const glue = canJoin(whole) && iconButton("glue", "Glue", "Make one body of the selected ones (Shift+G)", () => void joinSelected());
+      const glue = canJoin() && iconButton("glue", "Glue", "Make one body of the selected ones (Shift+G)", () => void joinSelected());
       const split = whole.some(canDivide) && iconButton("split", "Split", "Split what is glued, or into components (P)", () => void divideSelected());
       content.push(el("div", { className: "actions" }, fix, glue, split, iconButton("remove", "Remove", "Remove (Del)", removeSelected)));
     }

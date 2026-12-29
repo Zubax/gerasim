@@ -78,7 +78,7 @@ export function openMenu(x: number, y: number): void {
   menu.append(item("Fit", "F", () => fit()));
   if (whole.length) {
     menu.append(line());
-    if (canJoin(whole)) menu.append(item("Glue", "Shift+G", () => void joinSelected()));
+    if (canJoin()) menu.append(item("Glue", "Shift+G", () => void joinSelected()));
     if (whole.some(canDivide)) menu.append(item("Split", "P", () => void divideSelected()));
     if (areAllWhole(parts)) menu.append(item("Material…", "", () => document.querySelector<HTMLElement>("#properties .material input")?.focus()));
     menu.append(item(whole.every((b) => b.fixed) ? "Unfix" : "Fix", "L", () => toggleFixed()), item("Remove", "Del", removeSelected));

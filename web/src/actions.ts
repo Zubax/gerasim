@@ -2,6 +2,7 @@
 
 import {
   type Body,
+  type Item,
   type PartSet,
   type Piece,
   allParts,
@@ -170,13 +171,14 @@ export async function divideSelected(): Promise<void> {
   });
 }
 
-export const canJoin = (bodies = wholeBodies()) => bodies.length > 1;
+/** It does not matter if only something inside of the bodies is selected. */
+export const canJoin = () => bodiesOf(current()).length > 1;
 
 /** Makes one body of the selected ones. */
 export async function joinSelected(): Promise<void> {
-  const chosen = chosenBodies();
+  const chosen = bodiesOf(current());
   if (chosen.some((b) => changing.has(b))) return;
-  if (!canJoin(chosen)) return void (selection.size && toast("Select several bodies to glue: Ctrl+click", "info"));
+  if (!canJoin()) return void (selection.size && toast("Select several bodies to glue: Ctrl+click", "info"));
   let cancel = () => {};
   const prepare = () => (cancel = checkpoint("world", { inTask: true }));
   await change("glue", chosen, () => cancel(), async () => [await join(chosen, prepare)]);
@@ -186,12 +188,13 @@ export async function joinSelected(): Promise<void> {
 async function change(name: string, chosen: Body[], cancel: () => void, replace: () => Promise<Body[][]>): Promise<void> {
   chosen.forEach((b) => changing.add(b));
   try {
+    // What is selected in these bodies.
+    const isIn = (item: Item) => bodiesOf(partSet([item])).every((b) => chosen.includes(b));
+    const keys = [...selection].filter(([, item]) => isIn(item)).map(([key]) => key);
     const added = (await replace()).flat();
     // The user may have selected something else in the meantime.
-    const keys = chosen.map((body) => itemsOf(body).map(keyOf));
-    const isSelected = keys.map((own) => own.every((key) => selection.has(key)));
-    if (isSelected.every(Boolean)) {
-      keys.flat().forEach((key) => selection.delete(key));
+    if (keys.every((key) => selection.has(key))) {
+      keys.forEach((key) => selection.delete(key));
       for (const item of added.flatMap(itemsOf)) selection.set(keyOf(item), item);
     }
     refresh();

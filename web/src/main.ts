@@ -19,6 +19,7 @@ import {
   type Item,
   type Piece,
   bodies,
+  bodiesOf,
   canDivide,
   hideActive,
   itemsOf,
@@ -30,7 +31,6 @@ import {
   select,
   selection,
   stateChanged,
-  toggle,
   viewer,
 } from "./app.ts";
 import { addCut, skipHandle } from "./cuts.ts";
@@ -196,7 +196,11 @@ function setUpPointer(): void {
       if (!add) return choose(picked ? drill(picked.piece, picked.part) : [], picked?.piece);
       if (!picked) return;
       numPicked++;
-      toggle(itemsOf(picked.piece.body));
+      // Whatever is selected inside of a body is extended to the whole of it.
+      const { body } = picked.piece;
+      const [whole, chosen] = [wholeBodies(), bodiesOf(partSet(selection.values()))];
+      const kept = chosen.filter((b) => b !== body);
+      select((whole.includes(body) ? kept : [...kept, body]).flatMap(itemsOf));
     });
   };
   navigation.onMenu = (x, y) => {
@@ -421,7 +425,7 @@ window.addEventListener("beforeunload", (e) => bodies.size > 0 && e.preventDefau
 
 stateChanged.connect(() => {
   const whole = wholeBodies();
-  byId<HTMLButtonElement>("glue").disabled = !canJoin(whole);
+  byId<HTMLButtonElement>("glue").disabled = !canJoin();
   byId<HTMLButtonElement>("split").disabled = !whole.some(canDivide);
 });
 

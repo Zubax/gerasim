@@ -244,6 +244,20 @@ await run(4186, async (page) => {
   await page.keyboard.press("Escape");
   check((await marks()) === 0, "it is gone");
 
+  // If only something inside of a body is selected, adding another body extends this to the whole of it.
+  const [large, small] = [await top(0), await top(1)];
+  const selected = () => page.locator(`${BODY}.selected`).count();
+  for (let k = 0; k < 2; k++) {
+    await page.mouse.click(...large);
+    await page.waitForTimeout(300);
+  }
+  check((await selected()) === 1, "one piece is selected");
+  await page.keyboard.down("Control");
+  await page.mouse.click(...small);
+  await page.keyboard.up("Control");
+  await page.waitForTimeout(300);
+  check((await selected()) === 3 && (await page.isEnabled("#glue")), "both bodies are selected");
+
   // What the user does while the bodies are being glued does not affect the wrong ones.
   await page.keyboard.press("Control+a");
   const busy = await page.evaluate(async (name) => {
