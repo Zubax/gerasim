@@ -3,8 +3,11 @@
 mod heap;
 
 use gerasim_core::geom::{CollisionMesh, D3, Part, V3};
+use gerasim_core::mesh;
 use gerasim_core::sim::{Feature, Group, Mass, MateKind, RATE, Sim, State};
-use gerasim_core::step::Model;
+use gerasim_core::step::{Model, Node};
+use gerasim_core::stl::Stl;
+use gerasim_core::threemf;
 use glam::{DMat4, DQuat};
 use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,19 @@ struct NodeInfo<'a> {
     items: &'a [u32],
     colors: &'a [(u32, [f32; 4])],
     face_colors: &'a [(u32, u32, [f32; 4])],
+}
+
+impl<'a> NodeInfo<'a> {
+    fn new(n: &'a Node) -> Self {
+        Self {
+            name: &n.name,
+            parent: n.parent,
+            placement: n.placement.to_cols_array(),
+            items: &n.items,
+            colors: &n.colors,
+            face_colors: &n.face_colors,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -105,18 +121,7 @@ impl StepFile {
         let m = &self.model;
         let (lo, hi) = m.extent();
         let info = ModelInfo {
-            nodes: m
-                .nodes
-                .iter()
-                .map(|n| NodeInfo {
-                    name: &n.name,
-                    parent: n.parent,
-                    placement: n.placement.to_cols_array(),
-                    items: &n.items,
-                    colors: &n.colors,
-                    face_colors: &n.face_colors,
-                })
-                .collect(),
+            nodes: m.nodes.iter().map(NodeInfo::new).collect(),
             items: m
                 .items
                 .iter()
@@ -144,6 +149,95 @@ impl StepFile {
     /// Makes a self-contained STEP file out of the items of a chunk.
     pub fn extract(&self, items: &[u32]) -> Vec<u8> {
         self.model.extract(items)
+    }
+}
+
+/// An STL or a 3MF file.
+#[wasm_bindgen]
+pub struct MeshFile {
+    /// It has no units, so the model may have to be built again.
+    stl: Option<Stl>,
+    model: mesh::Model,
+}
+
+/// See `ItemMesh` in `model.ts`.
+#[wasm_bindgen(getter_with_clone)]
+pub struct FaceMesh {
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    pub indices: Vec<u32>,
+    #[wasm_bindgen(js_name = faceStarts)]
+    pub face_starts: Vec<u32>,
+}
+
+#[wasm_bindgen]
+impl MeshFile {
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: &[u8], is_stl: bool) -> Result<MeshFile, JsError> {
+        let stl = is_stl.then(|| Stl::parse(data)).transpose().map_err(|e| JsError::new(&e))?;
+        let model = match &stl {
+            Some(stl) => stl.model(stl.suggested_scale()),
+            None => threemf::parse(data).map_err(|e| JsError::new(&e))?,
+        };
+        Ok(Self { stl, model })
+    }
+
+    /// Number of millimeters in a unit that has been assumed if it is not defined by the file.
+    pub fn suggested_scale(&self) -> Option<f64> {
+        self.stl.as_ref().map(|s| s.suggested_scale())
+    }
+
+    /// Changes the number of millimeters in a unit if it is not defined by the file.
+    pub fn rescale(&mut self, scale: f64) {
+        if let Some(stl) = &self.stl {
+            self.model = stl.model(scale);
+        }
+    }
+
+    /// Number of shapes that were supposed to be subtracted from the others.
+    pub fn num_negative(&self) -> u32 {
+        self.model.num_negative
+    }
+
+    /// Whether the end of the file is missing.
+    pub fn is_truncated(&self) -> bool {
+        self.stl.as_ref().is_some_and(|s| s.is_truncated)
+    }
+
+    /// Same as that of a STEP file.
+    pub fn info(&self) -> Result<String, JsError> {
+        let m = &self.model;
+        let (lo, hi) = m.extent();
+        let info = ModelInfo {
+            nodes: m.nodes.iter().map(NodeInfo::new).collect(),
+            items: m
+                .items
+                .iter()
+                .map(|i| ItemInfo {
+                    name: "",
+                    solid: i.closed,
+                    shapes: 1,
+                    faces: i.surfaces.len() as u32,
+                    color: None,
+                    face_colors: &i.face_colors,
+                    probe: None,
+                    detail: false,
+                })
+                .collect(),
+            chunks: &[],
+            hosts: vec![],
+            lo: lo.to_array(),
+            hi: hi.to_array(),
+            tolerance: m.deviation(),
+            detail_thickness: 0.0,
+        };
+        Ok(serde_json::to_string(&info)?)
+    }
+
+    pub fn mesh(&self, item: u32) -> FaceMesh {
+        let mesh::Mesh { positions, normals, indices, face_starts } =
+            self.model.items[item as usize].mesh.clone();
+        FaceMesh { positions, normals, indices, face_starts }
     }
 }
 

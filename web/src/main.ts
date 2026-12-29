@@ -438,7 +438,7 @@ export async function start(): Promise<void> {
   setUpFiles();
   setUpButtons();
   setUpDivider();
-  byId("empty").firstElementChild!.textContent = "Drop STEP files here";
+  byId("empty").firstElementChild!.textContent = "Drop STEP, STL, or 3MF files here";
   byId("toolbar").inert = false;
   document.body.dataset["ready"] = "true";
 }

@@ -1,5 +1,5 @@
-// Imports one STEP file: reads its structure, distributes the tessellation over the kernel workers, and
-// assembles the results into bodies.
+// Imports one file: reads its structure, distributes the tessellation over the kernel workers unless there are only
+// triangles in it already, and assembles the results into bodies.
 
 import { borders } from "../features.ts";
 import { explain, loadModule, workerError } from "../loading.ts";
@@ -7,7 +7,7 @@ import type { MeshOptions } from "../kernel.ts";
 import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type NodeInfo, type Vec3 } from "../model.ts";
 import type { BodyPlan, Extent, ImportEvent, ImportRequest, PartRef, RenderMesh, Split, TreeNode } from "../protocol.ts";
 import { RANGE_SIZE } from "../render.ts";
-import init, { StepFile } from "../wasm/gerasim_wasm.js";
+import init, { MeshFile, StepFile } from "../wasm/gerasim_wasm.js";
 import moduleUrl from "../wasm/gerasim_wasm_bg.wasm?url";
 import type { KernelInit, KernelJob, KernelReply } from "./kernel.ts";
 
@@ -16,7 +16,11 @@ const DEFAULT_COLOR: Color = [0.72, 0.74, 0.77, 1];
 const DETAIL_PORTION = 400_000;
 
 const { promise: kernelModule, resolve: setKernel } = Promise.withResolvers<WebAssembly.Module>();
+/** One of these is defined. */
 let file: StepFile;
+let triangles: MeshFile | undefined;
+/** Millimeters in a unit of the file if it does not tell what they are. */
+let scale: number | undefined;
 /** Name of the file without the extension. */
 let fileName: string;
 let model: ModelInfo;
@@ -43,12 +47,21 @@ addEventListener("message", ({ data }: MessageEvent<ImportRequest>) => {
   else if (data.type === "kernel") setKernel(data.module);
   else if (data.type === "yield") maxWorkers = Math.min(maxWorkers, MAX_WORKERS_YIELDING);
   else if (data.type === "classify") classify(data.detailThickness);
+  else if (data.type === "scale") rescale(data.scale);
   else (data.type === "open" ? open(data) : build(data)).catch(fail);
 });
 
 async function open(request: ImportRequest & { type: "open" }): Promise<void> {
   fileName = request.file.name.replace(/\.[^.]*$/, "");
   const [text] = await Promise.all([request.file.arrayBuffer(), loadModule(moduleUrl).then((module) => init({ module_or_path: module }))]);
+  if (request.format !== "step") {
+    triangles = new MeshFile(new Uint8Array(text), request.format === "stl");
+    isTruncated = triangles.is_truncated();
+    scale = triangles.suggested_scale();
+    model = readModel();
+    summarize();
+    return;
+  }
   // It is the last line of the file.
   const isStep = new TextDecoder("latin1").decode(text.slice(0, 1000)).includes("ISO-10303-21");
   const end = new TextDecoder("latin1").decode(text.slice(-1000));
@@ -71,12 +84,21 @@ function summarize(): void {
       components: groups(assembly, "components").length,
       solids: groups(assembly, "solids").length,
       faces: items.reduce((n, item) => n + (item.detail ? 0 : item.faces), 0),
+      scale,
       single: items.length < 2,
       tolerance: model.tolerance,
       detailThickness: model.detailThickness,
       size: model.hi.map((h, k) => h - model.lo[k]!) as Vec3,
     },
   });
+}
+
+/** Changes the number of millimeters in a unit of a file that does not define it. */
+function rescale(value: number): void {
+  scale = value;
+  triangles!.rescale(scale);
+  model = readModel();
+  summarize();
 }
 
 /** Changes the thickness of the layers that do not collide. */
@@ -92,13 +114,13 @@ function classify(detailThickness: number): void {
 }
 
 function readModel(): ModelInfo {
-  const info: ModelInfo = JSON.parse(file.info());
+  const info: ModelInfo = JSON.parse((triangles ?? file).info());
   // The user is going to see this many digits.
   return { ...info, tolerance: Number(info.tolerance.toPrecision(2)) };
 }
 
-async function build({ split, tolerance, detailThickness }: ImportRequest & { type: "build" }): Promise<void> {
-  await permission;
+/** Tessellates everything that collides. */
+async function tessellate(tolerance: number, detailThickness: number): Promise<Run> {
   classify(detailThickness);
   if (!run || run.tolerance !== tolerance) {
     run?.stop();
@@ -106,11 +128,28 @@ async function build({ split, tolerance, detailThickness }: ImportRequest & { ty
   }
   await run.primary;
   await promoteDetached(run);
-  const meshes = run.meshes;
+  return run;
+}
+
+function readMeshes(file: MeshFile): Map<number, ItemMesh> {
+  return new Map(
+    model.items.map(({ faces }, i) => {
+      const mesh = file.mesh(i);
+      const { positions, normals, indices, faceStarts } = mesh;
+      mesh.free();
+      return [i, { positions, normals, indices, faceStarts, faceIds: Uint32Array.from({ length: faces }, (_, k) => k) }];
+    }),
+  );
+}
+
+async function build(request: ImportRequest & { type: "build" }): Promise<void> {
+  await permission;
+  const run = triangles ? null : await tessellate(request.tolerance, request.detailThickness);
+  const meshes = run?.meshes ?? readMeshes(triangles!);
   const assembly = readAssembly((item) => meshes.has(item));
   const { members } = assembly;
   const render = (parts: number[]) => merge(parts.map((part) => ({ ...members[part]!, part })), meshes, true);
-  const bodies: BodyPlan[] = groups(assembly, split).map((parts) => ({ parts, render: render(parts) }));
+  const bodies: BodyPlan[] = groups(assembly, request.split).map((parts) => ({ parts, render: render(parts) }));
   const parts = members.map(({ item, node }): PartRef => ({
     item,
     surface: !model.items[item]!.solid,
@@ -122,11 +161,17 @@ async function build({ split, tolerance, detailThickness }: ImportRequest & { ty
   const incomplete = [...items].filter(([i, mesh]) => mesh.faceIds.length < model.items[i]!.faces).length;
   if (items.size === 0) throw new Error("no solids could be imported");
   const buffers = bodies.flatMap((b) => transferables(b.render));
+  const { tolerance, detailThickness } = triangles ? model : request;
   const source = { name: fileName, items, parts, tree: assembly.tree, tolerance, detailThickness };
-  send({ type: "bodies", source, bodies, extent: extent(bodies), failed, incomplete, isTruncated }, buffers);
+  // The surfaces in the other files are probably there on purpose.
+  const open = triangles ? model.items.filter((i) => !i.solid).length : 0;
+  const negative = triangles?.num_negative() ?? 0;
+  send({ type: "bodies", source, bodies, extent: extent(bodies), failed, incomplete, open, negative, isTruncated }, buffers);
 
-  await sendDetails(run, bodies, members);
-  run.stop();
+  if (run) {
+    await sendDetails(run, bodies, members);
+    run.stop();
+  }
   send({ type: "done" });
 }
 

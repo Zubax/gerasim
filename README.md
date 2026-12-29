@@ -1,6 +1,6 @@
 # Zubax Gerasim
 
-A playground for solid parts that runs in the browser: drop STEP models into the page, and they become
+A playground for solid parts that runs in the browser: drop STEP, STL, or 3MF models into the page, and they become
 rigid bodies that fall, collide, and can be picked up, moved, and mated. It is meant for quick questions
 like "does this part fit into that one", "how does this assembly move", and "how thick is this wall".
 
@@ -74,11 +74,18 @@ deviation of curved surfaces, and the thickness below which solids that lie on o
 displayed but do not collide and are not counted in the mass. The former is suggested based on the size of the
 model, and both of them are larger for complex ones.
 
+STL and 3MF files consist of triangles, so there is nothing to tessellate. Flat, cylindrical, and conical faces are
+recognized in them, so that they can be mated and measured as usual; the rest of the surface is only good for collisions.
+This works well for what has been exported from a CAD, but not for scans. The round faces remain as rough as they are in
+the file. Every separate piece is a solid of its own. Small holes in the surfaces are closed, and what is still open
+becomes a thin sheet. STL files have no units, so choose them in the dialog. Slicers may add their own data to 3MF files:
+names of the parts are used, modifiers are left out, and so are negative volumes, which are not subtracted.
+
 *Undo* brings back how everything was before the last change, including the positions of the parts if the change could
 affect them.
 
 *Save* writes the whole scene into a `.gerasim` file: the parts with their meshes, positions, and masses, the
-mates, the cuts, the measurements, and the view. *Open* restores it without the original STEP files. The format
+mates, the cuts, the measurements, and the view. *Open* restores it without the original files. The format
 changes along with the application, and files saved by incompatible versions are rejected.
 
 ## How it works
@@ -86,6 +93,8 @@ changes along with the application, and files saved by incompatible versions are
 | Where | What |
 | --- | --- |
 | `crates/core/src/step.rs` | Reads the structure, the colors, and the extents from the STEP text and cuts it into small files. |
+| `crates/core/src/stl.rs`, `threemf.rs`, `zip.rs` | Read the files that consist of triangles. |
+| `crates/core/src/mesh.rs`, `surfaces.rs` | Divide the triangles into solids and recognize flat and round faces. |
 | `crates/core/src/geom.rs` | Collision meshes with the convex edges and vertex cones, bounding volumes, mass properties. |
 | `crates/core/src/contact.rs` | Contacts between arbitrary polyhedra. |
 | `crates/core/src/solver.rs` | Implicit velocity solver. |
@@ -94,7 +103,7 @@ changes along with the application, and files saved by incompatible versions are
 | `crates/core/src/sim/mates.rs` | Mates: placement of the bodies, and the constraints. |
 | `crates/core/src/shapes.rs` | Simple shapes for the tests. |
 | `crates/wasm` | JavaScript bindings. |
-| `web/src/workers/import.ts` | Import of one file, distributed over a pool of CAD kernels. |
+| `web/src/workers/import.ts` | Import of one file; the tessellation is distributed over a pool of CAD kernels. |
 | `web/src/workers/kernel.ts`, `web/src/kernel.ts` | One of these kernels: its worker and the tessellation as such. |
 | `web/src/workers/physics.ts`, `web/src/physics.ts` | Real-time loop, which publishes the poses through shared memory, and its client. |
 | `web/src/workers/helper.ts`, `web/src/loading.ts` | Additional threads of the simulation; loading of WebAssembly, and what to tell the user about errors. |
@@ -162,11 +171,13 @@ Units are millimeters, grams, and seconds; Z is up.
     cargo run --release --example stress                  # random scenes, run it after changing the contacts
     cd web
     npm run shapes                                        # simple shapes made by the CAD kernel, in Node
+    npm run meshes                                        # solids and faces in STL and 3MF files, in Node
     npm run models -- a.step b.step                       # import and physics on real models, in Node
     npm run e2e -- [a.step b.step]                        # the built application in Chrome
     npm run inspect                                       # the same for the tree, cuts, and measurements
     npm run masses                                        # the same for the masses and the materials
     npm run glue                                          # the same for gluing and splitting
+    npm run imports                                       # the same for STL and 3MF files
     npm run faults                                        # what the user is told if something is wrong
     npm run split -- a.step solids                        # speed of an assembly divided into loose bodies
 

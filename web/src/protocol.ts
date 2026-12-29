@@ -69,6 +69,8 @@ export interface Summary {
   solids: number;
   /** Number of faces that collide. */
   faces: number;
+  /** Millimeters in a unit of the file if it does not tell what they are. */
+  scale: number | undefined;
   /** There is nothing to divide. */
   single: boolean;
   tolerance: number;
@@ -76,8 +78,10 @@ export interface Summary {
   size: Vec3;
 }
 
+export type Format = "step" | "stl" | "3mf";
+
 export type ImportRequest =
-  | { type: "open"; file: File }
+  | { type: "open"; file: File; format: Format }
   /** It may take a while to download. */
   | { type: "kernel"; module: WebAssembly.Module }
   /** The tessellation may start. */
@@ -86,6 +90,8 @@ export type ImportRequest =
   | { type: "yield" }
   /** Changes which items collide; a new summary follows. */
   | { type: "classify"; detailThickness: number }
+  /** Changes the number of millimeters in a unit of a file that has no units; a new summary follows. */
+  | { type: "scale"; scale: number }
   | { type: "build"; split: Split; tolerance: number; detailThickness: number };
 
 export type ImportEvent =
@@ -100,6 +106,10 @@ export type ImportEvent =
       failed: number;
       /** Number of items that lack some of their faces, so their mass and collisions may be wrong. */
       incomplete: number;
+      /** Number of shapes that were supposed to be subtracted from the others. */
+      negative: number;
+      /** Number of items that do not enclose any volume although they are supposed to. */
+      open: number;
       /** The end of the file is missing. */
       isTruncated: boolean;
     }

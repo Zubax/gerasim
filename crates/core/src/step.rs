@@ -512,7 +512,7 @@ pub struct Node {
     /// Same for the individual faces: the item, the index of the face, and the color. The last one takes precedence.
     pub face_colors: Vec<(u32, u32, Color)>,
     /// `NEXT_ASSEMBLY_USAGE_OCCURRENCE` that it has been made of.
-    occurrence: Option<Id>,
+    pub(crate) occurrence: Option<Id>,
 }
 
 /// Possible default thicknesses of the details, mm. The first one is used unless the model is complex.

@@ -1,7 +1,7 @@
 // The dialog that asks how to import a file.
 
 import { materialField } from "./picker.ts";
-import type { MassSpec, Split, Summary } from "./protocol.ts";
+import type { Format, MassSpec, Split, Summary } from "./protocol.ts";
 import { el, toast } from "./ui.ts";
 
 /** The simulation is not going to keep up with the real time if a model is divided and there are more of these. */
@@ -14,11 +14,26 @@ export interface ImportChoice {
   detailThickness: number;
 }
 
+/** Millimeters per unit. */
+const UNITS: [string, number][] = [
+  ["mm", 1],
+  ["cm", 10],
+  ["m", 1000],
+  ["in", 25.4],
+];
+
+interface Handlers {
+  /** The thickness of the details has been changed. */
+  classify: (thickness: number) => void;
+  /** The unit has been changed. */
+  rescale: (scale: number) => void;
+}
+
 /**
- * Asks how to import a file. The summary may arrive later than the dialog is shown, and it is updated when
- * the thickness of the details is changed.
+ * Asks how to import a file. The summary may arrive later than the dialog is shown, and it is updated when something
+ * that it depends on is changed.
  */
-export function importDialog(name: string, onThickness: (value: number) => void) {
+export function importDialog(name: string, format: Format, { classify, rescale }: Handlers) {
   const radio = (group: string, value: string, label: string, checked = false) => {
     const input = el("input", { type: "radio", name: group, value, checked });
     return { input, label: el("label", { className: "option" }, input, el("span", null, label)) };
@@ -45,6 +60,7 @@ export function importDialog(name: string, onThickness: (value: number) => void)
   const solids = radio("split", "solids", "Per solid");
   const tolerance = number(0.01, "mm");
   const thickness = number(0.1, "mm");
+  const units = UNITS.map(([name, scale]) => ({ scale, ...radio("unit", name, name, scale === 1) }));
   const facts = el("p", { className: "facts" }, "Loading…");
   const accept = el("button", { type: "submit", className: "primary", disabled: true }, "Import");
   const cancel = el("button", { type: "button" }, "Cancel");
@@ -62,9 +78,14 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       el("div", { className: "row" }, byMass.label, mass.field),
     ),
     el("fieldset", null, el("legend", null, "Bodies"), whole.label, components.label, solids.label),
+    // The coordinates in the files of this kind are plain numbers.
+    ...(format === "stl"
+      ? [el("fieldset", null, el("legend", null, "Units"), el("div", { className: "row units" }, ...units.map((u) => u.label)))]
+      : []),
     el(
       "fieldset",
-      null,
+      // There is nothing to choose if there are only triangles.
+      { hidden: format !== "step" },
       el("legend", null, "Accuracy"),
       el(
         "label",
@@ -93,10 +114,12 @@ export function importDialog(name: string, onThickness: (value: number) => void)
   };
   form.onchange = sync;
   thickness.input.addEventListener("change", () => {
-    if (thickness.input.valueAsNumber >= 0) onThickness(thickness.input.valueAsNumber);
+    if (thickness.input.valueAsNumber >= 0) classify(thickness.input.valueAsNumber);
   });
-  // The suggested values are not known yet.
-  tolerance.input.disabled = thickness.input.disabled = true;
+  for (const { input, scale } of units) input.onchange = () => rescale(scale);
+  // The suggested values are not known yet, and there is nothing to change.
+  const early = [tolerance, thickness, ...units].map((field) => field.input);
+  early.forEach((input) => (input.disabled = true));
   let toleranceEdited = false;
   tolerance.input.addEventListener("input", () => (toleranceEdited = true));
   sync();
@@ -114,8 +137,9 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       const total = byMass.input.checked;
       const value = (total ? mass : density).input.valueAsNumber;
       const deviation = tolerance.input.valueAsNumber;
-      if (!(value > 0 && deviation > 0 && thickness.input.valueAsNumber >= 0)) {
-        toast("Mass and tolerance must be positive");
+      const isAccurate = format !== "step" || (deviation > 0 && thickness.input.valueAsNumber >= 0);
+      if (!(value > 0 && isAccurate)) {
+        toast(isAccurate ? "Mass must be positive" : "Tolerance must be positive");
         return;
       }
       const split = solids.input.checked ? "solids" : components.input.checked ? "components" : "whole";
@@ -142,8 +166,10 @@ export function importDialog(name: string, onThickness: (value: number) => void)
       components.input.disabled = solids.input.disabled = s.single;
       if (!toleranceEdited) tolerance.input.valueAsNumber = s.tolerance;
       if (!accept.disabled) return; // This is an update.
+      const unit = units.find((u) => u.scale === s.scale);
+      if (unit) unit.input.checked = true;
       thickness.input.valueAsNumber = s.detailThickness;
-      tolerance.input.disabled = thickness.input.disabled = false;
+      early.forEach((input) => (input.disabled = false));
       accept.disabled = false;
       // The user may be typing already.
       if (!document.activeElement?.matches("input:not([type=radio])")) accept.focus();

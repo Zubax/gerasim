@@ -3,7 +3,7 @@
 export type Color = [number, number, number, number];
 export type Vec3 = [number, number, number];
 
-/** Structure of a STEP file as reported by the simulation core. */
+/** Structure of a file as reported by the simulation core. */
 export interface ModelInfo {
   nodes: NodeInfo[];
   items: ItemInfo[];
@@ -66,7 +66,7 @@ export interface ItemMesh {
   indices: Uint32Array;
   /** Index of the first triangle of each face, followed by the total number of triangles. */
   faceStarts: Uint32Array;
-  /** Indices of the faces in the STEP file, in the order of `faceStarts`. */
+  /** Indices of the faces in the file, in the order of `faceStarts`. */
   faceIds: Uint32Array;
 }
 
@@ -82,7 +82,7 @@ export function faceOfTriangle(mesh: ItemMesh, triangle: number): number {
   return lo;
 }
 
-/** Recovers the parameters from the mesh of a face, whose vertices are exactly on the surface. */
+/** Recovers the parameters from the mesh of a face, whose vertices are on the surface, and the normals are exact. */
 export function fitSurface(mesh: ItemMesh, face: number): Surface {
   const [begin, end] = [mesh.faceStarts[face]! * 3, mesh.faceStarts[face + 1]! * 3];
   const vertices = regularVertices(mesh, begin, end);
@@ -113,8 +113,9 @@ export function fitSurface(mesh: ItemMesh, face: number): Surface {
     const origin = fitAxis(vertices.map(point), vertices.map(normal), direction);
     if (!origin) continue;
     const radii = vertices.map((i) => Math.hypot(...cross(subtract(point(i), origin), direction)));
-    const radius = radii.reduce((sum, r) => sum + r, 0) / radii.length;
-    const isCylinder = radii.every((r) => Math.abs(r - radius) < 1e-3 + 1e-5 * radius);
+    const radius = Math.max(...radii);
+    // If the mesh has not been made by the CAD kernel, then some of the vertices may be in the middle of a chord.
+    const isCylinder = Math.abs(slope) < 1e-5 || radii.every((r) => radius - r < 2e-3 + 2e-5 * radius);
     return { kind: "axis", point: origin, direction, ...(isCylinder && { radius }) };
   }
   return other;

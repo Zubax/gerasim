@@ -1,4 +1,4 @@
-// Turns STEP files into bodies.
+// Turns files with models into bodies.
 
 import kernelUrl from "occt-wasm/dist/occt-wasm.wasm?url";
 import { type Source, addBody, addDetails, addSource, bodies, inOrder, physics, structureChanged, viewer } from "./app.ts";
@@ -7,11 +7,16 @@ import { checkpoint } from "./history.ts";
 import { loadModule, workerError } from "./loading.ts";
 import { isPaused, updatePoses } from "./playback.ts";
 import { IDENTITY } from "./model.ts";
-import type { ImportEvent, ImportRequest } from "./protocol.ts";
+import type { Format, ImportEvent, ImportRequest } from "./protocol.ts";
 import { isSceneBusy } from "./saving.ts";
 import { byId, el, toast } from "./ui.ts";
 
 const solids = (n: number) => `${n} solid${n === 1 ? "" : "s"}`;
+
+const openMessage = (n: number) =>
+  n === 1 ? "the surface of a part has large holes, so it has become a thin sheet" : `the surfaces of ${n} parts have large holes, so they have become thin sheets`;
+
+const negativeMessage = (n: number) => (n === 1 ? "a negative volume is not subtracted" : `${n} negative volumes are not subtracted`);
 
 let kernel: Promise<WebAssembly.Module> | null = null;
 
@@ -27,6 +32,11 @@ function getKernel(): Promise<WebAssembly.Module> {
 // The CAD kernel is large, so it is prepared in advance. Failures are reported when it is needed.
 getKernel().catch(() => {});
 
+function formatOf(name: string): Format | null {
+  const extension = /\.(step|stp|stl|3mf)$/i.exec(name)?.[1]!.toLowerCase();
+  return extension === "stp" ? "step" : ((extension as Format | undefined) ?? null);
+}
+
 /** Resolved when the user has answered all of the import dialogs. */
 let dialogs = Promise.resolve();
 
@@ -35,8 +45,9 @@ export function importFiles(files: File[], at: [number, number]): Promise<void> 
   if (isSceneBusy()) toast("Busy, try again later", "info");
   else {
     for (const file of files) {
-      if (/\.(step|stp)$/i.test(file.name)) dialogs = dialogs.then(() => importFile(file, at)).catch(() => {});
-      else toast(`${file.name}: not a STEP file`);
+      const format = formatOf(file.name);
+      if (format) dialogs = dialogs.then(() => importFile(file, format, at)).catch(() => {});
+      else toast(`${file.name}: not a STEP, STL, or 3MF file`);
     }
   }
   return dialogs;
@@ -50,10 +61,13 @@ const background = new Set<Worker>();
 let turn = Promise.resolve();
 
 /** Resolves when the user has answered; the rest continues in the background. */
-async function importFile(file: File, at: [number, number]): Promise<void> {
+async function importFile(file: File, format: Format, at: [number, number]): Promise<void> {
   const worker = new Worker(new URL("./workers/import.ts", import.meta.url), { type: "module" });
   const request = (message: ImportRequest) => worker.postMessage(message);
-  const dialog = importDialog(file.name, (value) => request({ type: "classify", detailThickness: value }));
+  const dialog = importDialog(file.name, format, {
+    classify: (detailThickness) => request({ type: "classify", detailThickness }),
+    rescale: (scale) => request({ type: "scale", scale }),
+  });
   const progress = el("div", { className: "toast info" }, `${file.name}: loading…`);
   const previous = turn;
   const { promise, resolve: pass } = Promise.withResolvers<void>();
@@ -121,6 +135,8 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
           const failed = data.failed + data.bodies.filter((b, i) => b.parts.length && !created[i]).length;
           if (failed) toast(`${file.name}: ${solids(failed)} failed to import`);
           if (data.isTruncated) toast(`${file.name}: the end of the file is missing, so some of the parts may be missing too`);
+          if (data.open) toast(`${file.name}: ${openMessage(data.open)}`);
+          if (data.negative) toast(`${file.name}: ${negativeMessage(data.negative)}`);
           if (data.incomplete) toast(`${file.name}: missing faces in ${solids(data.incomplete)}`);
           // They may be being updated right now, in which case the next frame gets them.
           if (!updatePoses()) for (let k = 0; k < 2; k++) await new Promise(requestAnimationFrame);
@@ -139,11 +155,13 @@ async function importFile(file: File, at: [number, number]): Promise<void> {
         void ready.catch(() => {}).then(() => fail(data.message));
     }
   };
-  request({ type: "open", file });
-  getKernel().then(
-    (module) => request({ type: "kernel", module }),
-    (error: Error) => fail(`cannot load the CAD kernel: ${error.message}`),
-  );
+  request({ type: "open", file, format });
+  if (format === "step") {
+    getKernel().then(
+      (module) => request({ type: "kernel", module }),
+      (error: Error) => fail(`cannot load the CAD kernel: ${error.message}`),
+    );
+  }
   void previous.then(() => {
     background.forEach((w) => w.postMessage({ type: "yield" } satisfies ImportRequest));
     request({ type: "start" });

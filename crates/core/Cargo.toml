@@ -11,3 +11,5 @@ crate-type = ["rlib"]
 memchr = "2.8.4"
 glam = { version = "0.33", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
+quick-xml = "0.43.0"
+miniz_oxide = "0.9.1"

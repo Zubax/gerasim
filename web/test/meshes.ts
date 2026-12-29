@@ -1,0 +1,244 @@
+// Checks how the solids and their faces are recognized in the files that have nothing but triangles.
+// Usage: npm run meshes
+
+import { readFileSync } from "node:fs";
+import { OcctKernel, type ShapeHandle } from "occt-wasm";
+import { featuresOf } from "../src/features.ts";
+import { type ItemMesh, type ModelInfo, type Surface, type Vec3, fitSurface } from "../src/model.ts";
+import { MeshFile, World, initSync } from "../src/wasm/gerasim_wasm.js";
+import { meshOf, polygon, prism, stl, zip } from "./triangles.ts";
+
+initSync({ module: readFileSync("src/wasm/gerasim_wasm_bg.wasm") });
+const cad = await OcctKernel.init();
+let failed = false;
+const check = (ok: boolean, what: string) => {
+  console.log(`${ok ? "ok" : "FAILED"}: ${what}`);
+  failed ||= !ok;
+};
+
+interface Loaded {
+  info: ModelInfo;
+  meshes: ItemMesh[];
+  file: MeshFile;
+  /** mm³ */
+  volumes: number[];
+}
+
+function volumeOf({ positions: p, indices }: ItemMesh): number {
+  let sum = 0;
+  for (let i = 0; i < indices.length; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => p.subarray(indices[i + k]! * 3, indices[i + k]! * 3 + 3)) as [Float32Array, Float32Array, Float32Array];
+    sum += (a[0]! * (b[1]! * c[2]! - b[2]! * c[1]!) + a[1]! * (b[2]! * c[0]! - b[0]! * c[2]!) + a[2]! * (b[0]! * c[1]! - b[1]! * c[0]!)) / 6;
+  }
+  return sum;
+}
+
+function read(data: Uint8Array, isStl = true): Loaded {
+  const file = new MeshFile(data, isStl);
+  const info: ModelInfo = JSON.parse(file.info());
+  const meshes = info.items.map(({ faces }, i): ItemMesh => {
+    const { positions, normals, indices, faceStarts } = file.mesh(i);
+    return { positions, normals, indices, faceStarts, faceIds: Uint32Array.from({ length: faces }, (_, k) => k) };
+  });
+  return { info, meshes, file, volumes: meshes.map(volumeOf) };
+}
+
+/** Kinds of the faces, and the radii of the cylinders. */
+function describe(mesh: ItemMesh): string {
+  const surfaces = [...mesh.faceIds].map((_, f) => fitSurface(mesh, f));
+  const name = ({ kind, radius }: Surface) => (kind === "axis" ? (radius === undefined ? "cone" : `r${radius.toFixed(2)}`) : kind);
+  const counts = new Map<string, number>();
+  for (const s of surfaces) counts.set(name(s), (counts.get(name(s)) ?? 0) + 1);
+  return [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${n} ${k}`).join(", ");
+}
+
+const edges = (shape: ShapeHandle) => cad.getSubShapes(shape, "edge");
+const cube = () => cad.makeBox(20, 20, 10);
+const hole = (r: number) => cad.translate(cad.makeCylinder(r, 40), 10, 10, -5);
+const turned = (shape: ShapeHandle, x: number, y: number, z: number, angle: number) =>
+  cad.rotate(shape, { point: { x: 0, y: 0, z: 0 }, direction: { x, y, z } }, angle);
+const rounded = (shape: ShapeHandle, round: (shape: ShapeHandle, edges: ShapeHandle[]) => ShapeHandle) =>
+  round(shape, edges(shape).filter((e) => cad.curveType(e) === "circle"));
+/** The tessellation is remembered by the kernel, so the shapes have to be made again every time. */
+const shapes: Record<string, [string, () => ShapeHandle]> = {
+  "a box": ["6 plane", cube],
+  "a cylinder": ["2 plane, 1 r5.00", () => cad.makeCylinder(5, 10)],
+  "a thin cylinder": ["2 plane, 1 r0.50", () => cad.makeCylinder(0.5, 30)],
+  "a large cylinder": ["2 plane, 1 r200.00", () => cad.makeCylinder(200, 5)],
+  "a cone": ["1 cone, 1 plane", () => cad.makeCone(5, 0, 8)],
+  "a flat cone": ["1 cone, 1 plane", () => cad.makeCone(20, 0, 2)],
+  "a sharp cone": ["1 cone, 2 plane", () => cad.makeCone(2, 0.5, 40)],
+  "a truncated cone": ["1 cone, 2 plane", () => cad.makeCone(5, 3, 4)],
+  "a cone tangent to a small face": ["1 cone, 2 plane", () => cad.makeCone(1.5, 0.25, 0.61)],
+  "a drilled box": ["6 plane, 1 r4.00", () => cad.cut(cube(), hole(4))],
+  "a countersunk hole": ["1 cone, 6 plane, 1 r3.00", () => cad.cut(cad.cut(cube(), hole(3)), cad.translate(cad.makeCone(3, 6, 3), 10, 10, 7.001))],
+  "a box with a fillet": ["6 plane, 1 r3.00", () => { const c = cube(); return cad.fillet(c, edges(c).slice(0, 1), 3); }],
+  "holes that cross": ["6 plane, 2 r2.00, 1 r3.00", () => cad.cut(cad.cut(cube(), hole(3)), cad.translate(turned(cad.makeCylinder(2, 60), 1, 0, 0, Math.PI / 2), 10, 40, 5))],
+  "a sphere": ["1 other", () => cad.makeSphere(10)],
+  "a torus": ["1 other", () => cad.makeTorus(10, 3)],
+  "a rounded box": ["8 other, 6 plane, 12 r2.00", () => { const c = cube(); return cad.fillet(c, edges(c), 2); }],
+  "a rounded cylinder": ["2 other, 2 plane, 1 r8.00", () => rounded(cad.makeCylinder(8, 20), (c, e) => cad.fillet(c, e, 2))],
+  "a chamfered cylinder": ["2 cone, 2 plane, 1 r8.00", () => rounded(cad.makeCylinder(8, 20), (c, e) => cad.chamfer(c, e, 2))],
+};
+for (const [name, [expected, make]] of Object.entries(shapes)) {
+  const variants = [0.01, 0.05, 0.3].flatMap((deflection) => {
+    const moved = cad.translate(turned(make(), 0.3, 0.5, 0.7, 1.1), 300, -200, 100);
+    return [
+      cad.exportStl(make(), deflection),
+      new TextEncoder().encode(cad.exportStl(make(), deflection, true)),
+      cad.exportStl(moved, deflection),
+    ];
+  });
+  const found = variants.map((data) => read(data).meshes.map(describe).join(" and "));
+  const wrong = found.filter((f) => f !== expected);
+  check(wrong.length === 0, `${name}: ${wrong[0] ?? expected}`);
+}
+
+// They fit as well as the ones that come from the CAD kernel.
+const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+for (const r of [0.5, 3, 10, 30]) {
+  const depth = 2 * r + 2;
+  for (const [deflection, clearance] of [[0.01, 0], [0.01, 0.02], [0.1, 0], [0.1, 0.02]] as const) {
+    const block = cad.translate(cad.makeBox(4 * r, 4 * r, depth), -2 * r, -2 * r, 0);
+    const plate = cad.cut(block, cad.translate(cad.makeCylinder(r, depth + 2), 0, 0, -1));
+    const pin = cad.fuse(cad.makeCylinder(r - clearance, depth), cad.translate(cad.makeCylinder(1.5 * r, depth / 4), 0, 0, depth));
+    const world = new World();
+    const add = (shape: ShapeHandle, offset: number[]) => {
+      const { meshes, info } = read(cad.exportStl(shape, deflection));
+      const { positions, indices, faceStarts } = meshes[0]!;
+      world.add_part(positions, indices, faceStarts, IDENTITY, info.tolerance, false);
+      return world.add_body(1000, false, new Float64Array(offset))!;
+    };
+    const [a, b] = [add(plate, [0, 0, 0]), add(pin, [6 * r, 0, depth + 1])];
+    world.set_fixed(a, true);
+    const axis = (id: number) => new Float32Array([...world.origin(id), 0, 0, 1]);
+    world.add_mate("coaxial", a, axis(a), false, b, axis(b), false);
+    for (let i = 0; i < 1200 && !world.idle; i++) world.step();
+    const height = world.state(b)[2]! + world.origin(b)[2]!;
+    check(Math.abs(height) < 0.01, `a pin of ${2 * r} mm with a clearance of ${clearance} enters, deflection ${deflection}: ${height.toFixed(4)}`);
+  }
+}
+
+const square: [number, number][] = [[0, 0], [10, 0], [10, 10], [0, 10]];
+const box = prism(square, 10);
+const inverted = (triangles: Vec3[][]) => triangles.map(([a, b, c]) => [a!, c!, b!]);
+/** A cylinder cut by a program that does not know that it is one: some of the vertices are in the middle of its facets. */
+const clipped = polygon(24, 5).flatMap((p, i, all) => {
+  const [q, limit] = [all[(i + 1) % all.length]!, 2.2];
+  const middle = p[0] < limit !== q[0] < limit ? [[limit, p[1] + ((q[1] - p[1]) * (limit - p[0])) / (q[0] - p[0])] as [number, number]] : [];
+  return [...(p[0] < limit ? [p] : []), ...middle];
+});
+const summary = ({ info, meshes, volumes }: Loaded) =>
+  meshes.map((mesh, i) => `${info.items[i]!.solid ? "solid" : "surface"} ${describe(mesh)}, ${volumes[i]!.toFixed(0)} mm³`).join(" and ");
+for (const [name, triangles, expected] of [
+  ["a box", box, "solid 6 plane, 1000 mm³"],
+  ["a box without a triangle", box.slice(1), "solid 6 plane, 1000 mm³"],
+  ["a box that is inside out", inverted(box), "solid 6 plane, 1000 mm³"],
+  ["a box with triangles in different directions", box.map((t, i) => (i % 3 ? t : inverted([t])[0]!)), "solid 6 plane, 1000 mm³"],
+  ["a box without a side", box.filter((t) => t.some((p) => p[2] === 0)), "surface"],
+  ["a box with a cavity", [...box, ...inverted(prism(square.map(([x, y]) => [x / 2 + 2, y / 2 + 2]), 5, [0, 0, 2]))], "solid 12 plane, 875 mm³"],
+  ["a box in the cavity of another one", [...box, ...inverted(prism(square.map(([x, y]) => [x / 2 + 2, y / 2 + 2]), 5, [0, 0, 2])), ...prism(square.map(([x, y]) => [x / 5 + 3, y / 5 + 3]), 2, [0, 0, 3])], "solid 12 plane, 875 mm³ and solid 6 plane, 8 mm³"],
+  ["boxes with a common side", [...box, ...prism(square, 5, [0, 0, 10])], "solid 6 plane, 1000 mm³ and solid 6 plane, 500 mm³"],
+  ["boxes with a common edge", [...box, ...prism(square, 10, [10, 10, 0])], "solid 6 plane, 1000 mm³ and solid 6 plane, 1000 mm³"],
+  ["a hexagon", prism(polygon(6, 5), 10), "solid 8 plane, 650 mm³"],
+  ["an octagon", prism(polygon(8, 5), 10), "solid 10 plane, 707 mm³"],
+  ["a polygon with 12 sides", prism(polygon(12, 5), 10), "solid 2 plane, 1 r5.00, 750 mm³"],
+  ["a cylinder that is cut across its facets", prism(clipped, 10), "solid 3 plane, 1 r5.00, 600 mm³"],
+  ["a shallow ridge", prism([[0, 0], [20, 0], [20, 5], [14, 7], [6, 7], [0, 5]], 10), "solid 8 plane, 1280 mm³"],
+] as const) {
+  const found = summary(read(stl(triangles.map((t) => [...t]), "solid")));
+  check(expected === "surface" ? found.startsWith("surface") : found === expected, `${name}: ${found}`);
+}
+const { edges: lines, corners } = featuresOf(read(cad.exportStl(cad.cut(cube(), hole(4)), 0.1)).meshes[0]!);
+const kinds = ["line", "arc", "curve"].map((kind) => lines.filter((e) => e.kind === kind).length);
+check(corners.length === 8 && kinds.join() === "12,2,0", `a drilled box has ${corners.length} corners, and ${kinds} edges`);
+
+const text = (...names: string[]) =>
+  names.map((name, i) => `solid ${name}\n${prism(square, 10, [20 * i, 0, 0]).map((t) => `facet normal 0 0 0\nouter loop\n${t.map((p) => `vertex ${p.join(" ")}\n`).join("")}endloop\nendfacet\n`).join("")}endsolid ${name}\n`).join("");
+const encode = (s: string) => new TextEncoder().encode(s);
+const named = read(encode(text("left one", "right")));
+check(named.info.nodes.map((n) => n.name).join() === "left one,right", `the solids have names: ${named.info.nodes.map((n) => n.name)}`);
+check(!named.file.is_truncated(), "a complete file");
+check(read(encode(text("a").slice(0, 900))).file.is_truncated(), "the end of a text file is missing");
+check(read(stl(box).slice(0, 400)).file.is_truncated(), "the end of a binary file is missing");
+const tiny = read(stl(box.map((t) => t.map((p) => p.map((x) => x / 1000) as Vec3))));
+check(tiny.file.suggested_scale() === 1000 && Math.abs(tiny.volumes[0]! - 1000) < 0.1, `the unit is a meter: ${tiny.volumes[0]}`);
+tiny.file.rescale(25.4);
+check(Math.abs(JSON.parse(tiny.file.info()).hi[0] - 0.254) < 1e-6, "the unit can be changed");
+const errorOf = (data: Uint8Array, isStl = true) => {
+  try {
+    return read(data, isStl) && "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+};
+for (const [data, isStl, expected] of [
+  [encode("something"), true, "not an STL file"],
+  [encode("something ".repeat(100)), true, "not an STL file"],
+  [new Uint8Array(84), true, "there are no triangles in the file"],
+  [encode("something"), false, "not a 3MF file"],
+] as const) {
+  check(errorOf(data, isStl) === expected, `an error: ${errorOf(data, isStl)}`);
+}
+
+const model = (resources: string, build: string, unit = "millimeter") =>
+  `<?xml version="1.0"?><!-- A comment. --><model unit="${unit}" xmlns:m="m" xmlns:p="p"><resources>${resources}</resources><build>${build}</build></model>`;
+const [slab, rod] = [prism([[0, 0], [4, 0], [4, 2], [0, 2]], 1), prism(polygon(36, 1), 10)];
+const main = model(
+  `<basematerials id="1"><base name="red" displaycolor="#FF0000"/><base name="green" displaycolor="#00FF0080"/></basematerials>
+   <m:colorgroup id="2"><m:color color="#0000FF"/></m:colorgroup>
+   <object id="3" name="Slab &amp; co" pid="1" pindex="0">${meshOf(slab, (i) => (i < 2 ? ' pid="1" p1="1"' : i < 4 ? ' pid="2" p1="0"' : ""))}</object>
+   <object id="5" name="Pair"><components>
+     <component objectid="3"/>
+     <component p:path="/3D/other.model" objectid="3" transform="0 1 0 -1 0 0 0 0 1 10 20 30"/>
+   </components></object>
+   <object id="6" type="support">${meshOf(box)}</object>`,
+  `<item objectid="5" transform="1 0 0 0 1 0 0 0 1 100 0 0"/>
+   <item objectid="3" transform="-1 0 0 0 1 0 0 0 1 0 0 0"/>
+   <item p:path="/3D/other.model" objectid="3" transform="2 0 0 0 1 0 0 0 1 0 0 0"/>
+   <item objectid="6"/>`,
+  "centimeter",
+);
+const relation = (target: string) =>
+  `<Relationships><Relationship Target="${target}" Id="a" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`;
+const other = model(`<object id="3" name="Rod">${meshOf(rod)}</object>`, "");
+const assembly = read(zip({ "_rels/.rels": relation("/3D/Main.model"), "3D/main.model": main, "3D/Other.model": other }), false);
+const { nodes, items, lo, hi } = assembly.info;
+const tree = nodes.map(({ name, parent, items: i }) => `${name} < ${parent === null ? "" : nodes[parent]!.name}: ${i}`).join("; ");
+check(tree === "Pair < : ; Slab & co < Pair: 0; Rod < Pair: 1; Slab & co < : 2; Rod < : 3", `the structure: ${tree}`);
+check(assembly.meshes.map(describe).join(" and ") === "6 plane and 2 plane, 1 r1.00 and 6 plane and 1 other, 2 plane", `the faces: ${assembly.meshes.map(describe).join(" and ")}`);
+const volumes = assembly.volumes.map((v) => v.toFixed(0)).join();
+check(volumes === "8000,31,8000,63", `the volumes: ${volumes}`);
+// The rod is 10 mm long because the other file has its own unit; it is turned about its axis and lifted.
+const bounds = [...lo, ...hi].map((x) => x.toFixed(1)).join();
+check(bounds === "-40.0,-1.0,0.0,1101.0,201.0,310.0", `the bounding box: ${bounds}`);
+const colors = items[0]!.faceColors.map(([, c]) => c.map((x) => Math.round(x * 255)).join(" "));
+check(colors.sort().join() === "0 0 255 255,0 255 0 128,255 0 0 255,255 0 0 255,255 0 0 255,255 0 0 255", `the colors: ${colors}`);
+check(assembly.file.suggested_scale() === undefined && assembly.file.num_negative() === 0, "the units are known");
+
+// What the slicers add.
+const parts = model(
+  `<object id="1">${meshOf(box)}</object><object id="2">${meshOf(rod)}</object><object id="7">${meshOf([...box, ...prism(square, 10, [20, 0, 0]), ...prism(square, 10, [40, 0, 0])])}</object>
+   <object id="4"><components><component objectid="1"/><component objectid="2"/><component objectid="2"/></components></object>`,
+  `<item objectid="4"/><item objectid="7"/>`,
+);
+const note = (id: string, name: string, type: string) => `<part id="${id}" subtype="${type}"><metadata key="name" value="${name}"/><metadata key="matrix" value="1 0 0 5"/></part>`;
+const bambu = `<config><object id="4"><metadata key="name" value="Case"/>${note("1", "Shell", "normal_part")}${note("2", "Hole", "negative_part")}</object><plate><metadata key="name" value="Plate"/></plate></config>`;
+const volume = (i: number, name: string, type: string) =>
+  `<volume firstid="${12 * i}" lastid="${12 * i + 11}"><metadata type="volume" key="name" value="${name}"/><metadata type="volume" key="volume_type" value="${type}"/></volume>`;
+const prusa = `<config><object id="7"><metadata type="object" key="name" value="Row"/>${volume(0, "First", "ModelPart")}${volume(1, "Second", "ParameterModifier")}${volume(2, "Third", "ModelPart")}</object></config>`;
+const sliced = read(zip({ "3D/3dmodel.model": parts, "Metadata/model_settings.config": bambu, "Metadata/Slic3r_PE_model.config": prusa }), false);
+const names = sliced.info.nodes.map(({ name, items }) => `${name}: ${items}`).join("; ");
+check(names === "Case: ; Shell: 0; Row: ; First: 1; Third: 2", `the parts: ${names}`);
+check(sliced.file.num_negative() === 2, `${sliced.file.num_negative()} negative volumes`);
+
+for (const [files, expected] of [
+  [{ "3D/3dmodel.model": model("", "") }, "there are no triangles in the file"],
+  [{ "3D/3dmodel.model": model("", '<item objectid="1"/>') }, "an object is missing"],
+  [{ "3D/3dmodel.model": model('<object id="1"><components><component objectid="1"/></components></object>', '<item objectid="1"/>') }, "an object contains itself"],
+  [{ "something.txt": "" }, "there is no model in the file"],
+] as [Record<string, string>, string][]) {
+  check(errorOf(zip(files), false) === expected, `an error: ${errorOf(zip(files), false)}`);
+}
+check(errorOf(zip({ "3D/3dmodel.model": parts }).slice(0, -40), false).includes("damaged"), "the end of an archive is missing");
+process.exit(failed ? 1 : 0);
