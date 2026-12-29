@@ -1,4 +1,4 @@
-// Aligns the plane of a cut that is being moved with the axes of the world and with the flat faces of the parts.
+// Aligns the plane of a cut that is being moved with the given axes and with the flat faces of the parts.
 
 import { Matrix3, Matrix4, type Object3D, Quaternion, Vector3 } from "three/webgpu";
 import { type PartSet, opacityAt, viewer } from "./app.ts";
@@ -16,7 +16,6 @@ const MIN_AREA = [0.1, 1e-3] as const;
 const MAX_FACES = 3000;
 
 const Z = new Vector3(0, 0, 1);
-const AXES = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), Z].flatMap((a) => [a, a.clone().negate()]);
 
 /** A flat face in the world. */
 interface Face {
@@ -62,12 +61,13 @@ export function findFaces(parts: PartSet): Face[] {
 }
 
 /** Turns the handle, whose Z axis is the normal of the plane, if it is almost aligned with something. */
-export function alignDirection({ quaternion }: Object3D, faces: Face[]): void {
+export function alignDirection({ quaternion }: Object3D, axes: Vector3[], faces: Face[]): void {
   const normal = Z.clone().applyQuaternion(quaternion);
   const least = MIN_AREA[0] * (faces[0]?.area ?? 0);
-  const large = faces.filter((f) => f.area >= least).flatMap((f) => [f.normal, f.normal.clone().negate()]);
+  const bothWays = (list: Vector3[]) => list.flatMap((d) => [d, d.clone().negate()]);
+  const large = bothWays(faces.filter((f) => f.area >= least).map((f) => f.normal));
   // The axes are more important.
-  for (const [directions, limit] of [[AXES, NEAR_AXIS], [large, NEAR_FACE]] as const) {
+  for (const [directions, limit] of [[bothWays(axes), NEAR_AXIS], [large, NEAR_FACE]] as const) {
     const angles = directions.map((d) => d.angleTo(normal));
     const best = angles.reduce((k, angle, i) => (angle < angles[k]! ? i : k), 0);
     if (!(angles[best]! < limit)) continue;

@@ -297,6 +297,7 @@ export function bodiesOf(parts: PartSet): Body[] {
 
 export function setHeld(body: Body | null): void {
   heldBody = body;
+  viewer.held = body?.id ?? null;
   refresh();
 }
 

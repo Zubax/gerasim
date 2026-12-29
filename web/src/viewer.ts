@@ -24,6 +24,7 @@ import {
   type PerspectiveCamera,
   type Plane,
   PlaneGeometry,
+  Quaternion,
   PointsNodeMaterial,
   Scene,
   Sphere,
@@ -45,6 +46,11 @@ const INSET = 1e-3;
 /** If there are about this many translucent parts, those of the same body are not sorted, because it would be slow. */
 const MAX_SORTED = 500;
 const DEFAULT_LOOK: Look = { opacity: 1, highlight: 0, cuts: [] };
+/** The edges of the parts that affect the simulation although they are hidden. */
+const GHOST_LOOK: Look = { opacity: 0.35, highlight: 1, cuts: [] };
+/** They are displayed if the body has moved by this distance, mm, during the last moments, ms. */
+const GHOST_MOTION = 0.05;
+const GHOST_TIME = 700;
 
 interface Layer {
   mesh: RenderMesh;
@@ -90,6 +96,10 @@ export interface BodyView {
   styles: ReadonlyMap<number, Look>;
   /** Bounding boxes of the parts in the frame of the body. */
   boxes: Map<number, Box3>;
+  /** The edges of the hidden parts, while the body is moving. */
+  ghost: Group | null;
+  /** When it has last moved, and where it was. */
+  motion: { time: number; position: Vector3; rotation: Quaternion };
   /** Radius of the bounding sphere about the origin of the group. */
   radius: number;
   origin: Vec3;
@@ -116,6 +126,8 @@ export class Viewer {
   private readonly centerMark = makeCenterMark();
   private readonly grid = new Group();
   private edgesShown = true;
+  /** The body that is in the hand. */
+  held: number | null = null;
   private needsRender = true;
   private needsShadows = true;
   private lastFrame = 0;
@@ -170,6 +182,7 @@ export class Viewer {
       const dt = Math.min((time - this.lastFrame) / 1000, 0.1);
       this.lastFrame = time;
       this.onFrame(dt);
+      this.updateGhosts();
       if (!this.needsRender) return;
       this.needsRender = false;
       if (this.needsShadows) this.updateShadows();
@@ -218,7 +231,8 @@ export class Viewer {
     group.add(content);
     this.scene.add(group);
     const lists = { layers: [], meshes: [], outlines: [], sections: [], cut: [], styles: new Map<number, Look>(), boxes: new Map<number, Box3>() };
-    this.bodies.set(id, { group, content, radius: 0, origin, solids, ...lists });
+    const motion = { time: -Infinity, position: new Vector3(NaN), rotation: new Quaternion() };
+    this.bodies.set(id, { group, content, radius: 0, origin, solids, ghost: null, motion, ...lists });
   }
 
   addMesh(id: number, mesh: RenderMesh, detail: boolean): void {
@@ -304,6 +318,56 @@ export class Viewer {
     return number;
   }
 
+  /** Some of the triangles or of the edges; returns nothing if there are none. The attributes are shared. */
+  private subset(body: BodyView, layer: Layer, parts: ReadonlySet<number>, key: "indices" | "edges"): BufferGeometry | null {
+    const chosen = layer.ranges.filter((r) => parts.has(r.part));
+    if (!chosen.length || !layer.mesh[key].length) return null;
+    const geometry = key === "edges" ? layer.edges : layer.geometry;
+    if (chosen.length === layer.ranges.length) return geometry;
+    const part = new BufferGeometry();
+    for (const [name, attribute] of Object.entries(geometry.attributes)) part.setAttribute(name, attribute);
+    part.setIndex(new BufferAttribute(gather(layer.mesh[key], chosen.map((r) => r[key])), 1));
+    part.boundingSphere = geometry.boundingSphere;
+    if (parts.size === 1) {
+      const box = body.boxes.get(chosen[0]!.part)!.clone().translate(new Vector3(...body.origin).negate());
+      part.boundingSphere = box.getBoundingSphere(new Sphere());
+    }
+    return part;
+  }
+
+  /** Reminds of the hidden parts that are moving or are held. */
+  private updateGhosts(): void {
+    const now = performance.now();
+    for (const [id, body] of this.bodies) {
+      const isWanted = id === this.held || now - body.motion.time < GHOST_TIME;
+      if (isWanted === (body.ghost !== null)) continue;
+      if (!isWanted) {
+        if (body.ghost!.children.length) this.invalidate();
+        this.clearGhost(body);
+      } else {
+        const hidden = new Set([...body.styles].filter(([, look]) => look.opacity <= 0).map(([part]) => part));
+        body.ghost = new Group();
+        body.ghost.position.set(...body.origin);
+        for (const layer of hidden.size ? body.layers.filter((l) => !l.detail) : []) {
+          const edges = this.subset(body, layer, hidden, "edges");
+          if (edges) body.ghost.add(new LineSegments(edges, edgeMaterial(GHOST_LOOK)));
+        }
+        body.group.add(body.ghost);
+        if (body.ghost.children.length) this.invalidate();
+      }
+    }
+  }
+
+  private clearGhost(body: BodyView): void {
+    const own = new Set(body.layers.map((l) => l.edges));
+    for (const { geometry, material } of (body.ghost?.children ?? []) as LineSegments<BufferGeometry, LineBasicNodeMaterial>[]) {
+      material.dispose();
+      if (!own.has(geometry)) disposeIndex(geometry);
+    }
+    body.ghost?.removeFromParent();
+    body.ghost = null;
+  }
+
   /** Makes the objects for the parts that look the same. */
   private display(body: BodyView, layers: Layer[]): void {
     const looks = new Map<string, { look: Look; parts: Set<number> }>();
@@ -323,29 +387,17 @@ export class Viewer {
       const container = new Group();
       container.position.set(...body.origin);
       for (const layer of layers) {
-        const chosen = layer.ranges.filter((r) => parts.has(r.part));
-        if (chosen.length === 0) continue;
-        const all = chosen.length === layer.ranges.length;
         const { mesh, detail } = layer;
-        const select = (geometry: BufferGeometry, indices: Uint32Array, key: "indices" | "edges") => {
-          if (all) return geometry;
-          const part = new BufferGeometry();
-          for (const [name, attribute] of Object.entries(geometry.attributes)) part.setAttribute(name, attribute);
-          part.setIndex(new BufferAttribute(gather(indices, chosen.map((r) => r[key])), 1));
-          part.boundingSphere = geometry.boundingSphere;
-          if (parts.size === 1) {
-            const box = body.boxes.get(chosen[0]!.part)!.clone().translate(new Vector3(...body.origin).negate());
-            part.boundingSphere = box.getBoundingSphere(new Sphere());
-          }
-          return part;
-        };
-        const object = new Mesh(select(layer.geometry, mesh.indices, "indices"), partMaterial(mesh.transparent, mesh.surface, look));
+        const surface = this.subset(body, layer, parts, "indices");
+        if (!surface) continue;
+        const object = new Mesh(surface, partMaterial(mesh.transparent, mesh.surface, look));
         object.castShadow = !detail && look.opacity === 1;
         object.receiveShadow = !detail;
         container.add(object);
         body.meshes.push(object);
-        if (mesh.edges.length === 0) continue;
-        const outline = new LineSegments(select(layer.edges, mesh.edges, "edges"), edgeMaterial(look));
+        const edges = this.subset(body, layer, parts, "edges");
+        if (!edges) continue;
+        const outline = new LineSegments(edges, edgeMaterial(look));
         outline.visible = this.edgesShown;
         outline.renderOrder = 1;
         container.add(outline);
@@ -382,6 +434,7 @@ export class Viewer {
 
   /** Removes everything that `display` has made. */
   private clear(body: BodyView): void {
+    this.clearGhost(body);
     const own = new Set(body.layers.flatMap((l) => [l.geometry, l.edges]));
     for (const { geometry, material } of [...body.meshes, ...body.outlines]) {
       material.dispose();
@@ -432,10 +485,17 @@ export class Viewer {
   }
 
   updatePoses(poses: Float32Array): void {
-    for (const [id, { group }] of this.bodies) {
+    for (const [id, { group, motion, radius }] of this.bodies) {
       const p = poses.subarray(id * POSE_SIZE, (id + 1) * POSE_SIZE);
       group.position.set(p[0]!, p[1]!, p[2]!);
       group.quaternion.set(p[3]!, p[4]!, p[5]!, p[6]!);
+      const { position, rotation } = motion;
+      const distance = group.position.distanceTo(position) + group.quaternion.angleTo(rotation) * radius;
+      if (distance < GHOST_MOTION) continue;
+      // The body does not move when it appears.
+      if (!Number.isNaN(distance)) motion.time = performance.now();
+      position.copy(group.position);
+      rotation.copy(group.quaternion);
     }
     this.needsShadows = true;
     this.invalidate();

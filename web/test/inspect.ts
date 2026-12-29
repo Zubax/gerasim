@@ -451,8 +451,10 @@ await run(4183, async (page, url) => {
   check(Math.abs(pulled + 2) < 1, `the cut can be pulled: ${pulled}`);
   check((await view()) === camera, "the camera does not move in the meantime");
   // It sticks to the axes and to the faces. The angle is relative to the axis X, and the position is that of the plane.
-  const align = (mode: string, value: number) =>
-    page.evaluate(([mode, value]) => {
+  const align = (mode: string, value: number, bodyTurn = 0) =>
+    page.evaluate(([mode, value, bodyTurn]) => {
+      const { bodies } = (window as unknown as Exposed).gerasim.viewer;
+      for (const { group } of bodies.values()) group.rotation.z += bodyTurn;
       type Controls = { mode: string; object: Object3D; dispatchEvent(e: { type: string }): void };
       const found: Controls[] = [];
       (window as unknown as Exposed).gerasim.viewer["scene"].traverse((o) => {
@@ -471,8 +473,9 @@ await run(4183, async (page, url) => {
       object.position.copy(position);
       object.quaternion.copy(quaternion);
       dispatchEvent.call(found[0], { type: "objectChange" });
+      for (const { group } of bodies.values()) group.rotation.z -= bodyTurn;
       return result;
-    }, [mode, value] as const);
+    }, [mode, value, bodyTurn] as const);
   // The rings respond to the mouse in the same way in both projections.
   const ring = () =>
     page.evaluate(() => {
@@ -520,6 +523,8 @@ await run(4183, async (page, url) => {
   check(swings.length === 2 && Math.min(...swings) > 10 && Math.abs(flat! / deep! - 1) < 0.5, `the plane is turned by the mouse: ${swings.map((a) => a.toFixed(1))}°`);
   const turns = [await align("rotate", 0.07), await align("rotate", 0.2)];
   check(turns[0]! < 1e-3 && Math.abs(turns[1]! - 0.2) < 1e-3, `the plane sticks to the axis: ${turns}`);
+  const turned = [await align("rotate", 0.23, 0.3), await align("rotate", 0.07, 0.3)];
+  check(Math.abs(turned[0]! - 0.3) < 1e-3 && Math.abs(turned[1]! - 0.07) < 1e-3, `to that of the body, not of the world: ${turned}`);
   const face = -(await position());
   const shifts = [await align("translate", face + 0.2), await align("translate", face - 2.5)];
   check(Math.abs(shifts[0]! - face) < 1e-3 && Math.abs(shifts[1]! - face + 2.5) < 1e-3, `the plane sticks to the face at ${face}: ${shifts}`);
@@ -751,5 +756,33 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("Delete");
   await page.waitForTimeout(100);
   check((await page.locator("#cuts li").count()) === 0 && (await page.locator(BODY).count()) === 3, "only the cut is deleted");
+
+  // The hidden parts remind of themselves while they are moving.
+  const ghosts = () =>
+    page.evaluate(() => [...(window as unknown as Exposed).gerasim.viewer.bodies.values()].filter((b) => b.ghost?.children.length).length);
+  const expectGhosts = async (count: number, what: string) => {
+    for (let k = 0; k < 50 && (await ghosts()) !== count; k++) await page.waitForTimeout(100);
+    check((await ghosts()) === count, `${what}: ${await ghosts()}`);
+  };
+  await row("block").click();
+  await row("pin").click({ modifiers: ["Control"] });
+  await page.keyboard.press("h");
+  await page.keyboard.press("Escape");
+  await expectGhosts(0, "the hidden parts are not displayed while they are at rest");
+  await row("base").click();
+  await page.keyboard.press("l");
+  const corner = await place([50, 5, 4]);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(corner.x, corner.y);
+  await page.keyboard.up("Shift");
+  await page.waitForSelector("#prompt:not([hidden])", { timeout: 5000 });
+  for (let k = 1; k <= 20; k++) {
+    await page.mouse.move(corner.x + 5 * k, corner.y);
+    await page.waitForTimeout(20);
+  }
+  await expectGhosts(2, "the edges of the parts that are being moved");
+  await shot(page, "ghosts");
+  await page.keyboard.press("Escape");
+  await expectGhosts(0, "they disappear when everything is at rest");
   check((await page.locator(".toast.error").count()) === 0, "no error messages");
 });

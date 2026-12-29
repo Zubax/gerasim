@@ -51,7 +51,7 @@ removed.
 
 *Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle or by entering its
 position; it stays in the world when the parts move. While being moved, it sticks to the directions of the axes, and to
-the flat faces of the parts, unless Alt is held. The button in the list applies it to another selection.
+the flat faces of the parts, unless Alt is held. The axes are those of the body that is cut, or of the world if everything is. The button in the list applies it to another selection.
 
 *Measure* displays the size of the feature that is clicked, such as the diameter of a circle, the length of an edge, or
 the area of a flat face. The next click turns this into the distance or the angle between the two features; click
@@ -140,7 +140,7 @@ Units are millimeters, grams, and seconds; Z is up.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
 - Thin layers and surfaces are open where they are cut. The surfaces made by a cut cannot be measured or mated.
-- What is hidden or cut away still collides.
+- What is hidden or cut away still collides. The edges of hidden parts are displayed faintly while they are moving.
 - Translucent parts are not transparent to the mouse; hide or cut them to reach what is inside.
 - Thin layers, which do not collide, are not listed; they look the same as the part that they are on. Their edges are
   not displayed, and they cannot be measured.

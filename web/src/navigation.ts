@@ -110,9 +110,7 @@ export class Navigation {
     this.current.quaternion.copy(quaternion);
     if (this.drag) this.drag.point = null;
     this.focus = null;
-    this.moves++;
-    this.update();
-    this.onChange();
+    this.moved();
   }
 
   /**
@@ -155,6 +153,12 @@ export class Navigation {
     const distance = (2 * Math.max(Math.abs(p.y), Math.abs(p.x) / this.aspect)) / HEIGHT;
     // The size does not depend on the depth if the projection is orthographic.
     return this.orthographic ? distance : p.z + distance;
+  }
+
+  private moved(): void {
+    this.moves++;
+    this.update();
+    this.onChange();
   }
 
   /** Makes the matrices of the camera up to date. */
@@ -221,8 +225,7 @@ export class Navigation {
   setCenter(point: Vector3): void {
     this.center.copy(point);
     this.focus = null; // The camera may have moved too.
-    this.moves++;
-    this.onChange();
+    this.moved();
   }
 
   /** Ray through the given point of the window. */
@@ -368,8 +371,7 @@ export class Navigation {
     const target = this.camera.getWorldDirection(new Vector3()).add(this.camera.position);
     this.camera.quaternion.setFromRotationMatrix(new Matrix4().lookAt(this.camera.position, target, UP));
     this.focus = null;
-    this.moves++;
-    this.onChange();
+    this.moved();
   }
 
   /** Keeps the dragged point under the cursor; it becomes the center of rotation. */
@@ -413,7 +415,6 @@ export class Navigation {
     const next = Math.min(Math.max(wanted, Math.min(distance, MIN_DISTANCE)), Math.max(distance, MAX_DISTANCE));
     this.camera.position.addScaledVector(offset, (distance - next) / distance);
     this.distance = next;
-    this.moves++;
-    this.onChange();
+    this.moved();
   }
 }

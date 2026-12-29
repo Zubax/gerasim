@@ -3,7 +3,7 @@
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
 import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
-import { type PartSet, type Source, allParts, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
+import { type PartSet, type Source, allParts, bodiesOf, numSelections, partSet, physics, refresh, selection, setCutsOf, stateChanged, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
@@ -35,7 +35,17 @@ let active: Cut | null = null;
 export const DEPTH = 1e-3;
 
 const Z = new Vector3(0, 0, 1);
-const AXES: [string, Vector3][] = [["X", new Vector3(1, 0, 0)], ["Y", new Vector3(0, 1, 0)], ["Z", Z]];
+const AXES = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), Z];
+/** Bodies whose orientations differ by less than this are parallel, rad. */
+const PARALLEL = 1e-3;
+
+/** The axes of the bodies that are cut, or those of the world if everything is, or if the bodies are turned differently. */
+function axesOf(parts: PartSet | null): Vector3[] {
+  const turns = parts ? bodiesOf(parts).map((b) => viewer.bodies.get(b.id)!.group.quaternion) : [];
+  const [first] = turns;
+  if (!first || turns.some((q) => q.angleTo(first) > PARALLEL)) return AXES;
+  return AXES.map((a) => a.clone().applyQuaternion(first));
+}
 
 setCutsOf((source, part) => {
   const planes: CutPlane[] = [];
@@ -78,7 +88,9 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   });
   c.addEventListener("objectChange", () => {
     if (!active) return;
-    if (!isPrecise) (mode === "rotate" ? alignDirection : alignPosition)(active.handle, faces);
+    if (isPrecise) return moved(active);
+    if (mode === "rotate") alignDirection(active.handle, axesOf(active.parts), faces);
+    else alignPosition(active.handle, faces);
     moved(active);
   });
   viewer.add(c.getHelper());
@@ -182,10 +194,10 @@ export function addCut(): void {
   const center = boxes.reduce((union, b) => union.union(b), new Box3()).getCenter(new Vector3());
   // Remove the half that is in front.
   const view = viewer.camera.getWorldDirection(new Vector3());
-  const strength = AXES.map(([, axis]) => Math.abs(axis.dot(view)));
+  const axes = axesOf(parts);
   // The top is usually less interesting.
-  strength[2]! *= 0.7;
-  const axis = AXES[strength.indexOf(Math.max(...strength))]![1];
+  const strength = axes.map((axis) => Math.abs(axis.dot(view)) * (Math.abs(axis.z) > 0.9 ? 0.7 : 1));
+  const axis = axes[strength.indexOf(Math.max(...strength))]!;
   const normal = axis.clone().multiplyScalar(axis.dot(view) < 0 ? -1 : 1);
   useTool(null);
   checkpoint("look");
@@ -275,11 +287,11 @@ function buildRow(cut: Cut): void {
     cut.handle.position.addScaledVector(direction, value - cut.handle.position.dot(direction));
     edited();
   };
-  const axes = AXES.map(([label, axis]) => {
+  const axes = ["X", "Y", "Z"].map((label, k) => {
     const b = el("button", { type: "button", title: `Across the axis ${label}` }, label);
     b.onclick = (e) => {
       e.stopPropagation();
-      turnTo(axis);
+      turnTo(axesOf(cut.parts)[k]!);
     };
     return b;
   });
