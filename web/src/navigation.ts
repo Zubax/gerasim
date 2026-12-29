@@ -65,7 +65,8 @@ export class Navigation {
   /** Finds what is visible at the given point of the window; the ground is not included. */
   probe: (x: number, y: number) => Promise<Vector3 | null> = async () => null;
   /** The left button has been pressed and released at the same place. */
-  onClick: (x: number, y: number) => void = () => {};
+  /** `add` tells that the control key is pressed, or the command key on computers made by Apple. */
+  onClick: (x: number, y: number, add: boolean) => void = () => {};
   /** Same for the right button. */
   onMenu: (x: number, y: number) => void = () => {};
   private drag: Drag | null = null;
@@ -358,7 +359,7 @@ export class Navigation {
     // This is reported when all of the buttons are released, no matter which one was the first.
     this.drag = null;
     if (!drag || drag.moved) return;
-    if (drag.button === 0) this.onClick(e.clientX, e.clientY);
+    if (drag.button === 0) this.onClick(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
     if (drag.button === 2) this.onMenu(e.clientX, e.clientY);
     if (drag.button === 1) void this.locateNow(e.clientX, e.clientY).then((p) => p && this.setCenter(p));
   }

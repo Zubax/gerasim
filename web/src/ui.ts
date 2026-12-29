@@ -89,6 +89,7 @@ const CONTROLS: Record<string, [keys: string, action: string][]> = {
   ],
   Parts: [
     ["Click\u00a0again", "Select what is inside"],
+    ["Ctrl + Click", "Select several"],
     ["Ctrl + A", "Select all"],
     ["Ctrl + I", "Invert the selection"],
     ["H", "Hide or show"],

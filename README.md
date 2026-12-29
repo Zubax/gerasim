@@ -40,11 +40,13 @@ that moves:
 - *Parallel* aligns the directions of axes and faces.
 - *Lock* joins the parts as they are.
 
+Click a mate in the list to highlight its faces; Delete removes it.
+
 If one of the parts would end up under the ground, both of them are raised to make room, unless they are fixed.
 
 The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue),
 which consist of parts; the number at the top is that of the bodies. Click a part in the view to select its body,
-and click again to select the component inside of it, one level deeper each time. *Split* divides a body into the
+and click again to select the component inside of it, one level deeper each time; Ctrl-click selects several bodies. *Split* divides a body into the
 components of the next level, which can be divided further; they keep their motion, mates, and measurements. The
 context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be fixed and
 removed. *Show all* shows everything that is hidden or almost transparent.

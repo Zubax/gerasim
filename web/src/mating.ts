@@ -1,7 +1,20 @@
 // The tools that make mates, and the list of the mates.
 
-import { type Body, type Source, bodies, inOrder, opacityAt, physics, setMateOwners, structureChanged, viewer } from "./app.ts";
-import { type FacePick, pickFace, showFace } from "./faces.ts";
+import {
+  type Body,
+  type Source,
+  bodies,
+  hideActive,
+  inOrder,
+  opacityAt,
+  physics,
+  select,
+  setActive,
+  setMateOwners,
+  structureChanged,
+  viewer,
+} from "./app.ts";
+import { type FacePick, pickFace, placeFace, showFace } from "./faces.ts";
 import { checkpoint } from "./history.ts";
 import type { Surface, Vec3 } from "./model.ts";
 import type { FeatureSpec, MateKind } from "./protocol.ts";
@@ -22,6 +35,8 @@ const MATES: Record<MateKind, { name: string; accepts: Surface["kind"][]; hint: 
 export interface MatedPart {
   source: Source;
   part: number;
+  /** Missing in the scenes that have been saved by the previous versions. */
+  face: number | undefined;
 }
 
 interface Mate {
@@ -54,7 +69,7 @@ function makeTool(kind: MateKind): Tool {
   let clicks = Promise.resolve();
   const show = (pick: FacePick, color: number): (() => void) => {
     const { body, part, face, lift, point, direction, hit } = pick;
-    const clear = [showFace(body, part, face, color, lift)];
+    const clear = [showFace(body, part, face, color, { lift })];
     if (kind === "coaxial" || kind === "parallel") {
       // Show what is going to be aligned.
       const off = new Vector3(...hit.point).distanceTo(new Vector3(...point));
@@ -88,7 +103,7 @@ function makeTool(kind: MateKind): Tool {
           cancel();
           throw error;
         });
-        const parts = [before, pick].map(({ body, part }) => ({ source: body.source, part })) as Mate["parts"];
+        const parts = [before, pick].map(({ body, part, face }) => ({ source: body.source, part, face })) as Mate["parts"];
         // The mate disappears together with any of the parts.
         if (parts.every(bodyOf)) addMate(id, kind, parts);
       });
@@ -140,19 +155,18 @@ function feature({ body, point, direction, surface }: FacePick): FeatureSpec {
 
 export function addMate(id: number, kind: MateKind, parts: Mate["parts"], offset = 0, conflict = false): void {
   const row = el("li", null, el("span", { className: "name" }));
+  row.onclick = () => {
+    useTool(null);
+    if (active?.id === id) hideActive();
+    else activate(id);
+  };
   if (kind !== "lock") {
     row.append(iconButton("flip", "", "Flip", () => {
       checkpoint("world");
       void physics.call.flipMate(id);
     }));
   }
-  row.append(
-    iconButton("remove", "", "Remove", () => {
-      checkpoint("world");
-      void physics.call.removeMate(id);
-      forgetMate(id);
-    }),
-  );
+  row.append(iconButton("remove", "", "Remove", () => removeByUser(id)));
   if (kind === "coplanar") {
     const distance = el("input", { type: "number", step: "any", valueAsNumber: offset });
     distance.onchange = () => {
@@ -160,12 +174,48 @@ export function addMate(id: number, kind: MateKind, parts: Mate["parts"], offset
       checkpoint("world");
       void physics.call.setMateDistance(id, distance.valueAsNumber);
     };
-    row.append(el("label", { className: "edit" }, "Distance ", distance, " mm"));
+    const edit = el("label", { className: "edit" }, "Distance ", distance, " mm");
+    edit.onclick = (e) => e.stopPropagation();
+    row.append(edit);
   }
   byId("mates").append(row);
   row.classList.toggle("conflict", conflict);
   mates.set(id, { kind, parts, row, conflicts: conflict ? MAX_CONFLICTS + 1 : 0 });
   updateMates();
+}
+
+/** The one whose faces are highlighted. */
+let active: { id: number; owners: (Body | undefined)[]; clear: () => void } | null = null;
+
+function activate(id: number): void {
+  // Otherwise it would look like the keys are about the selected parts.
+  select([]);
+  setActive({ hide: () => active?.clear(), remove: () => removeByUser(id) });
+  const { kind, parts, row } = mates.get(id)!;
+  const owners = parts.map(bodyOf);
+  const marks = parts.flatMap(({ part, face }, i) => {
+    if (face === undefined) return [];
+    const [body, color] = [owners[i]!, i ? SECOND : FIRST];
+    // They usually touch each other.
+    const mark = showFace(body, part, face, color, { through: true });
+    const { point, direction } = placeFace(body, part, face);
+    const length = viewer.pixelSize(viewer.toWorld(body.id, point)) * 160;
+    const hasAxis = kind === "coaxial" || kind === "parallel";
+    return hasAxis ? [mark, viewer.makeAxis(body.id, point, direction, length, color)] : [mark];
+  });
+  row.classList.add("selected");
+  const clear = () => {
+    marks.forEach((f) => f());
+    row.classList.remove("selected");
+    active = null;
+  };
+  active = { id, owners, clear };
+}
+
+function removeByUser(id: number): void {
+  checkpoint("world");
+  void physics.call.removeMate(id);
+  forgetMate(id);
 }
 
 /** The mates disappear along with the bodies, and the bodies may be divided. */
@@ -179,11 +229,14 @@ function updateMates(): void {
     name.textContent = name.title = `${MATES[kind].name}: ${parts.map((p) => bodyOf(p)!.name).join(", ")}`;
   }
   byId("mate-section").hidden = mates.size === 0;
+  // The marks have disappeared along with the bodies that they were on.
+  if (active && mates.get(active.id)!.parts.some((p, i) => bodyOf(p) !== active!.owners[i])) hideActive();
 }
 
 structureChanged.connect(updateMates);
 
 function forgetMate(id: number): void {
+  if (active?.id === id) hideActive();
   mates.get(id)?.row.remove();
   mates.delete(id);
   byId("mate-section").hidden = mates.size === 0;

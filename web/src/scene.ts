@@ -63,6 +63,8 @@ export interface MateState {
 export interface SavedMate extends MateState {
   /** The parts of the bodies that are mated. */
   parts: [number, number];
+  /** Missing if the scene has been saved by one of the previous versions. */
+  faces?: [number | undefined, number | undefined];
   /** It is marked as conflicting. */
   conflict: boolean;
 }

@@ -28,6 +28,7 @@ import {
   sources,
   stateChanged,
   structureChanged,
+  toggle,
 } from "./app.ts";
 import { icon } from "./icons.ts";
 import { opacitySlider, openMenu } from "./menu.ts";
@@ -122,17 +123,8 @@ function click(key: string, e: MouseEvent): void {
     return select(items.filter(isWhole), e.ctrlKey || e.metaKey);
   }
   anchor = key;
-  if (!(e.ctrlKey || e.metaKey)) return select([item]);
-  const selected = selectedAncestors(item);
-  if (!selected.length) return select([item], true);
-  // Its neighbors in the group stay selected.
-  for (const node of selected) {
-    selection.delete(keyOf({ source: item.source, node }));
-    if (node !== item.node) {
-      for (const child of item.source.children[node]!) selection.set(keyOf({ source: item.source, node: child }), { source: item.source, node: child });
-    }
-  }
-  select([], true);
+  if (e.ctrlKey || e.metaKey) toggle(item);
+  else select([item]);
 }
 
 /** Updates the rows without replacing them. */

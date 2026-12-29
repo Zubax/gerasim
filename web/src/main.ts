@@ -23,6 +23,7 @@ import {
   removeActive,
   select,
   selection,
+  toggle,
   viewer,
 } from "./app.ts";
 import { addCut, skipHandle } from "./cuts.ts";
@@ -160,15 +161,11 @@ function setUpPointer(): void {
     return hit && ray.origin.addScaledVector(ray.direction, hit.distance);
   };
   /** Returns nothing if the user has already done something else, and null if there is nothing. */
-  const pickItem = async (ray: Ray, others: number, within: boolean) => {
+  const pickPart = async (ray: Ray, others: number) => {
     const hit = await cast(ray);
     const body = hit && bodies.get(hit.body);
     if (others !== numSelections - numPicked) return undefined;
-    if (!body) return null;
-    const part = body.parts[hit.part]!;
-    if (within) return drill(body, part);
-    // The menu is for what is selected if this is where it has been opened.
-    return partSet(selection.values()).get(body.source)?.has(part) ? "selection" : itemOf(body);
+    return body ? { body, part: body.parts[hit.part]! } : null;
   };
   const choose = (item: Item | null) => {
     numPicked++;
@@ -179,29 +176,34 @@ function setUpPointer(): void {
     const [ray, others] = [navigation.ray(x, y), numSelections - numPicked];
     clicks = clicks.then(() => process(ray, others)).catch(() => {});
   };
-  navigation.onClick = (x, y) => {
+  navigation.onClick = (x, y, add) => {
     if (isHolding()) return;
     const tool = activeTool();
     if (tool) return tool.click(x, y);
     if (clickDimension(x, y)) return;
     enqueue(x, y, async (ray, others) => {
-      const item = await pickItem(ray, others, true);
-      if (item !== undefined && item !== "selection") choose(item);
+      const picked = await pickPart(ray, others);
+      if (picked === undefined) return;
+      if (!add) return choose(picked && drill(picked.body, picked.part));
+      if (!picked) return;
+      numPicked++;
+      toggle(itemOf(picked.body));
     });
   };
   navigation.onMenu = (x, y) => {
     if (isBusy() || activeTool()) return;
     enqueue(x, y, async (ray, others) => {
-      const item = await pickItem(ray, others, false);
-      if (item === undefined) return;
-      if (item !== "selection") choose(item);
+      const picked = await pickPart(ray, others);
+      if (picked === undefined) return;
+      // The menu is for what is selected if this is where it has been opened.
+      const isSelected = picked && partSet(selection.values()).get(picked.body.source)?.has(picked.part);
+      if (!isSelected) choose(picked && itemOf(picked.body));
       openMenu(x, y);
     });
   };
   canvas.addEventListener("pointerdown", (e) => {
     if (e.button === 0 && !activeTool() && isOverDimension(e.clientX, e.clientY)) skipHandle();
-    // Clicking with the control key opens the menu on computers made by Apple.
-    if (e.button !== 0 || !(e.shiftKey || e.metaKey || (e.ctrlKey && !IS_MAC))) return;
+    if (e.button !== 0 || !e.shiftKey) return;
     // The camera must not move.
     e.stopImmediatePropagation();
     // Nothing can be picked up while a tool is in use.

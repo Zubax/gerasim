@@ -55,6 +55,7 @@ export async function describe({ bodies: all, mates: kept, snapshot }: Moment, i
         ...m,
         bodies: m.bodies.map((b) => index.get(b)!) as [number, number],
         parts: mate.parts.map((p) => p.part) as [number, number],
+        faces: mate.parts.map((p) => p.face) as [number, number],
         // Some of these may have been removed.
         obstacles: m.obstacles.map((b) => index.get(b)).filter((i) => i !== undefined),
         conflict: mate.conflict,
@@ -67,7 +68,7 @@ export async function describe({ bodies: all, mates: kept, snapshot }: Moment, i
 /** Lists the mates that have been restored in the simulation. */
 export function listMates({ bodies: all, mates: saved }: SavedWorld, ids: number[], files: Source[]): void {
   saved.forEach((m, i) => {
-    const parts = m.parts.map((part, k) => ({ source: files[all[m.bodies[k]!]!.source]!, part }));
+    const parts = m.parts.map((part, k) => ({ source: files[all[m.bodies[k]!]!.source]!, part, face: m.faces?.[k] ?? undefined }));
     addMate(ids[i]!, m.kind, parts as [MatedPart, MatedPart], m.distance, m.conflict);
   });
 }

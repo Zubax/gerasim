@@ -910,6 +910,17 @@ await run(4183, async (page, url) => {
   await page.locator("#cuts").getByTitle("Remove").click();
   check(!(await page.locator("#cut-section").isVisible()) && !(await sections()).length, "the cut is removed");
   check((await mates()) === "Lock: base, block", "the mate is still there");
+  // Its faces are highlighted.
+  const marks = () =>
+    page.evaluate(() => {
+      const all = [...(window as unknown as Exposed).gerasim.viewer.bodies.values()];
+      return all.flatMap((b) => b.group.children).filter((c) => c.renderOrder === 0 && "clippingPlanes" in c && c.children[0]?.renderOrder === 10).length;
+    });
+  await page.locator("#mates .name").click();
+  check((await marks()) === 2 && (await page.locator("#mates li.selected").count()) === 1, "the faces of the mate are highlighted");
+  await shot(page, "mate");
+  await page.locator("#mates .name").click();
+  check((await marks()) === 0 && (await page.locator("#mates li.selected").count()) === 0, "they are not anymore");
   await row("block").click();
   await page.keyboard.press("Delete");
   await page.waitForTimeout(100);
@@ -932,6 +943,26 @@ await run(4183, async (page, url) => {
   await expectRows("none are left", "group rig", "body base fixed", "group back", "body block", "body pin");
   await page.keyboard.press("Control+i");
   await expectRows("all of them again", "group rig", "body base selected fixed", "group back", "body block selected", "body pin selected");
+  // The same with the mouse. The first body is under the others.
+  await page.keyboard.press("Escape");
+  const spots = await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    const area = viewer.canvas.getBoundingClientRect();
+    return [...viewer.bodies.keys()].slice(1).map((id) => {
+      const { min, max } = viewer.boxes(id)[0]!;
+      const at = min.clone().lerp(max, 0.5).setZ(max.z).project(viewer.camera);
+      return [area.x + ((at.x + 1) / 2) * area.width, area.y + ((1 - at.y) / 2) * area.height] as const;
+    });
+  });
+  const numbers: number[] = [];
+  await page.keyboard.down("Control");
+  for (const [x, y] of [...spots, ...spots]) {
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(150);
+    numbers.push(await page.locator(`${BODY}.selected`).count());
+  }
+  await page.keyboard.up("Control");
+  check(numbers.join() === "1,2,1,0", `several bodies can be selected in the view: ${numbers}`);
   // The text fields keep their own meaning of the first one.
   await row("block").click();
   await page.locator("#properties .mass-field input").click();

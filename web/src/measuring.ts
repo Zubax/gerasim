@@ -52,7 +52,7 @@ function showAnchor(anchor: Anchor, color: number): () => void {
     // The mark is above the thin layers, but it must not get to the axis of a hole.
     const limit = shape.kind === "line" && shape.radius !== undefined ? shape.radius / 4 : Infinity;
     const lift = source.parts[part]!.surface ? 0 : Math.min(source.detailThickness, limit);
-    clear.push(showFace(body, part, face, color, lift));
+    clear.push(showFace(body, part, face, color, { lift }));
   }
   viewer.invalidate();
   return () => {

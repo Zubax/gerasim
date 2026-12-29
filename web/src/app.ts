@@ -301,6 +301,18 @@ export function select(items: Item[], add = false): void {
   refresh();
 }
 
+/** Selects the item too, or removes it from the selection. Its neighbors in a group that is selected stay so. */
+export function toggle(item: Item): void {
+  const { source } = item;
+  const selected = selectedAncestors(item);
+  if (!selected.length) return select([item], true);
+  for (const node of selected) {
+    selection.delete(keyOf({ source, node }));
+    if (node !== item.node) for (const child of source.children[node]!) selection.set(keyOf({ source, node: child }), { source, node: child });
+  }
+  select([], true);
+}
+
 /** The parts of the items that have not been removed. */
 export function partSet(items: Iterable<Item>): PartSet {
   const out = new Map<Source, Set<number>>();

@@ -534,7 +534,7 @@ export class Viewer {
   /**
    * Makes a colored overlay of a face, lifted above it by the given distance; the matrix maps the item to the body.
    */
-  makeFaceOverlay(body: number, mesh: ItemMesh, face: number, matrix: Matrix4, lift: number, color: number, cuts: Plane[]): () => void {
+  makeFaceOverlay(body: number, mesh: ItemMesh, face: number, matrix: Matrix4, lift: number, color: number, cuts: Plane[], through: boolean): () => void {
     const group = this.bodies.get(body)?.group;
     if (!group) return () => {};
     const geometry = new BufferGeometry();
@@ -544,7 +544,9 @@ export class Viewer {
     const material = new MeshBasicMaterial({
       color,
       transparent: true,
-      opacity: 0.75,
+      opacity: through ? 0.5 : 0.75,
+      depthTest: !through,
+      depthWrite: !through,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -553,7 +555,7 @@ export class Viewer {
     const overlay = new Mesh(geometry, material);
     overlay.matrixAutoUpdate = false;
     overlay.matrix.copy(matrix);
-    overlay.renderOrder = 5;
+    overlay.renderOrder = through ? 10 : 5;
     const container = new ClippingGroup();
     container.clippingPlanes = cuts;
     container.add(overlay);
