@@ -1,9 +1,9 @@
 // Tests how the user sets the masses of the parts.
 
-import { DENSITIES, findMaterials } from "../src/densities.ts";
+import { MATERIALS, findMaterials } from "../src/densities.ts";
 import { BODY, box, check, kernel, openApplication, run, save, shot } from "./browser.ts";
 
-const densities = Object.values(DENSITIES).flatMap((group) => Object.values(group));
+const densities = MATERIALS.map((m) => m.density);
 check(new Set(densities).size === densities.length, `the densities of the ${densities.length} materials are different`);
 for (const [text, expected] of Object.entries({
   glass: "Glass",
@@ -13,10 +13,15 @@ for (const [text, expected] of Object.entries({
   fr4: "PCB (FR-4)",
   aluminium: "Aluminum (6061)",
   "steel stainl": "Steel, stainless (304, 316)",
+  pe: "PEEK",
+  st: "Steel",
+  pa66: "Nylon (PA6, PA66)",
 })) {
-  check(findMaterials(text).likely === expected, `${text}: ${findMaterials(text).likely}`);
+  const name = findMaterials(text).likely?.name;
+  check(name === expected, `${text}: ${name}`);
 }
-for (const text of ["something else", "сталь", "", "("]) check(findMaterials(text).likely === undefined, `nothing is meant by "${text}"`);
+check(findMaterials("wood").found.length === 8, "a group can be found");
+for (const text of ["something else", "сталь", "", "(", "wood"]) check(findMaterials(text).likely === undefined, `nothing is meant by "${text}"`);
 
 await run(4184, async (page, url) => {
   await openApplication(page, url);
@@ -64,7 +69,10 @@ await run(4184, async (page, url) => {
   await density.fill("7850");
   await search.fill("al");
   await density.click();
-  check((await density.inputValue()) === "7850", "what is ambiguous has no effect");
+  check((await density.inputValue()) === "2700", "whatever is highlighted is chosen");
+  await search.fill("wood");
+  await density.click();
+  check((await density.inputValue()) === "2700", "nothing is chosen if nothing is highlighted");
   await density.fill("7850");
   check((await search.inputValue()) === "Steel", "the material is known from the density");
   await dialog.getByText("Per solid").click();
@@ -91,8 +99,8 @@ await run(4184, async (page, url) => {
   await field("density-field").fill("1000");
   await field("density-field").press("Tab");
   await expect("4 g + 7.85 g,,1000,4", "the density is changed");
-  await field("mass-field").fill("10.8");
-  await field("mass-field").press("Enter");
+  await page.keyboard.type("10.8");
+  await page.keyboard.press("Enter");
   await expect("10.8 g + 7.85 g,Aluminum (6061),2700,10.8", "the mass is changed");
   await field("density-field").fill("5000");
   await field("density-field").press("Escape");
@@ -121,5 +129,12 @@ await run(4184, async (page, url) => {
   await page.waitForTimeout(100);
   for (let k = 0; k < 2; k++) await page.keyboard.press("Control+z");
   await expect("10.8 g + 7.85 g,,,18.65", "this is undone");
+  await rows.nth(0).click();
+  await field("density-field").fill("12345");
+  for (let k = 0; k < 5; k++) await field("density-field").press("ArrowUp");
+  await expect("49.4 g + 7.85 g,,12350,49.4", "the density is changed step by step");
+  await field("density-field").press("Enter");
+  await page.keyboard.press("Control+z");
+  await expect("10.8 g + 7.85 g,Aluminum (6061),2700,10.8", "this is undone at once");
   check((await page.locator(".toast").count()) === 0, "no error messages");
 });

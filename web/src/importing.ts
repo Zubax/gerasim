@@ -2,12 +2,13 @@
 
 import kernelUrl from "occt-wasm/dist/occt-wasm.wasm?url";
 import { type Source, addBody, addDetails, addSource, bodies, inOrder, physics, structureChanged, viewer } from "./app.ts";
+import { importDialog } from "./dialog.ts";
 import { checkpoint } from "./history.ts";
 import { loadModule } from "./loading.ts";
 import { isPaused, updatePoses } from "./playback.ts";
 import type { ImportEvent, ImportRequest } from "./protocol.ts";
 import { isSceneBusy } from "./saving.ts";
-import { byId, el, importDialog, toast } from "./ui.ts";
+import { byId, el, toast } from "./ui.ts";
 
 let kernel: Promise<WebAssembly.Module> | null = null;
 

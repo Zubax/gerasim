@@ -1,6 +1,7 @@
 // The panel on the left: the tree of the parts and the properties of what is selected.
 
 import {
+  areAllWhole,
   canDivide,
   commonDensity,
   divideSelected,
@@ -27,11 +28,11 @@ import {
   sources,
   stateChanged,
   structureChanged,
-  bodiesOf,
 } from "./app.ts";
 import { icon } from "./icons.ts";
 import { opacitySlider, openMenu } from "./menu.ts";
-import { byId, el, formatMass, iconButton, materialField } from "./ui.ts";
+import { materialField } from "./picker.ts";
+import { byId, el, formatMass, iconButton } from "./ui.ts";
 
 interface Row {
   item: Item;
@@ -195,7 +196,7 @@ function updateProperties(): void {
     const [first] = selection.values();
     const title = selection.size === 1 ? first!.source.tree[first!.node]!.name : `${selection.size} selected`;
     const content: HTMLElement[] = [el("h2", { title }, title)];
-    if (whole.length && whole.length === bodiesOf(parts).length) {
+    if (areAllWhole(parts)) {
       massFields = makeMassFields(whole);
       content.push(...massFields.fields);
     }
@@ -247,7 +248,10 @@ function makeMassFields(chosen: Body[]) {
     material.show(common);
     density.input.placeholder = common === undefined ? "Various" : "";
     for (const [{ input }, value] of [[density, common], [mass, totalMass(chosen)]] as const) {
-      if (input !== edited) input.value = value === undefined ? "" : String(Number(value.toPrecision(4)));
+      if (input === edited) continue;
+      input.value = value === undefined ? "" : String(Number(value.toPrecision(6)));
+      // Whatever the user is about to type replaces this.
+      if (input === document.activeElement) input.select();
     }
   };
   update();

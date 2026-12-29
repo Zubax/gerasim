@@ -4,7 +4,7 @@
  * Typical values, kg/m³. All of them are different, so the material is known from the density and does not have to be
  * remembered.
  */
-export const DENSITIES: Record<string, Record<string, number>> = {
+const DENSITIES: Record<string, Record<string, number>> = {
   Metals: {
     "Aluminum (6061)": 2700,
     "Aluminum (7075)": 2810,
@@ -35,7 +35,7 @@ export const DENSITIES: Record<string, Record<string, number>> = {
     ASA: 1070,
     Epoxy: 1150,
     "Nylon (PA12)": 1010,
-    "Nylon (PA6)": 1140,
+    "Nylon (PA6, PA66)": 1140,
     PEEK: 1310,
     PET: 1380,
     PETG: 1270,
@@ -78,24 +78,37 @@ export const DENSITIES: Record<string, Record<string, number>> = {
   },
 };
 
-/** The name of the material, or nothing if it is not known. */
-export function materialOf(density: number | undefined): string {
-  const all = Object.values(DENSITIES).flatMap((group) => Object.entries(group));
-  return all.find(([, d]) => density !== undefined && Math.abs(density / d - 1) < 1e-4)?.[0] ?? "";
+export interface Material {
+  group: string;
+  name: string;
+  density: number;
+}
+
+export const MATERIALS: Material[] = Object.entries(DENSITIES).flatMap(([group, all]) =>
+  Object.entries(all).map(([name, density]) => ({ group, name, density })),
+);
+
+export function materialOf(density: number | undefined): Material | undefined {
+  return MATERIALS.find((m) => density !== undefined && Math.abs(density / m.density - 1) < 1e-4);
+}
+
+function wordsOf(text: string): string[] {
+  const known = text.toLowerCase().replace("aluminium", "aluminum").replace("fibre", "fiber").replaceAll("-", "");
+  return known.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
 /**
- * The materials whose names contain all of the words, in the same groups, and the one that is the most likely to be meant,
- * if anything. It is `exact` if there is no other choice or if this is its name.
+ * The materials that have words beginning with all of the given ones, perhaps in the name of the group, and the one that is
+ * the most likely to be meant, if any.
  */
-export function findMaterials(text: string) {
-  const wordsOf = (s: string) => s.toLowerCase().replace("aluminium", "aluminum").replaceAll("-", "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+export function findMaterials(text: string): { found: Material[]; likely: Material | undefined } {
   const words = wordsOf(text);
-  const groups = Object.entries(DENSITIES).map(([title, group]) => {
-    return { title, names: Object.keys(group).filter((name) => words.every((w) => wordsOf(name).some((n) => n.includes(w)))) };
-  });
-  const names = words.length ? groups.flatMap((g) => g.names) : [];
-  const same = names.find((name) => wordsOf(name).join() === words.join());
-  const likely = same ?? names.find((name) => words.every((w) => wordsOf(name).includes(w))) ?? names[0];
-  return { groups: groups.filter((g) => g.names.length), likely, exact: same !== undefined || names.length === 1 };
+  const isIn = (list: string[]) => words.every((w) => list.some((l) => l.startsWith(w)));
+  const found = MATERIALS.filter((m) => isIn(wordsOf(`${m.group} ${m.name}`)));
+  const named = words.length ? found.filter((m) => isIn(wordsOf(m.name))) : [];
+  const likely =
+    named.find((m) => wordsOf(m.name).join() === words.join()) ??
+    named.find((m) => words.every((w) => wordsOf(m.name).includes(w))) ??
+    named[0];
+  return { found, likely };
 }

@@ -99,8 +99,8 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/render.ts`, `section.ts` | Meshes to be displayed, which consist of many parts; surfaces of the cuts. |
 | `web/src/features.ts`, `measure.ts` | Edges and corners recovered from the meshes; distances and angles between them. |
 | `web/src/app.ts` | Sources, bodies, selection, and what everything looks like. The rest is built on top of it. |
-| `web/src/importing.ts`, `saving.ts`, `playback.ts` | Files and the state of the simulation. |
-| `web/src/tree.ts`, `menu.ts`, `actions.ts`, `densities.ts` | The panel, the context menu, and what they do; the materials. |
+| `web/src/importing.ts`, `dialog.ts`, `saving.ts`, `playback.ts` | Files and the state of the simulation. |
+| `web/src/tree.ts`, `menu.ts`, `actions.ts`, `picker.ts`, `densities.ts` | The panel, the context menu, and what they do; the materials. |
 | `web/src/tools.ts`, `mating.ts`, `measuring.ts`, `snapping.ts`, `faces.ts` | The tools that take over the clicks. |
 | `web/src/cuts.ts`, `alignment.ts`, `holding.ts`, `marks.ts` | The planes and what they stick to, the hand, and the lines and points on top of the view. |
 | `web/src/history.ts`, `world.ts` | Undo and redo; the bodies and the mates at some moment, which can be brought back. |

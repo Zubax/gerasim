@@ -1,6 +1,7 @@
 // The context menu of the parts.
 
 import {
+  areAllWhole,
   canDivide,
   divideSelected,
   fit,
@@ -12,7 +13,7 @@ import {
   toggleVisible,
   wholeBodies,
 } from "./actions.ts";
-import { bodiesOf, numSelections, opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
+import { numSelections, opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import { addCut } from "./cuts.ts";
 import { el } from "./ui.ts";
@@ -77,7 +78,7 @@ export function openMenu(x: number, y: number): void {
   if (whole.length) {
     menu.append(line());
     if (whole.some(canDivide)) menu.append(item("Split", "P", () => void divideSelected()));
-    if (whole.length === bodiesOf(parts).length) menu.append(item("Material…", "", () => document.querySelector<HTMLElement>("#properties .material input")?.focus()));
+    if (areAllWhole(parts)) menu.append(item("Material…", "", () => document.querySelector<HTMLElement>("#properties .material input")?.focus()));
     menu.append(item(whole.every((b) => b.fixed) ? "Unfix" : "Fix", "L", () => toggleFixed()), item("Remove", "Del", removeSelected));
   }
   document.body.append(menu);

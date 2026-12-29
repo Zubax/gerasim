@@ -45,6 +45,12 @@ function chosenBodies(): Body[] {
   return bodies;
 }
 
+/** No body is selected in part, so it is possible to edit what is selected. */
+export function areAllWhole(parts = current()): boolean {
+  const whole = wholeBodies(parts);
+  return whole.length > 0 && whole.length === bodiesOf(parts).length;
+}
+
 export function toggleVisible(parts = current()): void {
   checkpoint("look");
   if (opacityOf(parts) > 0) hide(parts);
@@ -105,7 +111,8 @@ export async function setMass(bodies: Body[], { value, total }: MassSpec): Promi
     const sum = totalMass(present);
     const isSame = (b: Body) => Math.abs((total ? sum : densityOf(b)) / value - 1) < 1e-6;
     if (present.every(isSame)) return;
-    checkpoint("world", { inTask: true });
+    // The arrow keys change it step by step.
+    checkpoint("world", { inTask: true, key: `${total ? "mass" : "density"} ${present.map((b) => b.id)}` });
     const masses = await physics.call.setMasses(present.map((b) => [b.id, { value: total ? (b.mass / sum) * value : value, total }]));
     present.forEach((body, i) => (body.mass = masses[i]!));
   });
