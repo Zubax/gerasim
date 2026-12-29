@@ -121,6 +121,8 @@ function addBody({ value, total }: MassSpec, offset: Float64Array): number | nul
 /** Of every part. */
 const densitiesOf = (pieces: PieceSpec[]) => new Float64Array(pieces.flatMap(({ parts, density }) => parts.map(() => density)));
 
+const shiftBy = ([x, y, z]: Vec3) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+
 const originOf = (id: number) => [...world.origin(id)] as Vec3;
 
 /** Of the pieces with the given numbers of parts. */
@@ -150,7 +152,8 @@ const api: PhysicsApi = {
     const places = groups.map((pieces) => {
       const from = new Set(pieces.map((p) => p.from));
       const [first] = from;
-      const moved = pieces.map((p) => (p.from === first ? p.place : multiply(world.relation(first!, p.from), p.place)));
+      // They are given in the frame of the first body, whose origin is near them, unlike that of its model.
+      const moved = pieces.map((p) => multiply(world.relation(first!, p.from), multiply(shiftBy(originOf(p.from)), p.place)));
       pieces.forEach(({ source, parts }, i) => parts.forEach((part) => addPart(sources[source]!, part, moved[i])));
       world.end_group(new Uint32Array(from), densitiesOf(pieces));
       return moved;

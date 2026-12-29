@@ -193,13 +193,13 @@ export interface PhysicsApi {
   removeBody(id: number): void;
   /**
    * Replaces bodies with others that are made of the same pieces, which stay where they are and keep moving. Every new body
-   * is made either of several bodies as a whole or of a part of one of them; `from` is their identifier. The mates are
-   * given along with the group that they go to; the others are removed. The masks are the same as in `setMasks`.
+   * is made either of several bodies as a whole or of a part of one of them; `from` is their identifier. The ends of the
+   * mates are given along with the group that they go to; the others are removed. The masks are the same as in `setMasks`.
    */
   regroup(
     sources: SolidData[],
     groups: (PieceSpec & { from: number })[][],
-    mates: [mate: number, group: number][],
+    mates: [mate: number, end: number, group: number][],
     masks: Uint32Array[],
   ): { id: number; origin: Vec3; places: number[][]; volumes: number[] }[];
   snapshot(): Snapshot;

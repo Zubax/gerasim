@@ -127,8 +127,12 @@ impl Sim {
         // It must not get in the way while the bodies are being moved.
         if let Some(mut mate) = self.mates.get_mut(id as usize).and_then(Option::take) {
             change(&mut mate);
-            self.attach(&mut mate, false);
-            self.reconsider(mate.bodies);
+            if mate.is_inner() {
+                mate.settling = true;
+            } else {
+                self.attach(&mut mate, false);
+                self.reconsider(mate.bodies);
+            }
             self.mates[id as usize] = Some(mate);
         }
     }
@@ -472,11 +476,12 @@ impl Sim {
     pub fn unsatisfied_mates(&self) -> Vec<MateId> {
         // It is only possible to give up on what does not hold, even if it is not visible.
         let holds = |m: &Mate| {
-            m.is_active()
-                && self.place(m).is_none_or(|place| {
-                    let (shift, turn) = m.error(place);
-                    shift.length() < 0.05 && turn.length() < 0.005
-                })
+            m.is_inner()
+                || m.is_active()
+                    && self.place(m).is_none_or(|place| {
+                        let (shift, turn) = m.error(place);
+                        shift.length() < 0.05 && turn.length() < 0.005
+                    })
         };
         let mates = self.mates.iter().enumerate();
         mates.filter(|(_, m)| m.as_ref().is_some_and(|m| !holds(m))).map(|(id, _)| id as MateId).collect()
@@ -532,7 +537,12 @@ impl Mate {
 
     /// Whether it affects the bodies. If they could not be brought together, it lets them rest.
     pub(super) fn is_active(&self) -> bool {
-        !self.settling || self.elapsed < PATIENCE
+        !self.is_inner() && (!self.settling || self.elapsed < PATIENCE)
+    }
+
+    /// Both ends are in the same body, which may be divided later.
+    pub(super) fn is_inner(&self) -> bool {
+        self.bodies[0] == self.bodies[1]
     }
 
     fn holds(&self, place: [(D3, DQuat); 2]) -> bool {

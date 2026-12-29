@@ -3,7 +3,7 @@
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Matrix4, Object3D, Plane, Quaternion, Vector3 } from "three/webgpu";
 import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
-import { type PartSet, type Source, allParts, massOf, hideActive, partSet, physics, piecesOf, refresh, selection, setActive, setCutsOf, structureChanged, viewer } from "./app.ts";
+import { type PartSet, type Piece, type Source, allParts, massOf, hideActive, partSet, physics, piecesOf, refresh, selection, setActive, setCutsOf, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
@@ -37,9 +37,10 @@ export const DEPTH = 1e-3;
 const Z = new Vector3(0, 0, 1);
 const AXES: readonly Vector3[] = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), Z];
 
-/** The axes of what is cut, of the heaviest piece if there are several, or those of the world if everything is. */
+/** The axes of the body that is cut, of the heaviest one if there are several, or those of the world if everything is. */
 function axesOf(parts: PartSet | null): readonly Vector3[] {
-  const [first] = parts ? piecesOf(parts).sort((a, b) => massOf(b) - massOf(a)) : [];
+  const weigh = (p: Piece) => p.body.pieces.reduce((sum, p) => sum + massOf(p), 0);
+  const [first] = parts ? piecesOf(parts).sort((a, b) => weigh(b) - weigh(a) || massOf(b) - massOf(a)) : [];
   if (!first) return AXES;
   const { quaternion } = viewer.pieces.get(first.id)!.group;
   return AXES.map((a) => a.clone().applyQuaternion(quaternion).normalize());

@@ -300,7 +300,7 @@ function setUpKeyboard(): void {
       KeyC: COMMANDS.cut,
       KeyN: toggleContacts,
       KeyO: COMMANDS.ortho,
-      KeyG: isHolding() ? toggleGrip : e.shiftKey ? COMMANDS.glue : COMMANDS.grid,
+      KeyG: e.shiftKey ? COMMANDS.glue : isHolding() ? toggleGrip : COMMANDS.grid,
       KeyE: COMMANDS.edges,
       KeyF: COMMANDS.fit,
       KeyX: align("x"),

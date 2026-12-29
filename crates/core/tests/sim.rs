@@ -230,21 +230,30 @@ fn hinge_made_of_mates() {
     assert!(sim.mate(0).is_none() && sim.mate(1).is_none());
 }
 
+fn moved(parts: &[Part], shift: V3) -> Vec<Part> {
+    let mut parts = parts.to_vec();
+    parts.iter_mut().flat_map(|p| &mut p.verts).for_each(|v| *v += shift);
+    parts
+}
+
 /// Splits a body of uniform density, whose parts are given in the coordinates of its model.
-fn split(sim: &mut Sim, id: BodyId, groups: Vec<Vec<Part>>, mates: &[(MateId, usize)]) -> Vec<BodyId> {
-    let density = sim.densities(id)[0];
-    let group = |parts: Vec<Part>| Group { sources: vec![id], densities: vec![density; parts.len()], parts };
+fn split(sim: &mut Sim, id: BodyId, groups: Vec<Vec<Part>>, mates: &[(MateId, usize, usize)]) -> Vec<BodyId> {
+    let (density, origin) = (sim.densities(id)[0], sim.body(id).unwrap().origin);
+    let group = |parts: Vec<Part>| {
+        let densities = vec![density; parts.len()];
+        Group { sources: vec![id], densities, parts: moved(&parts, origin) }
+    };
     sim.regroup(groups.into_iter().map(group).collect(), mates).unwrap()
 }
 
 /// Joins bodies that consist of the given parts.
-fn glue(sim: &mut Sim, bodies: Vec<(BodyId, Vec<Part>)>, mates: &[(MateId, usize)]) -> BodyId {
+fn glue(sim: &mut Sim, bodies: Vec<(BodyId, Vec<Part>)>, mates: &[(MateId, usize, usize)]) -> BodyId {
     let sources: Vec<_> = bodies.iter().map(|(id, _)| *id).collect();
     let densities = sources.iter().flat_map(|&id| sim.densities(id)).collect();
     let mut parts = vec![];
     for (id, own) in bodies {
         let (shift, turn) = sim.relation(sources[0], id).unwrap();
-        for mut part in own {
+        for mut part in moved(&own, sim.body(id).unwrap().origin) {
             part.verts.iter_mut().for_each(|v| *v = (turn * v.as_dvec3() + shift).as_vec3());
             parts.push(part);
         }
@@ -295,66 +304,115 @@ fn gluing_is_the_opposite_of_splitting() {
         sim.set_state(id, State { pose, past: pose, velocity, spin, last: (velocity, spin) });
         ids.push(id);
     }
-    let pin = axis(ids[1], sim.body(ids[1]).unwrap().origin, V3::Z);
-    let mate = sim.add_mate(MateKind::Parallel, axis(post, V3::ZERO, V3::X), pin).unwrap();
-    let direction = |sim: &Sim| {
+    let outer = sim.add_mate(MateKind::Parallel, axis(post, V3::ZERO, V3::X), axis(ids[1], V3::Y, V3::Z));
+    let inner = sim.add_mate(MateKind::Coaxial, axis(ids[0], V3::X, V3::X), axis(ids[1], V3::ZERO, V3::Z));
+    let mates = [outer.unwrap(), inner.unwrap()];
+    // Both ends of a mate in the world.
+    let ends = |sim: &Sim, mate: MateId| {
         let mate = sim.mate(mate).unwrap();
-        let body = sim.body(mate.bodies[1]).unwrap();
-        (body.point(mate.points[1]), body.rotation * mate.axes[1].as_dvec3())
+        [0, 1].map(|k| {
+            let body = sim.body(mate.bodies[k]).unwrap();
+            (body.point(mate.points[k]), body.rotation * mate.axes[k].as_dvec3())
+        })
     };
-    // Some points of every part, and the total momentum.
-    let marks = |sim: &Sim, id: BodyId, places: &[(D3, DQuat)]| -> Vec<D3> {
-        let body = sim.body(id).unwrap();
-        let points = [V3::ZERO, V3::X * 7.0, V3::new(1.0, 2.0, 3.0)].map(|p| p.as_dvec3());
-        let place = |(shift, turn): &(D3, DQuat)| {
-            points.map(|p| body.point(body.origin + (*turn * p + *shift).as_vec3()))
-        };
-        places.iter().flat_map(place).collect()
+    let is_same = |a: [(D3, D3); 2], b: [(D3, D3); 2]| {
+        a.iter().zip(&b).all(|(a, b)| a.0.distance(b.0) < 1.0e-4 && a.1.distance(b.1) < 1.0e-6)
     };
     let momentum = |sim: &Sim, ids: &[BodyId]| {
-        let mut total = (D3::ZERO, D3::ZERO);
-        for &id in ids {
-            let (p, l) = sim.momentum(id).unwrap();
-            total = (total.0 + p, total.1 + l);
-        }
-        total
+        let all = ids.iter().map(|&id| sim.momentum(id).unwrap());
+        all.fold((D3::ZERO, D3::ZERO), |a, b| (a.0 + b.0, a.1 + b.1))
     };
-    let own = [(D3::ZERO, DQuat::IDENTITY)];
-    let before: Vec<_> = ids.iter().flat_map(|&id| marks(&sim, id, &own)).collect();
-    let (start, motion) = (direction(&sim), momentum(&sim, &ids));
+    let points = [V3::ZERO, V3::X * 7.0, V3::new(1.0, 2.0, 3.0)].map(|p| p.as_dvec3());
+    let world = |sim: &Sim, id: BodyId, (shift, turn): (D3, DQuat)| {
+        let body = sim.body(id).unwrap();
+        points.map(|p| body.position + body.rotation * (turn * p + shift))
+    };
+    let close = |a: &[[D3; 3]], b: &[[D3; 3]]| {
+        a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| a.distance(*b) < 1.0e-4)
+    };
+    let own = (D3::ZERO, DQuat::IDENTITY);
+    let before: Vec<_> = ids.iter().map(|&id| world(&sim, id, own)).collect();
+    let (start, motion) = (mates.map(|m| ends(&sim, m)), momentum(&sim, &ids));
     let masses: Vec<_> = ids.iter().map(|&id| sim.body(id).unwrap().mass).collect();
-    let places: Vec<_> = ids.iter().map(|&id| sim.relation(ids[0], id).unwrap()).collect();
+    let frames: Vec<_> = ids.iter().map(|&id| sim.body(id).unwrap().origin).collect();
 
     let all = ids.iter().copied().zip(shapes.iter().cloned()).collect();
-    let whole = glue(&mut sim, all, &[(mate, 0)]);
-    let close = |a: &[D3], b: &[D3]| a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1.0e-4);
-    assert!(close(&marks(&sim, whole, &places), &before));
+    let places: Vec<_> = ids.iter().map(|&id| sim.relation(ids[0], id).unwrap()).collect();
+    let whole = glue(&mut sim, all, &[(mates[0], 1, 0), (mates[1], 0, 0), (mates[1], 1, 0)]);
+    let origin = sim.body(whole).unwrap().origin.as_dvec3();
+    let places: Vec<_> = places.into_iter().map(|(shift, turn)| (shift + origin, turn)).collect();
+    let present: Vec<_> = places.iter().map(|&place| world(&sim, whole, place)).collect();
+    assert!(close(&present, &before));
     let joint = momentum(&sim, &[whole]);
     assert!(joint.0.distance(motion.0) < 1.0e-6 * motion.0.length(), "{joint:?}, {motion:?}");
     assert!(joint.1.distance(motion.1) < 1.0e-6 * motion.1.length(), "{joint:?}, {motion:?}");
-    let now = direction(&sim);
-    assert!(now.0.distance(start.0) < 1.0e-4 && now.1.distance(start.1) < 1.0e-6, "{now:?}, {start:?}");
+    assert!(mates.iter().zip(start).all(|(&m, start)| is_same(ends(&sim, m), start)));
+    assert_eq!(sim.mate(mates[1]).unwrap().bodies, [whole; 2]);
+    assert!(sim.unsatisfied_mates().is_empty());
     let total = sim.body(whole).unwrap().mass;
     assert!((total - masses.iter().sum::<f64>()).abs() < 1.0e-6 * total);
 
     let group = |(k, shape): (usize, &Vec<Part>)| {
         let (shift, turn) = places[k];
-        let mut parts = shape.clone();
+        let mut parts = moved(shape, frames[k]);
         let verts = parts.iter_mut().flat_map(|p| &mut p.verts);
         verts.for_each(|v| *v = (turn * v.as_dvec3() + shift).as_vec3());
         Group { sources: vec![whole], parts, densities: vec![densities[k]] }
     };
     let groups = shapes.iter().enumerate().map(group).collect();
-    let ids = sim.regroup(groups, &[(mate, 1)]).unwrap();
-    let after: Vec<_> = ids.iter().zip(&places).flat_map(|(&id, p)| marks(&sim, id, &[*p])).collect();
+    let ids = sim.regroup(groups, &[(mates[0], 1, 1), (mates[1], 0, 0), (mates[1], 1, 1)]).unwrap();
+    let after: Vec<_> = ids
+        .iter()
+        .zip(&places)
+        .map(|(&id, &(shift, turn))| world(&sim, id, (shift + sim.body(id).unwrap().origin.as_dvec3(), turn)))
+        .collect();
     assert!(close(&after, &before));
     let divided = momentum(&sim, &ids);
     assert!(divided.1.distance(motion.1) < 1.0e-6 * motion.1.length(), "{divided:?}, {motion:?}");
     for (&id, mass) in ids.iter().zip(masses) {
         assert!((sim.body(id).unwrap().mass - mass).abs() < 1.0e-6 * mass);
     }
-    assert_eq!(sim.mate(mate).unwrap().bodies, [post, ids[1]]);
-    assert!(direction(&sim).0.distance(start.0) < 1.0e-4);
+    assert_eq!(sim.mate(mates[0]).unwrap().bodies, [post, ids[1]]);
+    assert_eq!(sim.mate(mates[1]).unwrap().bodies, [ids[0], ids[1]]);
+    assert!(mates.iter().zip(start).all(|(&m, start)| is_same(ends(&sim, m), start)));
+}
+
+/// The parts that have been pressed against each other when they were joined do not sink into each other after they have
+/// been divided.
+#[test]
+fn glued_bodies_remember_their_contacts() {
+    let mut tip = block(10.0, 10.0, 10.0);
+    tip[0].verts.iter_mut().filter(|v| v.z < 0.0).for_each(|v| *v *= V3::new(0.3, 0.3, 1.0));
+    let plate = block(60.0, 60.0, 1.0);
+    for swapped in [false, true] {
+        let mut sim = Sim::default();
+        let below = sim.add_body(plate.clone(), PLASTIC, D3::Z * 40.0).unwrap();
+        sim.set_fixed(below, true);
+        let above = sim.add_body(tip.clone(), Mass::Total(1000.0), D3::Z * 45.6).unwrap();
+        run(&mut sim, 0.5);
+        let depth = 0.02;
+        let history: Vec<_> = sim.contact_history().collect();
+        sim.set_pose(above, position(&sim, above) - D3::Z * depth, sim.body(above).unwrap().rotation);
+        for (key, contacts) in history {
+            sim.restore_contacts(key, contacts.into_iter().map(|(p, n, dist)| (p, n, dist - depth as f32)));
+        }
+        let mut both = vec![(below, plate.clone()), (above, tip.clone())];
+        if swapped {
+            both.reverse();
+        }
+        let shift = sim.relation(both[0].0, both[1].0).unwrap().0.as_vec3();
+        let shapes = [both[0].1.clone(), moved(&both[1].1, shift)];
+        let whole = glue(&mut sim, both, &[]);
+        // This is saved too.
+        let inner = sim.contact_history().find(|(key, _)| *key == [whole; 2]).unwrap().1;
+        sim.restore_contacts([whole; 2], inner.into_iter());
+        let ids = split(&mut sim, whole, shapes.into(), &[]);
+        let [plate, tip] = if swapped { [ids[1], ids[0]] } else { [ids[0], ids[1]] };
+        sim.set_fixed(tip, false);
+        run(&mut sim, 1.0);
+        let gap = position(&sim, tip).z - position(&sim, plate).z;
+        assert!(gap > 5.4, "{swapped}: {gap}");
+    }
 }
 
 /// Parts that are stacked stay where they are when they are joined, and when they are divided again.
@@ -2815,7 +2873,7 @@ fn split_body_keeps_moving() {
     let before = corners.map(|p| move_on(old.point(p + origin), state.velocity, state.spin, com));
 
     let groups = parts().into_iter().map(|p| vec![p]).collect();
-    let ids = split(&mut sim, whole, groups, &[(kept, 1)]);
+    let ids = split(&mut sim, whole, groups, &[(kept, 1, 1)]);
     assert!(sim.body(whole).is_none() && sim.mate(lost).is_none());
     let mass: f64 = ids.iter().map(|&id| sim.body(id).unwrap().mass).sum();
     assert!((mass - 100.0).abs() < 1.0e-6, "{mass}");
@@ -2823,13 +2881,14 @@ fn split_body_keeps_moving() {
         let body = sim.body(id).unwrap();
         let state = sim.state(id).unwrap();
         // They are symmetric.
-        let after = move_on(body.point(corner + body.origin), state.velocity, state.spin, body.position);
+        let after =
+            move_on(body.point(corner + origin + body.origin), state.velocity, state.spin, body.position);
         assert!(after.distance(before) < 1.0e-4, "{id}: {after}, {before}");
     }
     let mate = sim.mate(kept).unwrap();
     assert_eq!(mate.bodies, [arm, ids[1]]);
     let half = sim.body(ids[1]).unwrap();
-    assert!((mate.points[1] - half.origin).distance(V3::new(30.0, 0.0, 5.0)) < 1.0e-4);
+    assert!((mate.points[1] - half.origin - origin).distance(V3::new(30.0, 0.0, 5.0)) < 1.0e-4);
 }
 
 /// The parts must not sink into the plate that they have been pressed against, no matter which one was added first.

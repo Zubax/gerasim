@@ -117,6 +117,8 @@ pub struct Body {
     rest: (D3, DQuat),
     /// Distance from the center of mass to the farthest point.
     radius: f64,
+    /// What was in contact when several bodies were made one, in its frame, see `Pair::history`.
+    inner: Vec<(V3, V3, f32)>,
     /// Bodies that fell asleep together have the same mark and wake up together.
     group: u64,
 }
@@ -373,6 +375,7 @@ impl Sim {
             quiet: 0,
             rest: (position, DQuat::IDENTITY),
             radius: 0.0,
+            inner: vec![],
             group: 0,
         };
         body.weigh();
@@ -505,22 +508,22 @@ impl Sim {
         }
     }
 
-    /// Placement of the model of the second body relative to that of the first one, see `Body::origin`.
+    /// Placement of the frame of the second body relative to that of the first one.
     pub fn relation(&self, first: BodyId, second: BodyId) -> Option<(D3, DQuat)> {
         let (a, b) = (self.body(first)?, self.body(second)?);
         let turn = a.rotation.conjugate();
-        let shift = turn * (b.point(b.origin) - a.point(a.origin));
-        Some((shift, (turn * b.rotation).normalize()))
+        Some((turn * (b.position - a.position), (turn * b.rotation).normalize()))
     }
 
     /// Replaces some bodies with others that are made of the same parts, which stay where they are and keep moving. Every
-    /// new body is either made of a part of one of the present bodies, or of several of them as a whole. The parts are given
-    /// in the coordinates of the model of the first one, see `relation`. The mates of the present bodies go to the new
-    /// ones with the given indices; the others are removed, and so are the mates within a body.
+    /// new body is made either of a part of one of the present bodies, or of several of them as a whole. The parts are given
+    /// in the frame of the first one, see `relation`. For every end of the mates of the present bodies, there is the index
+    /// of the new one that it goes to; the mates that are not mentioned are removed. If both ends are in the same body, the
+    /// mate has no effect until the body is divided.
     pub fn regroup(
         &mut self,
         groups: Vec<Group>,
-        mates: &[(MateId, usize)],
+        mates: &[(MateId, usize, usize)],
     ) -> Result<Vec<BodyId>, &'static str> {
         let sources: Vec<Vec<BodyId>> = groups.iter().map(|g| g.sources.clone()).collect();
         if sources.iter().any(|s| s.is_empty() || s.iter().any(|&id| self.body(id).is_none())) {
@@ -547,20 +550,13 @@ impl Sim {
         for (&new, sources) in ids.iter().zip(&sources) {
             self.inherit_contacts(new, sources, &replaced);
         }
-        for &(id, group) in mates {
-            let Some(&new) = ids.get(group) else { continue };
-            let Some(mut mate) = self.mates.get_mut(id as usize).and_then(Option::take) else { continue };
-            for k in 0..2 {
-                if sources[group].contains(&mate.bodies[k]) {
-                    let (old, body) = (self.body(mate.bodies[k]).unwrap(), self.body(new).unwrap());
-                    let turn = body.rotation.conjugate();
-                    let shift = (turn * (old.position - body.position)).as_vec3();
-                    mate.transfer(k, new, (turn * old.rotation).as_quat(), shift);
-                }
-            }
-            if mate.bodies[0] != mate.bodies[1] {
-                self.mates[id as usize] = Some(mate);
-            }
+        self.separate(&ids, &sources);
+        for &(id, end, group) in mates {
+            let (Some(&new), Some(Some(mate))) = (ids.get(group), self.mates.get(id as usize)) else {
+                continue;
+            };
+            let Some((shift, turn)) = self.relation(new, mate.bodies[end]) else { continue };
+            self.mates[id as usize].as_mut().unwrap().transfer(end, new, turn.as_quat(), shift.as_vec3());
         }
         replaced.iter().for_each(|&id| self.remove_body(id));
         Ok(ids)
@@ -569,7 +565,7 @@ impl Sim {
     /// The motion of a body that has just been made of the given ones or of a part of the only one.
     fn joint_state(&self, new: BodyId, sources: &[BodyId]) -> State {
         let (body, first) = (self.body(new).unwrap(), self.body(sources[0]).unwrap());
-        let shift = (first.origin - body.origin).as_dvec3();
+        let shift = -body.origin.as_dvec3();
         let place = |(position, rotation): (D3, DQuat)| (position + rotation * shift, rotation);
         let state = self.state(sources[0]).unwrap();
         let pose = place(state.pose);
@@ -596,40 +592,69 @@ impl Sim {
         State { pose, past, velocity, spin, last: (velocity, spin) }
     }
 
-    /// The parts must not sink into whatever they have been pressed against. They only find what is near them.
+    /// The parts must not sink into whatever they have been pressed against, neither now nor if the body is divided again.
+    /// They only find what is near them.
     fn inherit_contacts(&mut self, new: BodyId, sources: &[BodyId], replaced: &[BodyId]) {
         let histories: Vec<_> = self.contact_history().collect();
         let mut inherited: BTreeMap<BodyId, Vec<(V3, V3, f32)>> = BTreeMap::new();
         for ([a, b], history) in histories {
-            let (old, other) = if sources.contains(&a) { (a, b) } else { (b, a) };
-            if !sources.contains(&old) || replaced.contains(&other) {
+            let own = [a, b].map(|id| sources.contains(&id));
+            let other = match own {
+                [true, true] => new,
+                [true, false] => b,
+                [false, true] => a,
+                [false, false] => continue,
+            };
+            if other != new && replaced.contains(&other) {
                 continue;
             }
+            let (center, half) = self.body(new).unwrap().mesh.bounds();
+            let to_new = self.relation(new, a).unwrap();
             // The history is in the frame of the first one, and the new bodies come after the others.
-            let body = self.body(new).unwrap();
-            let (center, half) = body.mesh.bounds();
-            let (first, second) = (self.body(a).unwrap(), self.body(other).unwrap());
-            let relative = |to: &Body| {
-                let turn = to.rotation.conjugate();
-                ((turn * (first.position - to.position)).as_vec3(), (turn * first.rotation).as_quat())
+            let (to_first, flipped) = if own == [true, false] {
+                (self.relation(b, a).unwrap(), true)
+            } else {
+                (if other == new { to_new } else { Default::default() }, false)
             };
-            let (to_new, to_other) = (relative(body), relative(second));
-            let own = inherited.entry(other).or_default();
+            let transform = |(shift, turn): (D3, DQuat), p: V3| (turn * p.as_dvec3() + shift).as_vec3();
+            let list = inherited.entry(other).or_default();
             for (p, n, dist) in history {
                 let end = p + n * dist;
-                let point = to_new.1 * end + to_new.0;
-                if !(point - center).abs().cmple(half + 1.0).all() {
+                if !(transform(to_new, end) - center).abs().cmple(half + 1.0).all() {
                     continue;
                 }
-                own.push(if other == a {
-                    (p, n, dist)
+                let turned = (to_first.1 * n.as_dvec3()).as_vec3();
+                list.push(if flipped {
+                    (transform(to_first, end), -turned, dist)
                 } else {
-                    (to_other.1 * end + to_other.0, to_other.1 * -n, dist)
+                    (transform(to_first, p), turned, dist)
                 });
             }
         }
         for (other, history) in inherited.into_iter().filter(|(_, h)| !h.is_empty()) {
             self.restore_contacts([other, new], history.into_iter());
+        }
+    }
+
+    /// Restores the contacts between the bodies that have been made of the same one, see `Body::inner`.
+    fn separate(&mut self, ids: &[BodyId], sources: &[Vec<BodyId>]) {
+        for (i, &first) in ids.iter().enumerate() {
+            for (&second, _) in ids[i + 1..].iter().zip(&sources[i + 1..]).filter(|(_, s)| **s == sources[i])
+            {
+                let (a, b) = (self.body(first).unwrap(), self.body(second).unwrap());
+                let (shift, turn) = self.relation(second, first).unwrap();
+                let is_near = |body: &Body, p: V3| {
+                    let (center, half) = body.mesh.bounds();
+                    (p - center).abs().cmple(half + 0.1).all()
+                };
+                let is_common = |p: V3| is_near(a, p) && is_near(b, (turn * p.as_dvec3() + shift).as_vec3());
+                // It is not known which of the bodies used to be the first one.
+                let both = a.inner.iter().flat_map(|&(p, n, dist)| [(p, n, dist), (p + n * dist, -n, dist)]);
+                let history: Vec<_> = both.filter(|(p, ..)| is_common(*p)).collect();
+                if !history.is_empty() {
+                    self.restore_contacts([first, second], history.into_iter());
+                }
+            }
         }
     }
 
@@ -844,16 +869,20 @@ impl Sim {
         self.bodies.iter().enumerate().filter(|(_, b)| b.is_some()).map(|(id, _)| id as BodyId)
     }
 
-    /// The contacts of every pair of bodies, see `Pair::history`.
+    /// The contacts of every pair of bodies, see `Pair::history`, and those within the bodies, see `Body::inner`; both of the
+    /// identifiers are the same in the latter case.
     pub fn contact_history(&self) -> impl Iterator<Item = ([BodyId; 2], Vec<(V3, V3, f32)>)> {
         let pairs = self.pairs.iter().filter(|(key, _)| key[1] != GROUND);
-        pairs.map(|(key, pair)| (*key, pair.history())).filter(|(_, history)| !history.is_empty())
+        let inner = self.bodies().map(|id| ([id; 2], self.body(id).unwrap().inner.clone()));
+        pairs.map(|(key, pair)| (*key, pair.history())).chain(inner).filter(|(_, h)| !h.is_empty())
     }
 
     /// Has to be used after everything else has been restored. The order of the bodies may have changed since then.
-    pub fn restore_contacts(&mut self, key: [BodyId; 2], history: impl Iterator<Item = (V3, V3, f32)>) {
+    pub fn restore_contacts(&mut self, key: [BodyId; 2], mut history: impl Iterator<Item = (V3, V3, f32)>) {
         let [first, second] = key;
-        if first < second {
+        if first == second {
+            self.body_mut(first).into_iter().for_each(|b| b.inner = history.by_ref().collect());
+        } else if first < second {
             self.pairs.insert(key, Pair::from_history(history));
         } else if let [Some(a), Some(b)] = key.map(|id| self.body(id)) {
             let pose = Self::relative(b.past, a.past);
@@ -1131,7 +1160,8 @@ impl Sim {
     fn disturb(&mut self) -> bool {
         let mut groups = vec![];
         // Friction does not hold the parts that are movable about each other.
-        let mechanism: Vec<BodyId> = self.mates.iter().flatten().flat_map(|m| m.bodies).collect();
+        let mates = self.mates.iter().flatten().filter(|m| !m.is_inner());
+        let mechanism: Vec<BodyId> = mates.flat_map(|m| m.bodies).collect();
         for (key, pair) in &self.pairs {
             let [Some(a), Some(b)] = key.map(|id| self.body(id)) else { continue };
             let force = pair.force - pair.rest_force;

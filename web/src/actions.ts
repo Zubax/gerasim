@@ -125,9 +125,9 @@ export async function setMass(bodies: Body[], { value, total }: MassSpec): Promi
   await inOrder(async () => {
     // They may have been divided or joined in the meantime.
     const owners = bodies.flatMap(partsIn).map(({ piece, part }) => piece.source.owners[part]);
-    const present = [...new Set(owners.flatMap((piece) => piece?.body ?? []))];
-    const pieces = present.flatMap((b) => b.pieces);
-    const sum = totalMass(present);
+    const pieces = [...new Set(owners)].filter((p) => p !== undefined);
+    const present = [...new Set(pieces.map((p) => p.body))];
+    const sum = pieces.reduce((sum, p) => sum + massOf(p), 0);
     const isSame = (p: Piece) => Math.abs((total ? sum : p.density) / value - 1) < 1e-6;
     if (pieces.every(isSame)) return;
     // The arrow keys change it step by step.
@@ -149,8 +149,7 @@ export function commonDensity(bodies: Body[]): number | undefined {
 export function removeSelected(): void {
   const chosen = chosenBodies();
   if (!chosen.length) return;
-  checkpoint("world");
-  removeBodies(chosen);
+  void removeBodies(chosen, () => checkpoint("world", { inTask: true }));
 }
 
 /** Bodies that are being joined or divided. */

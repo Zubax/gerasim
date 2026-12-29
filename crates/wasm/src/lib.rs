@@ -320,24 +320,29 @@ impl World {
         self.sim.set_cuts(planes.as_chunks::<4>().0.iter().map(|p| (d3(p), p[3])).collect());
     }
 
-    /// Column-major matrix from the coordinates of the model of the second body to those of the first one.
+    /// Column-major matrix from the frame of the second body to that of the first one.
     pub fn relation(&self, first: u32, second: u32) -> Vec<f64> {
         let Some((shift, turn)) = self.sim.relation(first, second) else { return vec![] };
         DMat4::from_rotation_translation(turn, shift).to_cols_array().to_vec()
     }
 
-    /// The parts added so far are going to be one of the bodies made by `regroup` instead of the given ones. The densities
+    /// The parts added so far are going to be one of the bodies made by `regroup` instead of the given ones. They have to be
+    /// given in the frame of the first one, see `relation`. The densities
     /// are given for every part, kg/m^3.
     pub fn end_group(&mut self, sources: &[u32], densities: &[f64]) {
         let parts = std::mem::take(&mut self.parts);
         self.groups.push(Group { sources: sources.to_vec(), parts, densities: densities.to_vec() });
     }
 
-    /// Replaces bodies with others that are made of the same parts, see `end_group`; returns the identifiers. For every
-    /// mate that has to be preserved, there is the index of the group that it goes to.
+    /// Replaces bodies with others that are made of the same parts, see `end_group`; returns the identifiers. For every end
+    /// of the mates that have to be preserved, there are the mate, which end it is, and the index of the group.
     pub fn regroup(&mut self, mates: &[u32]) -> Result<Vec<u32>, JsError> {
-        let mates: Vec<_> =
-            mates.as_chunks::<2>().0.iter().map(|&[mate, group]| (mate, group as usize)).collect();
+        let mates: Vec<_> = mates
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[m, end, group]| (m, end as usize, group as usize))
+            .collect();
         self.sim.regroup(std::mem::take(&mut self.groups), &mates).map_err(JsError::new)
     }
 

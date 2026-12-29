@@ -217,6 +217,43 @@ await run(4186, async (page) => {
   await page.keyboard.press("Control+a");
   await page.keyboard.press("Shift+G");
   await expectBodies(1, "glued to each other");
-  check((await mates()) === "", "the mate is not needed anymore");
+  const inner = () => page.locator("#mates li.inner").count();
+  check((await mates()).startsWith("Parallel") && (await inner()) === 1, "the mate waits for them to be split");
+  await page.keyboard.press("p");
+  await expectBodies(2, "split");
+  check((await mates()).startsWith("Parallel") && (await inner()) === 0, "it works again");
+  // Hiding one of the parts removes the highlight.
+  await page.locator("#mates .name").click();
+  check((await page.locator("#mates li.selected").count()) === 1, "the mate is highlighted");
+  await row(names[1]!).locator(".eye").click({ force: true });
+  await page.waitForTimeout(100);
+  check((await page.locator("#mates li.selected").count()) === 0, "not on what is hidden");
+  await page.keyboard.press("Shift+H");
+
+  // What the user does while the bodies are being glued does not affect the wrong ones.
+  await page.keyboard.press("Control+a");
+  const busy = await page.evaluate(async (name) => {
+    const press = (key: string, code: string, shiftKey = false) =>
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key, code, shiftKey, bubbles: true }));
+    press("G", "KeyG", true);
+    // It has begun, but the simulation has not replied yet.
+    for (let k = 0; k < 20; k++) await Promise.resolve();
+    const row = [...document.querySelectorAll<HTMLElement>("#parts li.body")].find((r) => r.querySelector(".name")!.textContent === name);
+    row!.click();
+    press("Delete", "Delete");
+    return document.querySelector("#part-count")!.textContent;
+  }, names[1]!);
+  check(busy === "2", "they are still being glued");
+  await expectBodies(1, "glued, and nothing is removed");
+  check((await page.locator(BODY).count()) === 3, "all of the pieces are there");
+  // All of the bodies that it consisted of are selected after this, which is the same as the whole of it.
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("p");
+  await expectBodies(2, "split");
+  await page.keyboard.press("Control+z");
+  await expectBodies(1, "undone");
+  check((await page.locator(`${BODY}.selected`).count()) === 3, "it is still selected");
+  await row(names[0]!).click({ modifiers: ["Control"] });
+  check((await page.locator(`${BODY}.selected`).count()) === 0, "it can be deselected as a whole");
   check((await page.locator(".toast.error, .toast.fatal").count()) === 0, "no error messages");
 });

@@ -484,6 +484,10 @@ dialog {
   accent-color: var(--accent);
 }
 
+#mates li.inner .name {
+  color: var(--muted);
+}
+
 #mates li.conflict::after {
   content: "Conflict";
   flex-basis: 100%;

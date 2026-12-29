@@ -48,7 +48,8 @@ which consist of parts; the number at the top is that of the bodies. Click a par
 and click again to select the component inside of it, one level deeper each time; Ctrl-click selects several bodies. *Glue* makes one body of
 the selected ones, even if they are from different files; they stay where they are and keep their materials. *Split* is the
 opposite: it takes apart what has been glued last, or otherwise divides a body into the components of the next level, which
-can be divided further. The bodies keep their motion, mates, and measurements in either case. The
+can be divided further. The bodies keep their motion, mates, and measurements in either case; a mate between
+parts of the same body has no effect until they are split. The
 context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be fixed and
 removed. *Show all* shows everything that is hidden or almost transparent.
 

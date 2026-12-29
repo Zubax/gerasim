@@ -11,6 +11,7 @@ import {
   select,
   setActive,
   setMateEnds,
+  stateChanged,
   structureChanged,
   toBody,
   viewer,
@@ -50,7 +51,7 @@ export const mates = new Map<number, Mate>();
 const pieceOf = ({ source, part }: MatedPart): Piece | undefined => source.owners[part];
 
 setMateEnds((body) =>
-  [...mates].flatMap(([mate, { parts }]) => parts.filter((p) => pieceOf(p)?.body === body).map(({ source, part }) => ({ mate, source, part }))),
+  [...mates].flatMap(([mate, { parts }]) => parts.flatMap((p, end) => (pieceOf(p)?.body === body ? { mate, end, source: p.source, part: p.part } : []))),
 );
 
 export function toggleMating(kind: MateKind): void {
@@ -222,16 +223,18 @@ function removeByUser(id: number): void {
   forgetMate(id);
 }
 
-/** The mates disappear along with the bodies, or when they are glued together. */
+/** The mates disappear along with the bodies. If both ends are in the same body, they are waiting for it to be split. */
 function updateMates(): void {
   for (const [id, { kind, parts, row }] of mates) {
     const [a, b] = parts.map(pieceOf);
-    if (!a || !b || a.body === b.body) {
+    if (!a || !b) {
       forgetMate(id);
       continue;
     }
     const name = row.querySelector<HTMLElement>(".name")!;
     name.textContent = name.title = `${MATES[kind].name}: ${a.name}, ${b.name}`;
+    row.classList.toggle("inner", a.body === b.body);
+    row.title = a.body === b.body ? "It has no effect while the parts are glued together" : "";
   }
   byId("mate-section").hidden = mates.size === 0;
   // The marks have disappeared along with the bodies that they were on.
@@ -239,6 +242,8 @@ function updateMates(): void {
 }
 
 structureChanged.connect(updateMates);
+// Nothing has to be highlighted on what is hidden.
+stateChanged.connect(() => active?.owners.some((o, i) => !o || !opacityAt(o.source, mates.get(active!.id)!.parts[i]!.part)) && hideActive());
 
 function forgetMate(id: number): void {
   if (active?.id === id) hideActive();

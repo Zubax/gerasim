@@ -209,13 +209,19 @@ export function addDetail(piece: Piece, mesh: RenderMesh): RenderMesh | null {
   return own;
 }
 
-export function removeBodies(removed: Body[]): void {
-  for (const body of removed) {
-    bodyDisturbed.emit(body);
-    void physics.call.removeBody(body.id);
-    forgetBody(body);
-  }
-  structureChanged.emit();
+/** They may be being replaced right now, in which case nothing happens to them. `prepare` is called right before that. */
+export function removeBodies(removed: Body[], prepare: () => void): Promise<void> {
+  return inOrder(async () => {
+    const present = removed.filter((b) => bodies.get(b.id) === b);
+    if (!present.length) return;
+    prepare();
+    for (const body of present) {
+      bodyDisturbed.emit(body);
+      void physics.call.removeBody(body.id);
+      forgetBody(body);
+    }
+    structureChanged.emit();
+  });
 }
 
 /** Removes the body from the page after it has been removed from the simulation. */
@@ -239,7 +245,7 @@ export function canDivide({ pieces, glue }: Body): boolean {
 }
 
 /** The mates have to stay with the parts that they are attached to. */
-export let mateEnds: (body: Body) => { mate: number; source: Source; part: number }[] = () => [];
+export let mateEnds: (body: Body) => { mate: number; end: number; source: Source; part: number }[] = () => [];
 export function setMateEnds(f: typeof mateEnds): void {
   mateEnds = f;
 }
@@ -293,20 +299,13 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
     return { items: new Map([...items].filter(([item]) => needed.has(item))), parts, tolerance };
   });
   const isIn = (source: Source, part: number) => (g: Group) => g.pieces.some((p) => p.piece.source === source && p.parts.includes(part));
-  const mates = replaced.flatMap(mateEnds).map(({ mate, source, part }): [number, number] => [mate, groups.findIndex(isIn(source, part))]);
+  const mates = replaced.flatMap(mateEnds).map(({ mate, end, source, part }): [number, number, number] => [mate, end, groups.findIndex(isIn(source, part))]);
   const known = groups.map((g) => maskOf(g.pieces.flatMap(({ piece, parts }) => parts.map((part) => ({ source: piece.source, part })))));
   const specs = groups.map((g) =>
     g.pieces.map(({ piece: { body, source, place, density }, parts }) => ({ from: body.id, source: used.indexOf(source), parts, place, density })),
   );
   const fixed = replaced.map((b) => b.fixed);
   const made = await physics.call.regroup(solids, specs, mates, known);
-  if (replaced.some((b) => !bodies.has(b.id))) {
-    // Some of them have been removed in the meantime.
-    made.forEach(({ id }) => void physics.call.removeBody(id));
-    replaced.filter((b) => bodies.has(b.id)).forEach(forgetBody);
-    structureChanged.emit();
-    return [];
-  }
   // They might have been switched in the meantime.
   const switched = replaced.find((b, i) => b.fixed !== fixed[i]);
   const added = made.map(({ id, origin, places, volumes }, i) => {
@@ -408,9 +407,13 @@ export function select(items: Item[], add = false): void {
  * selected stay so.
  */
 export function toggle(items: Item[]): void {
-  if (!items.every((item) => selectedAncestors(item).length)) return select(items, true);
+  const selected = partSet(selection.values());
+  // Everything that is inside of it may be selected instead.
+  const isSelected = (item: Item) => partsOf(item).every((p) => !item.source.owners[p] || selected.get(item.source)?.has(p));
+  if (!items.every(isSelected)) return select(items, true);
   for (const item of items) {
     const { source } = item;
+    for (const node of descendants(item)) selection.delete(keyOf({ source, node }));
     for (const node of selectedAncestors(item)) {
       selection.delete(keyOf({ source, node }));
       if (node !== item.node) for (const child of source.children[node]!) selection.set(keyOf({ source, node: child }), { source, node: child });
