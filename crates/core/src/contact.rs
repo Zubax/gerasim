@@ -348,6 +348,12 @@ impl Field {
         self.linear * p + self.constant
     }
 
+    /// The displacement of a point of the first shape as seen from the second one.
+    fn reverse(&self, p: V3) -> V3 {
+        let shift = self.at(p);
+        -(shift + self.linear.transpose() * shift)
+    }
+
     /// Bound on the change of the displacement between the center and any point of a box.
     fn spread(&self, half: V3) -> V3 {
         let m = self.linear;
@@ -405,7 +411,10 @@ impl Query<'_> {
     /// The places are where the features meet on the surfaces of the shapes, all in the frame of the first one. The result
     /// tells whether to try another place, because this one is hidden inside of a shape or too far from the feature.
     fn push(&mut self, c: Candidate, places: [V3; 2]) -> bool {
-        let approach = -self.next.at(c.p1).dot(c.n);
+        // The normal turns together with the face.
+        let is_reverse = c.fid[0] == FID_PLANE || c.fid[1] & FID_FACE == FID_FACE;
+        let shift = if is_reverse { self.next.reverse(c.p1) } else { -self.next.at(c.p1) };
+        let approach = shift.dot(c.n);
         if c.dist - approach.max(0.0) > MARGIN || self.joints.iter().any(|j| j.bears(c.p1, c.n, c.half_width))
         {
             return false;
@@ -514,7 +523,7 @@ impl Query<'_> {
                 last = corner;
                 p = t1.v[k];
                 q = inv * (p - pos12.translation);
-                moves = [&self.past, &self.next].map(|f| inv * -f.at(p));
+                moves = [&self.past, &self.next].map(|f| inv * f.reverse(p));
                 range = limits(self.past.at(p), self.next.at(p));
             }
             let t2 = &m2.tris[i2 as usize];
@@ -528,7 +537,7 @@ impl Query<'_> {
             let shift = crossing(dist, moves.map(|m| (m, m.dot(t2.n))));
             let meeting = || is_inside(q + shift?);
             // They pass by each other. What is already in contact may still need the support though.
-            if dist > MARGIN && shift.is_some() && meeting().is_none() {
+            if dist > BIRTH_DEPTH && shift.is_some() && meeting().is_none() {
                 continue;
             }
             if let Some(found) = here.or_else(meeting)
@@ -569,7 +578,7 @@ impl Query<'_> {
             let here = is_inside(p - t1.n * dist);
             let shift = crossing(dist, moves.map(|m| (m, m.dot(t1.n))));
             let meeting = || is_inside(p + shift?);
-            if dist > MARGIN && shift.is_some() && meeting().is_none() {
+            if dist > BIRTH_DEPTH && shift.is_some() && meeting().is_none() {
                 continue;
             }
             if let Some(found) = here.or_else(meeting)
@@ -614,7 +623,7 @@ impl Query<'_> {
                 let (p1, n, dist, beyond) = edge_edge(f, &moved, tolerance)?;
                 (beyond <= far).then_some((p1, p1 + n * dist - shift, beyond))
             };
-            if dist > MARGIN && shift.is_some() && meeting().is_none() {
+            if dist > BIRTH_DEPTH && shift.is_some() && meeting().is_none() {
                 continue;
             }
             if let Some(found) = here.or_else(meeting) {

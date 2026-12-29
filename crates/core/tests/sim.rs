@@ -1818,34 +1818,53 @@ fn tumbling_parts_do_not_sink() {
     assert!(failed.is_empty(), "{failed:.3?}");
 }
 
-/// What falls exactly through an opening does not catch on the bevel next to it.
+/// The ground must be noticed in time by something thin that turns quickly after the first impact.
 #[test]
-fn close_misses_are_not_contacts() {
+fn thin_parts_do_not_sink_into_the_ground() {
     let mut worst = 0.0_f64;
-    for k in 0..60 {
-        let gap = 0.02 + 0.04 * (k as f64 * 0.618).fract();
+    for k in 0..400 {
         let mut sim = Sim::default();
-        // The opening is between a vertical wall and an edge with a bevel above it.
-        let width = 4.0 + 2.0 * gap as f32;
-        let bevel = extrude(&[[-10.0, 0.0], [0.0, 0.0], [0.0, 10.0], [-5.0, 15.0], [-10.0, 15.0]], 20.0);
-        let wall = cuboid(V3::new(width, -10.0, 0.0), V3::new(width + 5.0, 10.0, 15.0));
-        let base = sim.drop_body(vec![bevel, wall], PLASTIC, [0.0; 2], 30.0).unwrap();
-        sim.set_fixed(base, true);
-        let part = sim.drop_body(block(4.0, 8.0, 6.0), PLASTIC, [0.0; 2], 0.0).unwrap();
-        let body = sim.body(base).unwrap();
-        let origin = body.point(body.origin);
-        sim.set_pose(
-            part,
-            origin + D3::new(2.0 + gap, 0.0, 30.0 + 10.0 * (k as f64 * 0.414).fract()),
-            DQuat::IDENTITY,
-        );
-        for _ in 0..24 {
+        let id = sim.drop_body(block(5.0, 5.0, 0.2), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let random = |x: f64| (k as f64 * x).fract();
+        let axis = DQuat::from_rotation_z(std::f64::consts::TAU * random(0.618)) * D3::X;
+        let turn = DQuat::from_axis_angle(axis, 0.1 + 1.4 * random(0.414));
+        sim.set_pose(id, D3::Z * (8.0 + 10.0 * random(0.732)), turn);
+        for _ in 0..60 {
             sim.step();
-            let speed = sim.body(part).unwrap().velocity;
-            worst = worst.max(speed.x.abs());
+            let body = sim.body(id).unwrap();
+            let low = body.mesh.verts.iter().map(|v| body.point(*v).z).fold(f64::INFINITY, f64::min);
+            worst = worst.max(-low);
         }
     }
-    assert!(worst < 1.0, "{worst}");
+    // The impacts are not quite accurate, but it does not get below the ground entirely.
+    assert!(worst < 0.15, "{worst}");
+}
+
+/// What fits into an opening does not get wedged at the bevel of its edge.
+#[test]
+fn parts_fall_through_tight_openings() {
+    let mut stuck = vec![];
+    for k in 0..400 {
+        let random = |x: f64| (k as f64 * x).fract();
+        let (gap, bevel) = (0.003 + 0.04 * random(0.732), [0.5, 2.0][k % 2]);
+        let profile = [[-10.0, 0.0], [0.0, 0.0], [0.0, 15.0 - bevel], [-bevel, 15.0], [-10.0, 15.0]];
+        let width = 6.0 + 2.0 * gap as f32;
+        let wall = cuboid(V3::new(width, -10.0, 0.0), V3::new(width + 5.0, 10.0, 15.0));
+        let mut sim = Sim::default();
+        let base = sim.drop_body(vec![extrude(&profile, 20.0), wall], PLASTIC, [0.0; 2], 30.0).unwrap();
+        sim.set_fixed(base, true);
+        let part = sim.drop_body(block(6.0, 12.0, 5.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let base = sim.body(base).unwrap();
+        let origin = base.point(base.origin);
+        let at = origin + D3::new(3.0 + gap, 0.0, 17.6 + 20.0 * random(0.618));
+        sim.set_pose(part, at, DQuat::IDENTITY);
+        run(&mut sim, 0.16);
+        let height = position(&sim, part).z - origin.z;
+        if height > 0.0 {
+            stuck.push((k, gap, height));
+        }
+    }
+    assert!(stuck.is_empty(), "{stuck:.3?}");
 }
 
 /// The normal between edges that are almost parallel may turn a lot although the edges themselves hardly move.

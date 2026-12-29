@@ -16,6 +16,7 @@ for (const [text, expected] of Object.entries({
   pe: "PEEK",
   st: "Steel",
   pa66: "Nylon (PA6, PA66)",
+  "balsa wood": "Balsa",
 })) {
   const name = findMaterials(text).likely?.name;
   check(name === expected, `${text}: ${name}`);

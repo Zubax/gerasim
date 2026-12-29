@@ -109,6 +109,7 @@ export function findMaterials(text: string): { found: Material[]; likely: Materi
   const likely =
     named.find((m) => wordsOf(m.name).join() === words.join()) ??
     named.find((m) => words.every((w) => wordsOf(m.name).includes(w))) ??
-    named[0];
+    named[0] ??
+    (found.length === 1 ? found[0] : undefined);
   return { found, likely };
 }
