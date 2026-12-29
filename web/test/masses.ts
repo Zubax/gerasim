@@ -1,10 +1,22 @@
 // Tests how the user sets the masses of the parts.
 
-import { DENSITIES } from "../src/densities.ts";
+import { DENSITIES, findMaterials } from "../src/densities.ts";
 import { BODY, box, check, kernel, openApplication, run, save, shot } from "./browser.ts";
 
 const densities = Object.values(DENSITIES).flatMap((group) => Object.values(group));
 check(new Set(densities).size === densities.length, `the densities of the ${densities.length} materials are different`);
+for (const [text, expected] of Object.entries({
+  glass: "Glass",
+  silicon: "Silicon",
+  pp: "Polypropylene (PP)",
+  carbon: "Carbon fiber (CFRP)",
+  fr4: "PCB (FR-4)",
+  aluminium: "Aluminum (6061)",
+  "steel stainl": "Steel, stainless (304, 316)",
+})) {
+  check(findMaterials(text).likely === expected, `${text}: ${findMaterials(text).likely}`);
+}
+check(findMaterials("something else").likely === undefined, "nothing is found");
 
 await run(4184, async (page, url) => {
   await openApplication(page, url);
@@ -29,6 +41,16 @@ await run(4184, async (page, url) => {
   await search.pressSequentially("steel stainl");
   await search.press("Enter");
   check((await density.inputValue()) === "8000", "the density is of the material");
+  check(await density.evaluate((e) => e === document.activeElement), "the next press of Enter accepts it");
+  await search.click();
+  // The scroll bar is not displayed during the tests, but it is a part of the list too.
+  await dialog.locator(".choices .group").first().click();
+  check(await dialog.locator(".choices").isVisible(), "the list stays open when it is pressed elsewhere");
+  const scroll = (by = 0) => dialog.locator(".choices").evaluate((e, by) => ((e.scrollTop += by), e.scrollTop), by);
+  await scroll(500);
+  await search.press("Escape");
+  await search.click();
+  check((await scroll()) === 0, "it is shown from the beginning again");
   await search.fill("copper");
   await density.click();
   check((await density.inputValue()) === "8960", "it is enough to type the name");
@@ -85,6 +107,9 @@ await run(4184, async (page, url) => {
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect("35.8 g + 8.96 g,Copper,8960,44.8", "both are of the same material");
+  await field("material").fill("copper");
+  await field("material").press("Enter");
+  await page.waitForTimeout(100);
   for (let k = 0; k < 2; k++) await page.keyboard.press("Control+z");
   await expect("10.8 g + 7.85 g,,,18.65", "this is undone");
   check((await page.locator(".toast").count()) === 0, "no error messages");

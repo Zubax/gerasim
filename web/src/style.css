@@ -229,13 +229,13 @@ dialog {
   font-weight: 400;
 }
 
-#side ul {
+:where(#side) ul {
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
 }
 
-#side li {
+:where(#side) li {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -245,7 +245,7 @@ dialog {
   cursor: pointer;
 }
 
-#side li:hover {
+:where(#side) li:hover {
   background: #eef2f7;
 }
 
@@ -416,8 +416,7 @@ dialog {
   width: 100%;
 }
 
-#side .choices,
-dialog .choices {
+.choices {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -431,8 +430,7 @@ dialog .choices {
   list-style: none;
 }
 
-#side .choices li,
-dialog .choices li {
+.choices li {
   display: flex;
   flex-wrap: nowrap;
   justify-content: space-between;
@@ -446,14 +444,13 @@ dialog .choices li {
   text-align: right;
 }
 
-#side .choices li.active,
-dialog .choices li.active,
+.choices li.active,
 .choices li:not(.group):hover {
   background: #e3ecfd;
 }
 
-#side .choices .group,
-dialog .choices .group {
+.choices .group {
+  background: none;
   color: var(--muted);
   font-size: 12px;
   cursor: default;

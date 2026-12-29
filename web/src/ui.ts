@@ -1,7 +1,7 @@
 // Small helpers for building the user interface, and the dialogs.
 
 import { type IconName, icon } from "./icons.ts";
-import { materialField } from "./densities.ts";
+import { DENSITIES, findMaterials, materialOf } from "./densities.ts";
 import type { MassSpec, Split, Summary } from "./protocol.ts";
 
 export function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -63,6 +63,91 @@ export function formatMass(grams: number): string {
   return `${Number((grams * 1000).toPrecision(3))} mg`;
 }
 
+/** A field with the name of the material of the given density. The user may search for another one. */
+export function materialField(onChoice: (density: number, confirmed: boolean) => void) {
+  const input = el("input", { type: "text", placeholder: "Search…", autocomplete: "off", spellcheck: false, role: "combobox" });
+  const list = el("ul", { className: "choices", role: "listbox", popover: "manual", tabIndex: -1 });
+  // The focus stays where it is, also when the list is being scrolled.
+  list.onpointerdown = (e) => e.preventDefault();
+  let name = "";
+  let found: { name: string; density: number; row: HTMLElement }[] = [];
+  let active: (typeof found)[number] | undefined;
+  /** What the user has typed if it is unambiguous; there is no need to confirm it then. */
+  let typed: typeof active;
+
+  const activate = (item: typeof active) => {
+    active?.row.classList.remove("active");
+    active = item;
+    active?.row.classList.add("active");
+    active?.row.scrollIntoView({ block: "nearest" });
+  };
+  const leave = (chosen?: typeof active, confirmed = true) => {
+    typed = undefined;
+    if (chosen) name = chosen.name;
+    input.value = name;
+    input.blur();
+    if (chosen) onChoice(chosen.density, confirmed);
+  };
+  const search = (text: string) => {
+    const { groups, likely, exact } = findMaterials(text);
+    found = [];
+    const rows = groups.flatMap(({ title, names }) => {
+      const options = names.map((name) => {
+        const density = DENSITIES[title]![name]!;
+        const row = el("li", { role: "option" }, el("span", null, name), el("span", { className: "unit" }, String(density)));
+        const item = { name, density, row };
+        row.onclick = () => leave(item);
+        found.push(item);
+        return row;
+      });
+      return [el("li", { className: "group", role: "presentation" }, title), ...options];
+    });
+    list.replaceChildren(...(rows.length ? rows : [el("li", { className: "group" }, "Nothing found")]));
+    const { left, top, bottom, width } = input.getBoundingClientRect();
+    const isBelow = innerHeight - bottom > top;
+    Object.assign(list.style, {
+      left: `${left}px`,
+      width: `${Math.max(width, 240)}px`,
+      top: isBelow ? `${bottom + 2}px` : "auto",
+      bottom: isBelow ? "auto" : `${innerHeight - top + 2}px`,
+      maxHeight: `${Math.min(320, (isBelow ? innerHeight - bottom : top) - 10)}px`,
+    });
+    list.showPopover();
+    list.scrollTop = 0;
+    activate(text ? found.find((f) => f.name === likely) : undefined);
+    typed = exact ? active : undefined;
+  };
+
+  input.onfocus = () => {
+    input.select();
+    search("");
+  };
+  input.oninput = () => search(input.value);
+  input.onblur = () => {
+    list.hidePopover();
+    leave(typed, false);
+  };
+  input.onkeydown = (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    const index = active ? found.indexOf(active) : step === 1 ? -1 : 0;
+    if (step) activate(found.at((index + step) % found.length));
+    else if (e.key === "Enter") active && leave(active);
+    else if (e.key === "Escape") leave();
+    else return;
+    // This must not close the dialog or affect anything else.
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  return {
+    field: el("span", { className: "material" }, input, list),
+    input,
+    show(density: number | undefined) {
+      name = materialOf(density);
+      if (input !== document.activeElement) input.value = input.title = name;
+    },
+  };
+}
+
 /** The simulation is not going to keep up with the real time if a model is divided and there are more of these. */
 const [MANY_BODIES, MANY_FACES] = [300, 5000];
 
@@ -91,7 +176,11 @@ export function importDialog(name: string, onThickness: (value: number) => void)
   const byMass = radio("mass", "total", "Total mass");
   const density = number(1000, "kg/m³");
   const mass = number(100, "g");
-  const material = materialField((value) => (density.input.valueAsNumber = value));
+  const material = materialField((value, confirmed) => {
+    density.input.valueAsNumber = value;
+    // The next press of Enter accepts everything.
+    if (confirmed) density.input.focus();
+  });
   density.input.oninput = () => material.show(density.input.valueAsNumber);
   const whole = radio("split", "whole", "Single", true);
   const components = radio("split", "components", "Per component");

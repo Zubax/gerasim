@@ -29,10 +29,9 @@ import {
   structureChanged,
   bodiesOf,
 } from "./app.ts";
-import { materialField } from "./densities.ts";
 import { icon } from "./icons.ts";
 import { opacitySlider, openMenu } from "./menu.ts";
-import { byId, el, formatMass, iconButton } from "./ui.ts";
+import { byId, el, formatMass, iconButton, materialField } from "./ui.ts";
 
 interface Row {
   item: Item;

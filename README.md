@@ -61,8 +61,9 @@ corners, edges, their middles, centers of arcs, axes, flat faces, and the points
 edges meet, such as corners that have been rounded or beveled. The measurements follow the parts. Click a dimension to
 highlight what it is about; Delete removes it, and the same applies to a cut whose handle is displayed.
 
-The panel under the tree shows the material, the density, and the mass of the selected parts, and any of them can be
-changed. The total mass of several parts is divided in proportion to their masses.
+The panel under the tree shows the material, the density, and the mass of the selected bodies, and any of them can be
+changed. The total mass of several bodies is divided in proportion to their masses. Split a body to make its components
+of different materials.
 
 The import dialog defines the mass (by material, density, or directly), the division into bodies, and the accuracy: the
 deviation of curved surfaces, and the thickness below which solids that lie on or inside of a larger one are
@@ -99,7 +100,7 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/features.ts`, `measure.ts` | Edges and corners recovered from the meshes; distances and angles between them. |
 | `web/src/app.ts` | Sources, bodies, selection, and what everything looks like. The rest is built on top of it. |
 | `web/src/importing.ts`, `saving.ts`, `playback.ts` | Files and the state of the simulation. |
-| `web/src/tree.ts`, `menu.ts`, `actions.ts` | The panel, the context menu, and what they do. |
+| `web/src/tree.ts`, `menu.ts`, `actions.ts`, `densities.ts` | The panel, the context menu, and what they do; the materials. |
 | `web/src/tools.ts`, `mating.ts`, `measuring.ts`, `snapping.ts`, `faces.ts` | The tools that take over the clicks. |
 | `web/src/cuts.ts`, `alignment.ts`, `holding.ts`, `marks.ts` | The planes and what they stick to, the hand, and the lines and points on top of the view. |
 | `web/src/history.ts`, `world.ts` | Undo and redo; the bodies and the mates at some moment, which can be brought back. |
@@ -161,7 +162,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run models -- a.step b.step                       # import and physics on real models, in Node
     npm run e2e -- [a.step b.step]                        # the built application in Chrome
     npm run inspect                                       # the same for the tree, cuts, and measurements
-    npm run materials                                     # the same for the masses and the materials
+    npm run masses                                        # the same for the masses and the materials
     npm run split -- a.step solids                        # speed of an assembly divided into loose bodies
 
 ## Deployment

@@ -99,11 +99,13 @@ export function toggleFixed(): void {
 /** Sets the density, kg/m³, or the total mass, g. In the latter case, the bodies keep their proportions. */
 export async function setMass(bodies: Body[], { value, total }: MassSpec): Promise<void> {
   await inOrder(async () => {
-    checkpoint("world", { inTask: true });
     // They may have been divided in the meantime.
     const owners = bodies.flatMap(({ source, parts }) => parts.map((p) => source.owners[p]));
     const present = [...new Set(owners.filter((b) => b !== undefined))];
     const sum = totalMass(present);
+    const isSame = (b: Body) => Math.abs((total ? sum : densityOf(b)) / value - 1) < 1e-6;
+    if (present.every(isSame)) return;
+    checkpoint("world", { inTask: true });
     const masses = await physics.call.setMasses(present.map((b) => [b.id, { value: total ? (b.mass / sum) * value : value, total }]));
     present.forEach((body, i) => (body.mass = masses[i]!));
   });
@@ -112,9 +114,12 @@ export async function setMass(bodies: Body[], { value, total }: MassSpec): Promi
 
 export const totalMass = (bodies: Body[]) => bodies.reduce((sum, b) => sum + b.mass, 0);
 
+/** kg/m³ */
+const densityOf = (body: Body) => (body.mass / body.volume) * 1e6;
+
 /** kg/m³, unless they are different. */
 export function commonDensity(bodies: Body[]): number | undefined {
-  const [first, ...others] = bodies.map((b) => (b.mass / b.volume) * 1e6);
+  const [first, ...others] = bodies.map(densityOf);
   return others.every((d) => Math.abs(d / first! - 1) < 1e-4) ? first : undefined;
 }
 
