@@ -1720,6 +1720,18 @@ fn round_parts_do_not_jump_over_edges() {
     assert!(failed.is_empty(), "{failed:.2?}");
 }
 
+/// How deep the edges of the first body are inside of the second one, roughly.
+fn depth(sim: &Sim, a: BodyId, b: BodyId) -> f32 {
+    let (a, b) = (sim.body(a).unwrap(), sim.body(b).unwrap());
+    let to_b = |p: V3| (b.rotation.conjugate() * (a.point(p) - b.position)).as_vec3();
+    let points = a.mesh.edges.iter().flat_map(|e| (0..=8).map(|i| e.a.lerp(e.b, i as f32 / 8.0)));
+    let deeper = |p: V3, depth: f32| b.mesh.contains(p) && !b.mesh.is_near(p, depth);
+    let steps = [0.002, 0.005, 0.01, 0.03, 0.05, 0.1, 0.2];
+    points.map(to_b).fold(0.0, |worst, p| {
+        steps.into_iter().filter(|d| *d > worst).take_while(|d| deeper(p, *d)).last().unwrap_or(worst)
+    })
+}
+
 /// What slides along one of the sides of a groove must notice the other side in time.
 #[test]
 fn sliding_parts_stop_in_corners() {
@@ -1736,16 +1748,82 @@ fn sliding_parts_stop_in_corners() {
         sim.set_pose(cube, D3::new(6.0 * x, 4.0 + 12.0 * y, 30.0), turn);
         for _ in 0..240 {
             sim.step();
-            let (cube, base) = (sim.body(cube).unwrap(), sim.body(base).unwrap());
-            let to_base = |p: V3| (base.rotation.conjugate() * (cube.point(p) - base.position)).as_vec3();
-            let points = cube.mesh.edges.iter().flat_map(|e| (0..=8).map(|i| e.a.lerp(e.b, i as f32 / 8.0)));
-            for p in points.map(to_base).filter(|p| base.mesh.contains(*p)) {
-                let depth = [0.2, 0.1, 0.05, 0.03].into_iter().find(|d| !base.mesh.is_near(p, *d));
-                worst = worst.max(depth.unwrap_or(0.0));
-            }
+            worst = worst.max(depth(&sim, cube, base));
         }
     }
     assert!(worst < 0.05, "{worst}");
+}
+
+/// The same if the sides are separate solids, so that a part of the floor is hidden under the ramp.
+#[test]
+fn sliding_parts_stop_in_corners_between_solids() {
+    let mut worst = 0.0_f32;
+    for k in 0..60 {
+        let floor = cuboid(V3::new(-30.0, -15.0, 0.0), V3::new(30.0, 15.0, 4.0));
+        let ramp = extrude(&[[0.0, 4.0], [15.0, 4.0], [30.0, 4.0], [30.0, 34.0]], 30.0);
+        let mut sim = Sim::default();
+        let base = sim.drop_body(vec![floor, ramp], PLASTIC, [0.0; 2], 0.0).unwrap();
+        sim.set_fixed(base, true);
+        let cube = sim.drop_body(block(6.0, 6.0, 6.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let turn = DQuat::from_rotation_y(-std::f64::consts::FRAC_PI_4);
+        let base_body = sim.body(base).unwrap();
+        let corner = base_body.point(base_body.origin) + D3::Z * 4.0;
+        let along = 5.0 + 20.0 * (k as f64 * 0.618).fract();
+        sim.set_pose(cube, corner + turn * D3::new(along, 0.0, 3.001), turn);
+        for _ in 0..100 {
+            sim.step();
+            worst = worst.max(depth(&sim, cube, base));
+        }
+    }
+    assert!(worst < 0.05, "{worst}");
+}
+
+/// Parts that tumble over a post do not sink into it, since the normals of the contacts turn with the parts.
+#[test]
+fn tumbling_parts_do_not_sink() {
+    let mut worst = 0.0_f32;
+    for k in 0..300 {
+        let random = |i: usize, range: f64| {
+            let x = (k * 7 + i) as f64 * 0.618034 + (k * i) as f64 * 0.414214;
+            range * (x.fract() * 2.0 - 1.0)
+        };
+        let mut sim = Sim::default();
+        let post = sim.drop_body(block(2.0, 2.0, 30.0), PLASTIC, [0.0; 2], 60.0).unwrap();
+        sim.set_fixed(post, true);
+        let size = |i: usize| 25.0 + random(i, 15.0) as f32;
+        let plate = sim.drop_body(block(size(1), size(2), 2.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let start = position(&sim, post) + D3::new(random(3, 5.0), random(4, 5.0), 25.0);
+        let turn = DQuat::from_scaled_axis(D3::new(random(5, 0.5), random(6, 0.5), random(7, 3.0)));
+        let (pose, spin) = ((start, turn), D3::new(random(8, 20.0), random(9, 20.0), random(10, 20.0)));
+        sim.set_state(plate, State { pose, past: pose, velocity: D3::ZERO, spin, last: (D3::ZERO, spin) });
+        for _ in 0..90 {
+            sim.step();
+            worst = worst.max(depth(&sim, plate, post).max(depth(&sim, post, plate)));
+        }
+    }
+    assert!(worst < 0.005, "{worst}");
+}
+
+/// The normal between edges that are almost parallel may turn a lot although the edges themselves hardly move.
+#[test]
+fn almost_parallel_edges_do_not_push() {
+    for spin in [-0.3, 0.3] {
+        let mut sim = Sim::default();
+        let rail = |sim: &mut Sim| sim.drop_body(block(10.0, 10.0, 8.0), PLASTIC, [0.0; 2], 0.0).unwrap();
+        let [fixed, moving] = [rail(&mut sim), rail(&mut sim)];
+        let turn = DQuat::from_rotation_z(std::f64::consts::FRAC_PI_4);
+        sim.set_pose(fixed, D3::Z * 40.0, turn);
+        sim.set_fixed(fixed, true);
+        // The edges face each other, and the gap between them is larger than what the ends move by.
+        let position = D3::new(10.0 * 2.0_f64.sqrt() + 0.04, 0.0, 40.0);
+        let pose = (position, DQuat::from_rotation_x(0.001) * turn);
+        let (velocity, spin) = (D3::Y * 200.0, D3::Y * spin);
+        sim.set_state(moving, State { pose, past: pose, velocity, spin, last: (velocity, spin) });
+        sim.step();
+        let speed = sim.body(moving).unwrap().velocity.x;
+        // They pass so close to each other that they may touch, but not more than that.
+        assert!(speed.abs() < 40.0, "{speed}");
+    }
 }
 
 /// Neither the number of the bodies nor how the steps are divided affects how fast they fall.

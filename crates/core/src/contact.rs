@@ -284,14 +284,13 @@ impl Neighbors {
                     }
                     for e2 in t2.own_e.into_iter().filter(|e| *e != NONE) {
                         let g = m2.edges[e2 as usize].moved(&rot, pose.translation);
-                        let corner = V3::splat(CORNER);
-                        let (lo2, hi2) = (g.a.min(g.b) - behind - corner, g.a.max(g.b) + ahead + corner);
+                        let (lo2, hi2) = (g.a.min(g.b) - behind, g.a.max(g.b) + ahead);
                         for e1 in t1.own_e.into_iter().filter(|e| *e != NONE) {
                             let f = &m1.edges[e1 as usize];
                             if f.a.min(f.b).cmpgt(hi2).any() || f.a.max(f.b).cmplt(lo2).any() {
                                 continue;
                             }
-                            if may_cross(f, &g, farthest + CORNER, turn) {
+                            if may_cross(f, &g, farthest, turn) {
                                 self.edges.push((e2, e1));
                             }
                         }
@@ -399,17 +398,18 @@ struct Query<'a> {
 }
 
 impl Query<'_> {
-    /// The places are where the features meet on the surfaces of the shapes, all in the frame of the first one.
-    fn push(&mut self, c: Candidate, places: [V3; 2]) {
+    /// The places are where the features meet on the surfaces of the shapes, all in the frame of the first one. The result
+    /// tells whether to try another place, because this one is hidden inside of a shape or too far from the feature.
+    fn push(&mut self, c: Candidate, places: [V3; 2]) -> bool {
         let approach = -self.next.at(c.p1).dot(c.n);
         if c.dist - approach.max(0.0) > MARGIN || self.joints.iter().any(|j| j.bears(c.p1, c.n, c.half_width))
         {
-            return;
+            return false;
         }
         let deep = c.dist < -BIRTH_DEPTH && c.past_dist < -BIRTH_DEPTH;
         if deep || c.extended {
             if deep && c.dist < -MAX_DEPTH {
-                return;
+                return false;
             }
             let r = HISTORY_RADIUS + self.past.at(c.p1).length();
             // The depth at the previous step must agree too, otherwise something that has been overlapping
@@ -423,16 +423,17 @@ impl Query<'_> {
             };
             let known = |p: &Past| p.n.dot(c.n) > 0.98 && near(p) && same_depth(p);
             if !self.ws.past.iter().any(known) && !self.is_overlap(&c) {
-                return;
+                return c.extended;
             }
         }
         if let Some((m1, m2, pos21)) = &self.shapes
             && !(m1.is_exposed(places[0], c.n)
                 && m2.is_exposed(pos21.point(places[1]), pos21.rotation * -c.n))
         {
-            return;
+            return true;
         }
         self.ws.candidates.push(c);
+        false
     }
 
     /// Whether there is an actual overlap between the features that could not have been there initially.
@@ -483,7 +484,9 @@ impl Query<'_> {
         let mut last = NONE;
         let (mut p, mut q, mut range) = (V3::ZERO, V3::ZERO, 0.0..0.0);
         // The displacements of the corner relative to the other shape: to the previous position and to the next one.
+        // The features may only meet where their paths cross each other.
         let mut moves = [V3::ZERO; 2];
+        let reach = self.reach;
         for &(corner, i2) in &neighbors.corners1 {
             let (t1, k) = (&m1.tris[corner as usize / 4], corner as usize % 4);
             if corner != last {
@@ -496,14 +499,13 @@ impl Query<'_> {
             let t2 = &m2.tris[i2 as usize];
             let dist = (q - t2.v[0]).dot(t2.n);
             let v = t1.own_v[k];
-            let is_inside = |q: V3| inside(q, &t2.v, t2.n, &t2.edge_kind, dist, self.reach);
-            // They may only meet where they cross each other.
-            let meeting = || {
-                let there = q + crossing(dist, moves.map(|m| (m, m.dot(t2.n))))?;
-                Some((is_inside(there)?, there))
-            };
-            if range.contains(&dist)
-                && let Some((extended, there)) = is_inside(q).map(|e| (e, q - t2.n * dist)).or_else(meeting)
+            if !range.contains(&dist) {
+                continue;
+            }
+            let is_inside = |q: V3| Some((inside(q, &t2.v, t2.n, &t2.edge_kind, dist, reach)?, q));
+            let here = is_inside(q - t2.n * dist);
+            let meeting = || is_inside(q + crossing(dist, moves.map(|m| (m, m.dot(t2.n))))?);
+            if let Some(found) = here.or_else(meeting)
                 && let n2 = rot * t2.n
                 && supports(m1.cone(v), n2)
             {
@@ -513,8 +515,13 @@ impl Query<'_> {
                 let base = base + self.past.at(base);
                 let past_dist = (p - base).dot(n2 + self.past.linear * n2);
                 let half_width = t2.half_width;
-                let places = [p, rot * there + pos12.translation];
-                self.push(Candidate { p1: p, n: -n2, dist, past_dist, fid, extended, half_width }, places);
+                let mut push = |(extended, there)| {
+                    let places = [p, rot * there + pos12.translation];
+                    self.push(Candidate { p1: p, n: -n2, dist, past_dist, fid, extended, half_width }, places)
+                };
+                if push(found) && here.is_some() {
+                    meeting().map(push);
+                }
             }
         }
         last = NONE;
@@ -529,20 +536,28 @@ impl Query<'_> {
             let t1 = &m1.tris[i1 as usize];
             let dist = (p - t1.v[0]).dot(t1.n);
             let v = t2.own_v[k];
-            let is_inside = |p: V3| inside(p, &t1.v, t1.n, &t1.edge_kind, dist, self.reach);
-            let meeting = || {
-                let there = p + crossing(dist, moves.map(|m| (m, m.dot(t1.n))))?;
-                Some((is_inside(there)?, there))
-            };
-            if range.contains(&dist)
-                && let Some((extended, there)) = is_inside(p).map(|e| (e, p - t1.n * dist)).or_else(meeting)
+            if !range.contains(&dist) {
+                continue;
+            }
+            let is_inside = |p: V3| Some((inside(p, &t1.v, t1.n, &t1.edge_kind, dist, reach)?, p));
+            let here = is_inside(p - t1.n * dist);
+            let meeting = || is_inside(p + crossing(dist, moves.map(|m| (m, m.dot(t1.n))))?);
+            if let Some(found) = here.or_else(meeting)
                 && supports(m2.cone(v), inv * t1.n)
             {
                 let fid = [FID_FACE | t1.patch, FID_VERTEX | v];
                 let p1 = p - t1.n * dist;
                 let past_dist = dist + self.past.at(p).dot(t1.n);
                 let half_width = t1.half_width;
-                self.push(Candidate { p1, n: t1.n, dist, past_dist, fid, extended, half_width }, [there, p]);
+                let mut push = |(extended, there)| {
+                    self.push(
+                        Candidate { p1, n: t1.n, dist, past_dist, fid, extended, half_width },
+                        [there, p],
+                    )
+                };
+                if push(found) && here.is_some() {
+                    meeting().map(push);
+                }
             }
         }
         last = NONE;
@@ -560,21 +575,25 @@ impl Query<'_> {
             if !range.contains(&dist) {
                 continue;
             }
-            let far = extended_reach(self.reach, dist);
+            let far = extended_reach(reach, dist);
+            let here = (beyond <= far).then_some((p1, p1 + n * dist, beyond));
+            let moves = [&self.past, &self.next].map(|f| f.at(p1)).map(|m| (m, m.dot(n)));
             let meeting = || {
-                let shift =
-                    crossing(dist, [&self.past, &self.next].map(|f| f.at(p1)).map(|m| (m, m.dot(n))))?;
+                let shift = crossing(dist, moves)?;
                 let moved = Edge { a: g.a + shift, b: g.b + shift, ..g };
                 let (p1, n, dist, beyond) = edge_edge(f, &moved, tolerance)?;
                 (beyond <= far).then_some((p1, p1 + n * dist - shift, beyond))
             };
-            let found = if beyond <= far { Some((p1, p1 + n * dist, beyond)) } else { meeting() };
-            if let Some((p1, p2, beyond)) = found {
-                let extended = beyond > self.reach;
+            if let Some(found) = here.or_else(meeting) {
                 let fid = [FID_EDGE | e1, FID_EDGE | e2];
-                let past_dist = dist + self.past.at(p1).dot(n);
                 let half_width = f.half_width.max(g.half_width);
-                self.push(Candidate { p1, n, dist, past_dist, fid, extended, half_width }, [p1, p2]);
+                let mut push = |(p1, p2, beyond): (V3, V3, f32)| {
+                    let (extended, past_dist) = (beyond > reach, dist + self.past.at(p1).dot(n));
+                    self.push(Candidate { p1, n, dist, past_dist, fid, extended, half_width }, [p1, p2])
+                };
+                if push(found) && here.is_some() {
+                    meeting().map(push);
+                }
             }
         }
         self.ws.neighbors = neighbors;
@@ -892,15 +911,9 @@ fn edge_edge(e1: &Edge, e2: &Edge, tolerance: f32) -> Option<(V3, V3, f32, f32)>
     // The contact must not be lost when it passes from one edge to the next one, so consider the distance from
     // the end of one edge to the line of the other one. It is much shorter than along the edge if they are
     // almost parallel, as the rims of a pin and its hole are.
-    let ends = |length: f32, corners: [bool; 2]| {
-        let [start, end] = corners.map(|is_corner| if is_corner { CORNER / length } else { 0.0 });
-        (-start, 1.0 + end)
-    };
-    let (ends1, ends2) = (ends(u.length(), e1.corners), ends(v.length(), e2.corners));
-    let beyond = |x: f32, (start, end): (f32, f32)| (x - end).max(start - x);
-    let beyond = (beyond(s, ends1) * u.length()).max(beyond(t, ends2) * v.length());
-    let beyond = beyond * sq.sqrt() / (u.length() * v.length());
-    Some((a + u * s.clamp(ends1.0, ends1.1), n, dist, beyond))
+    let beyond = |x: f32| (x - 1.0).max(-x);
+    let beyond = (beyond(s) * u.length()).max(beyond(t) * v.length()) * sq.sqrt() / (u.length() * v.length());
+    Some((a + u * s.clamp(0.0, 1.0), n, dist, beyond))
 }
 
 impl Pair {

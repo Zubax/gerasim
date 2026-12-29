@@ -26,7 +26,8 @@ pub enum EdgeKind {
     Concave,
 }
 
-/// A convex edge, the only kind that can take part in an edge-edge contact.
+/// A convex edge, the only kind that can take part in an edge-edge contact. If it ends in a corner, it is extended
+/// behind the other face, such that whatever lies in the corner is always supported by both of the faces.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Edge {
     pub a: V3,
@@ -36,9 +37,6 @@ pub struct Edge {
     pub n1: V3,
     /// The largest of the adjacent faces.
     pub half_width: f32,
-    /// Whether the edge ends in a corner, in which case it has to be extended a little behind the other face, such that
-    /// whatever lies in the corner or slides into it is always supported by both of the faces.
-    pub corners: [bool; 2],
 }
 
 impl Edge {
@@ -49,7 +47,6 @@ impl Edge {
             n0: *rotation * self.n0,
             n1: *rotation * self.n1,
             half_width: self.half_width,
-            corners: self.corners,
         }
     }
 }
@@ -276,9 +273,11 @@ impl CollisionMesh {
         let mut edges = std::mem::take(&mut self.edges);
         for (edge, source) in edges.iter_mut().zip(sources) {
             let dir = (edge.b - edge.a).normalize_or_zero();
-            for (k, (end, out)) in [(edge.a, -dir), (edge.b, dir)].into_iter().enumerate() {
+            for (end, out) in [(&mut edge.a, -dir), (&mut edge.b, dir)] {
                 let is_blocked = |t: &Tri| t.source[0] != *source && t.n.dot(out) < -FLAT_ANGLE;
-                edge.corners[k] |= !self.visit_near(end, SEAM, |t| !is_blocked(t));
+                if !self.visit_near(*end, SEAM, |t| !is_blocked(t)) {
+                    *end += out * CORNER;
+                }
             }
         }
         self.edges = edges;
@@ -438,8 +437,7 @@ impl CollisionMesh {
                 self.tris[first_tri + t0].own_e[s0 as usize % 3] = self.edges.len() as u32;
                 let width = |t: usize| facets[patch[t] as usize].width;
                 convex_edges.push((self.edges.len(), [va, vb], [t0, t1]));
-                let half_width = width(t0).max(width(t1)) / 2.0;
-                self.edges.push(Edge { a, b, n0, n1, half_width, corners: [false; 2] });
+                self.edges.push(Edge { a, b, n0, n1, half_width: width(t0).max(width(t1)) / 2.0 });
             } else {
                 for v in [va, vb] {
                     corners.entry(v).or_default().extend([[t0, t1], [t1, t0]]);
@@ -447,14 +445,16 @@ impl CollisionMesh {
             }
         }
         for (edge, ends, sides) in convex_edges {
-            let Edge { a, b, corners: is_corner, .. } = &mut self.edges[edge];
+            let Edge { a, b, .. } = &mut self.edges[edge];
             let dir = (*b - *a).normalize_or_zero();
-            for (end, v, out) in [(0, ends[0], -dir), (1, ends[1], dir)] {
+            for (end, v, out) in [(a, ends[0], -dir), (b, ends[1], dir)] {
                 // One of the faces of the edge continues to the corner, and the other face is there.
                 let behind = |[t0, t1]: &[usize; 2]| {
                     sides.iter().any(|t| patch[*t] == patch[*t0]) && normals[*t1].dot(out) < -FLAT_ANGLE
                 };
-                is_corner[end] = corners.get(&v).is_some_and(|c| c.iter().any(behind));
+                if corners.get(&v).is_some_and(|c| c.iter().any(behind)) {
+                    *end += out * CORNER;
+                }
             }
         }
         for (t, tri) in idx.iter().enumerate() {
