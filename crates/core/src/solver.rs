@@ -49,8 +49,9 @@ const FRICTION_VIOLATION: f64 = 0.3;
 const LINE_TOLERANCE: f64 = 0.05;
 /// Acceptable error of the speeds, mm/s.
 const TOLERANCE: f64 = 1.0e-3;
-/// The same relative to the largest speed, or to the largest effect of the contacts on it if that is smaller, if there are
-/// more bodies than `MANY_BODIES`.
+/// If there are more bodies than `MANY_BODIES`, the last correction of the speeds may be larger by this fraction of the
+/// largest speed. What remains after it is much smaller, unlike the error of the initial guess, which has to be corrected
+/// anyway, otherwise it would accumulate.
 const RELATIVE_TOLERANCE: f64 = 0.01;
 const MANY_BODIES: usize = 100;
 
@@ -306,14 +307,9 @@ impl Solver {
         rows: &[Row],
         iterations: &mut u32,
     ) -> bool {
-        let mut tolerance = TOLERANCE;
-        if bodies.len() > MANY_BODIES {
-            self.delta.clear();
-            self.delta
-                .extend(self.velocities.iter().zip(&self.free).map(|(v, f)| [v[0] - f[0], v[1] - f[1]]));
-            let [fastest, change] = [&self.velocities, &self.delta].map(|v| speed(bodies, v, |_, v| *v));
-            tolerance += RELATIVE_TOLERANCE * fastest.min(change);
-        }
+        let fastest = speed(bodies, &self.velocities, |_, v| *v);
+        let tolerance =
+            if bodies.len() > MANY_BODIES { TOLERANCE + RELATIVE_TOLERANCE * fastest } else { TOLERANCE };
         // The list of the near contacts may be too long.
         self.reserves.clear();
         self.reserves.resize(bodies.len() + 1, 0.0);
@@ -321,7 +317,7 @@ impl Solver {
             self.assemble(bodies, contacts, rows);
             // This is an upper bound on the error because the constraints can only make it smaller.
             let error = speed(bodies, &self.gradient, |b, g| [g[0] / b.mass, g[1] * 3.0 / trace(&b.inertia)]);
-            if error <= tolerance {
+            if error <= TOLERANCE {
                 return true;
             }
             *iterations += 1;
