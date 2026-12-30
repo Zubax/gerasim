@@ -106,8 +106,8 @@ function reserve(count: number): void {
 
 function addPart({ items, parts, tolerance }: SolidData, part: number, place: ArrayLike<number> = IDENTITY): void {
   const { item, matrix, surface } = parts[part]!;
-  const { positions, indices, faceStarts } = items.get(item)!;
-  world.add_part(positions, indices, faceStarts, new Float64Array(multiply(place, matrix)), tolerance, surface);
+  const { positions, indices, faceStarts, deviation = tolerance } = items.get(item)!;
+  world.add_part(positions, indices, faceStarts, new Float64Array(multiply(place, matrix)), deviation, surface);
 }
 
 /** Makes a body out of the parts that have been added. */

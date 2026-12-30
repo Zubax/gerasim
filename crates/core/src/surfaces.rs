@@ -120,10 +120,12 @@ pub fn recognize(verts: &[D3], tris: &[[u32; 3]], colors: &[u32], noise: f64) ->
 
 /// The facets are chords, and the angle between two of them is that of an arc of about the same length.
 fn deviation(verts: &[D3], facets: &[Facet], surface: &Surface, members: &[u32]) -> f64 {
-    // Maybe the others are supposed to be angular.
     let limit = match surface {
         Surface::Plane(_) => return 0.0,
-        Surface::Round(_) => f64::INFINITY,
+        Surface::Round(round) => {
+            members.iter().map(|&m| round.depth(facets[m as usize].center)).fold(0.0, f64::max)
+        }
+        // Maybe it is supposed to be angular.
         Surface::Other => 0.1,
     };
     let own: HashSet<u32> = members.iter().copied().collect();

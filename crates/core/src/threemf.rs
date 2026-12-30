@@ -1,9 +1,8 @@
 //! 3MF files: archives with one or several models in XML. The coordinates are in the units given in the file.
 
 use crate::geom::D3;
-use crate::mesh::{Model, Triangles};
+use crate::mesh::{Model, Precision, Triangles};
 use crate::step::Color;
-use crate::stl::Precision;
 use crate::zip::Archive;
 use glam::{DMat3, DMat4, DQuat};
 use quick_xml::events::{BytesStart, Event};
@@ -63,7 +62,6 @@ struct Note {
 struct Object {
     name: String,
     triangles: Triangles,
-    precision: Precision,
     components: Vec<Component>,
     /// Auxiliary shapes such as the supports for printing.
     hidden: bool,
@@ -77,6 +75,8 @@ struct Reader3mf {
     /// The objects in the order of their appearance.
     order: Vec<Key>,
     palette: Vec<Color>,
+    /// Their indices in the palette, starting from one.
+    known_colors: HashMap<[u32; 4], u32>,
     items: Vec<Component>,
 }
 
@@ -341,21 +341,8 @@ impl Reader3mf {
             let Some((first, last)) = note.triangles else { continue };
             let all = &object.triangles;
             let Some(tris) = all.tris.get(first..=last) else { return };
-            // Only take the vertices that it needs.
-            let mut indices: HashMap<u32, u32> = HashMap::new();
-            let mut triangles = Triangles {
-                colors: all.colors[first..=last].to_vec(),
-                noise: all.noise,
-                ..Default::default()
-            };
-            for t in tris {
-                triangles.tris.push(t.map(|v| {
-                    *indices.entry(v).or_insert_with(|| {
-                        triangles.verts.push(all.verts[v as usize]);
-                        triangles.verts.len() as u32 - 1
-                    })
-                }));
-            }
+            let tris = tris.iter().copied().zip(all.colors[first..=last].iter().copied());
+            let triangles = Triangles::select(&all.verts, all.noise, tris);
             parts.push((Object { name: note.name, triangles, ..Default::default() }, note.role));
         }
         // There is nothing to divide otherwise.
@@ -390,6 +377,7 @@ impl Reader3mf {
         let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut group = 0;
         let mut object: Option<(u32, Object, Option<u32>)> = None;
+        let mut precision = Precision::default();
         let coordinate = |a: &Attributes, name: &str, precision: &mut Precision| -> Result<f64, String> {
             let value = a.get(name).and_then(|x| precision.parse(x.trim()));
             value.filter(|x| x.is_finite()).ok_or_else(|| "some of the coordinates are not valid".into())
@@ -409,9 +397,12 @@ impl Reader3mf {
                     "basematerials" | "colorgroup" => group = a.number("id").unwrap_or(0),
                     "base" | "color" => {
                         let color = a.get("displaycolor").or(a.get("color")).and_then(color);
+                        // Different colors are different faces, so the same ones must have the same index.
                         let index = color.map_or(0, |c| {
-                            self.palette.push(c);
-                            self.palette.len() as u32
+                            *self.known_colors.entry(c.map(f32::to_bits)).or_insert_with(|| {
+                                self.palette.push(c);
+                                self.palette.len() as u32
+                            })
                         });
                         groups.entry(group).or_default().push(index);
                     }
@@ -425,13 +416,14 @@ impl Reader3mf {
                             ..Default::default()
                         };
                         object = Some((id, found, a.number("pid")));
+                        precision = Precision::default();
                     }
                     "vertex" => {
                         if let Some((_, object, _)) = &mut object {
                             let p = D3::new(
-                                coordinate(a, "x", &mut object.precision)?,
-                                coordinate(a, "y", &mut object.precision)?,
-                                coordinate(a, "z", &mut object.precision)?,
+                                coordinate(a, "x", &mut precision)?,
+                                coordinate(a, "y", &mut precision)?,
+                                coordinate(a, "z", &mut precision)?,
                             );
                             object.triangles.verts.push(p);
                         }
@@ -461,7 +453,10 @@ impl Reader3mf {
                     _ => {}
                 },
                 Element::End("object") => {
-                    if let Some((id, object, _)) = object.take() {
+                    if let Some((id, mut object, _)) = object.take() {
+                        let triangles = &mut object.triangles;
+                        triangles.noise = precision.error(triangles.largest()) * scale;
+                        triangles.verts.iter_mut().for_each(|v| *v *= scale);
                         let key = (own.clone(), id);
                         self.order.push(key.clone());
                         self.objects.insert(key, object);
@@ -471,11 +466,6 @@ impl Reader3mf {
             }
             Ok(())
         })?;
-        for object in self.objects.iter_mut().filter(|((path, _), _)| *path == own).map(|(_, o)| o) {
-            let triangles = &mut object.triangles;
-            triangles.noise = object.precision.error(triangles.largest()) * scale;
-            triangles.verts.iter_mut().for_each(|v| *v *= scale);
-        }
         Ok(others)
     }
 

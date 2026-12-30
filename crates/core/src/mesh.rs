@@ -30,6 +30,69 @@ pub struct Triangles {
     pub noise: f64,
 }
 
+impl Triangles {
+    pub(crate) fn add(&mut self, corners: [D3; 3]) {
+        let first = self.verts.len() as u32;
+        self.verts.extend(corners);
+        self.tris.push([first, first + 1, first + 2]);
+    }
+
+    /// The largest coordinate.
+    pub(crate) fn largest(&self) -> f64 {
+        self.verts.iter().map(|v| v.abs().max_element()).fold(0.0, f64::max)
+    }
+
+    /// Takes some of the triangles, which are given along with their colors, and the vertices that they need.
+    pub(crate) fn select(verts: &[D3], noise: f64, tris: impl IntoIterator<Item = ([u32; 3], u32)>) -> Self {
+        let mut out = Self { noise, ..Default::default() };
+        let mut indices: HashMap<u32, u32> = HashMap::new();
+        for (t, color) in tris {
+            out.colors.push(color);
+            out.tris.push(t.map(|v| {
+                *indices.entry(v).or_insert_with(|| {
+                    out.verts.push(verts[v as usize]);
+                    out.verts.len() as u32 - 1
+                })
+            }));
+        }
+        out
+    }
+}
+
+/// How exact the numbers in a text are.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Precision {
+    /// Most digits after the leading zeros.
+    digits: usize,
+    /// The largest weight of the last digit among the numbers that have this many digits. The other ones may be exact.
+    unit: f64,
+}
+
+impl Precision {
+    pub fn parse(&mut self, text: &str) -> Option<f64> {
+        let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+        let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len() as i32);
+        let digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|c| *c == b'0').count();
+        // The whole numbers are exact.
+        if digits >= self.digits && fraction > 0 {
+            let unit = 10.0_f64.powi(exponent.parse::<i32>().unwrap_or(0) - fraction);
+            self.unit = if digits > self.digits { unit } else { self.unit.max(unit) };
+            self.digits = digits;
+        }
+        text.parse().ok()
+    }
+
+    /// Rounding error of the numbers up to the given one.
+    pub fn error(&self, largest: f64) -> f64 {
+        // They have probably been stored with a single precision before.
+        let stored = largest * f32::EPSILON as f64 / 2.0;
+        // Nobody rounds the numbers more than this, so shorter ones must be exact.
+        let is_rounded = self.digits >= 6 || self.digits >= 4 && self.unit < 2.0e-3;
+        let shown = if is_rounded { self.unit / 2.0 } else { 0.0 };
+        shown.max(stored)
+    }
+}
+
 /// The vertices are not shared between the faces.
 #[derive(Clone, Debug, Default)]
 pub struct Mesh {
@@ -93,11 +156,6 @@ impl Model {
     /// Finds the faces. This takes much longer than everything else.
     pub fn recognize(&mut self) {
         self.items.iter_mut().for_each(|i| i.recognize(&self.palette));
-    }
-
-    /// Largest distance between the triangles and the curved surfaces that they approximate, mm.
-    pub fn deviation(&self) -> f64 {
-        self.items.iter().map(|i| i.deviation).fold(0.0, f64::max)
     }
 }
 
@@ -164,7 +222,13 @@ type Side = ([u32; 2], u32, bool);
 /// solids that touch each other, and every pair has the inside of one of them in between.
 fn pair(verts: &[D3], tris: &[[u32; 3]], sides: &[Side]) -> Vec<[Side; 2]> {
     if let &[a, b] = sides {
-        return vec![[a, b]];
+        // The same triangle may be there twice, and then nothing is known about the other side.
+        let sorted = |s: Side| {
+            let mut t = tris[s.1 as usize];
+            t.sort_unstable();
+            t
+        };
+        return if a.2 == b.2 && sorted(a) == sorted(b) { vec![] } else { vec![[a, b]] };
     }
     let ([a, b], ..) = sides[0];
     let (origin, axis) = (verts[a as usize], (verts[b as usize] - verts[a as usize]).normalize_or(D3::Z));
@@ -262,21 +326,10 @@ fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
     }
     let mut solids = vec![];
     for (i, shell) in shells.iter().enumerate().filter(|(i, _)| hosts[*i].is_none()) {
-        let mut solid = Triangles { noise: all.noise, ..Default::default() };
-        let mut indices: HashMap<u32, u32> = HashMap::new();
         let cavities = shells.iter().zip(&hosts).filter(|(_, h)| **h == Some(i)).map(|(s, _)| s);
-        for part in std::iter::once(shell).chain(cavities) {
-            solid.colors.extend(&part.colors);
-            for t in &part.tris {
-                solid.tris.push(t.map(|v| {
-                    *indices.entry(v).or_insert_with(|| {
-                        solid.verts.push(verts[v as usize]);
-                        solid.verts.len() as u32 - 1
-                    })
-                }));
-            }
-        }
-        solids.push((solid, shell.closed));
+        let parts = std::iter::once(shell).chain(cavities);
+        let tris = parts.flat_map(|p| p.tris.iter().copied().zip(p.colors.iter().copied()));
+        solids.push((Triangles::select(&verts, all.noise, tris), shell.closed));
     }
     solids
 }
@@ -401,10 +454,8 @@ impl Shell {
             let mut border = vec![start];
             while end != start {
                 border.push(end);
-                let Some(i) = sides.iter().rposition(|([a, _], _)| *a == end) else {
-                    self.closed = false;
-                    return;
-                };
+                // If the mesh is damaged there, the rest of the border is not known, so assume that it is straight.
+                let Some(i) = sides.iter().rposition(|([a, _], _)| *a == end) else { break };
                 end = sides.swap_remove(i).0[1];
             }
             holes.push((Hole::new(verts, border), color));

@@ -38,8 +38,8 @@ function read(data: Uint8Array, isStl = true): Loaded {
   file.recognize();
   const info: ModelInfo = JSON.parse(file.info());
   const meshes = info.items.map(({ faces }, i): ItemMesh => {
-    const { positions, normals, indices, faceStarts, irregular } = file.mesh(i);
-    return { positions, normals, indices, faceStarts, irregular, faceIds: Uint32Array.from({ length: faces }, (_, k) => k) };
+    const { positions, normals, indices, faceStarts, irregular, deviation } = file.mesh(i);
+    return { positions, normals, indices, faceStarts, irregular, deviation, faceIds: Uint32Array.from({ length: faces }, (_, k) => k) };
   });
   return { info, meshes, file, volumes: meshes.map(volumeOf) };
 }
@@ -117,9 +117,9 @@ for (const r of [0.5, 3, 10, 30]) {
     const pin = cad.fuse(cad.makeCylinder(r - clearance, depth), cad.translate(cad.makeCylinder(1.5 * r, depth / 4), 0, 0, depth));
     const world = new World();
     const add = (shape: ShapeHandle, offset: number[]) => {
-      const { meshes, info } = read(cad.exportStl(shape, deflection));
-      const { positions, indices, faceStarts } = meshes[0]!;
-      world.add_part(positions, indices, faceStarts, IDENTITY, info.tolerance, false);
+      const { meshes } = read(cad.exportStl(shape, deflection));
+      const { positions, indices, faceStarts, deviation } = meshes[0]!;
+      world.add_part(positions, indices, faceStarts, IDENTITY, deviation!, false);
       return world.add_body(1000, false, new Float64Array(offset))!;
     };
     const [a, b] = [add(plate, [0, 0, 0]), add(pin, [6 * r, 0, depth + 1])];
@@ -218,9 +218,9 @@ check(Math.abs(far.volumes[0]! - 201) < 0.1, `a shim far from the origin: ${far.
   const pipe = cad.cut(cad.makeCylinder(60, 20), cad.translate(cad.makeCylinder(59.6, 30), 0, 0, -5));
   const world = new World();
   const add = (data: Uint8Array, z: number) => {
-    const { meshes, info } = read(data);
-    const { positions, indices, faceStarts } = meshes[0]!;
-    world.add_part(positions, indices, faceStarts, IDENTITY, info.tolerance, false);
+    const { meshes } = read(data);
+    const { positions, indices, faceStarts, deviation } = meshes[0]!;
+    world.add_part(positions, indices, faceStarts, IDENTITY, deviation!, false);
     return world.add_body(1000, false, new Float64Array([0, 0, z]))!;
   };
   const angle = Math.PI / 18;
@@ -245,8 +245,8 @@ function bar(isUpper: boolean): Vec3[][] {
 const bars = new World();
 const [lower, upper] = [false, true].map((isUpper) => {
   const { meshes, info } = read(stl(bar(isUpper)));
-  const { positions, indices, faceStarts } = meshes[0]!;
-  bars.add_part(positions, indices, faceStarts, IDENTITY, info.tolerance, !info.items[0]!.solid);
+  const { positions, indices, faceStarts, deviation } = meshes[0]!;
+  bars.add_part(positions, indices, faceStarts, IDENTITY, deviation!, !info.items[0]!.solid);
   return bars.add_body(1000, false, new Float64Array([0, 0, isUpper ? 10.3 : 0]))!;
 }) as [number, number];
 bars.set_fixed(lower, true);
@@ -260,6 +260,8 @@ check(Math.abs(crossing - 10) < 0.01, `a ridge rests on another one: ${crossing.
 const fold: Vec3[] = [[0, 0, 0], [10, 0, 0], [5, 0, 5]];
 const pleated = read(stl([...box, fold, inverted([fold])[0]!, fold, inverted([fold])[0]!]));
 check(pleated.info.items[0]!.solid && Math.abs(pleated.volumes[0]! - 1000) < 1, `a box with pleats: ${summary(pleated)}`);
+const damaged = read(stl([...prism(circle, 10).slice(1), prism(circle, 10)[1]!]));
+check(damaged.info.items[0]!.solid && Math.abs(damaged.volumes[0]! - 783) < 1, `a triangle is repeated instead of another one: ${summary(damaged)}`);
 // Something that is flat remains so even if it is divided into many pieces.
 const bevel = (shape: ShapeHandle, sign: number) =>
   cad.cut(shape, cad.translate(turned(cad.translate(cad.makeBox(80, 40, 10), -10, sign > 0 ? 0 : -40, 0), 1, 0, 0, (-sign * Math.PI) / 6), 0, sign > 0 ? 14 : 6, 5));
@@ -287,9 +289,9 @@ const oval = (rx: number, ry: number, n: number) => polygon(n, 1).map(([x, y]): 
     return [...inverted(flat(0)), ...flat(10), ...wall([p, q]), ...wall([r, s])];
   });
   const add = (triangles: Vec3[][], z: number) => {
-    const { meshes, info } = read(stl(triangles));
-    const { positions, indices, faceStarts } = meshes[0]!;
-    world.add_part(positions, indices, faceStarts, IDENTITY, info.tolerance, false);
+    const { meshes } = read(stl(triangles));
+    const { positions, indices, faceStarts, deviation } = meshes[0]!;
+    world.add_part(positions, indices, faceStarts, IDENTITY, deviation!, false);
     return world.add_body(1000, false, new Float64Array([0, 0, z]))!;
   };
   const [a, b] = [add(ring, 0), add(prism(oval(4.99, 3.49, 100), 20), 10.5)];
@@ -299,6 +301,8 @@ const oval = (rx: number, ry: number, n: number) => polygon(n, 1).map(([x, y]): 
   check(height < 0.01, `an oval pin enters an oval hole: ${height.toFixed(3)}`);
 }
 
+/** Which side of the box the triangle is on. */
+const sideOf = (t: Vec3[]) => [0, 1, 2].flatMap((k) => [0, 10].map((x) => t.every((p) => p[k] === x))).indexOf(true);
 const text = (...names: string[]) =>
   names.map((name, i) => `solid ${name}\n${prism(square, 10, [20 * i, 0, 0]).map((t) => `facet normal 0 0 0\nouter loop\n${t.map((p) => `vertex ${p.join(" ")}\n`).join("")}endloop\nendfacet\n`).join("")}endsolid ${name}\n`).join("");
 const encode = (s: string) => new TextEncoder().encode(s);
@@ -313,6 +317,9 @@ const tiny = read(stl(box.map((t) => t.map((p) => p.map((x) => x / 1000) as Vec3
 check(tiny.file.suggested_scale() === 1000 && Math.abs(tiny.volumes[0]! - 1000) < 0.1, `the unit is a meter: ${tiny.volumes[0]}`);
 tiny.file.rescale(25.4);
 check(Math.abs(JSON.parse(tiny.file.info()).hi[0] - 0.254) < 1e-6, "the unit can be changed");
+const patches = Array.from({ length: 6 }, (_, i) => `solid side${i}\n${box.filter((t) => sideOf(t) === i).map(facet).join("")}endsolid\n`);
+const whole = read(encode(patches.join("")));
+check(summary(whole) === "solid 6 plane, 1000 mm³", `a box whose sides are separate: ${summary(whole)}`);
 const errorOf = (data: Uint8Array, isStl = true) => {
   try {
     return read(data, isStl) && "";
@@ -383,6 +390,10 @@ const names = sliced.info.nodes.map(({ name, items }) => `${name}: ${items}`).jo
 check(names === "Case: ; Shell: 0; Row: ; First: 1; Third: 2", `the parts: ${names}`);
 check(sliced.file.num_negative() === 2, `${sliced.file.num_negative()} negative volumes`);
 
+const palette = box.map(() => '<m:color color="#336699"/>').join("");
+const painted = model(`<m:colorgroup id="9">${palette}</m:colorgroup><object id="1">${meshOf(box, (i) => ` pid="9" p1="${i}"`)}</object>`, '<item objectid="1"/>');
+const sides = read(zip({ "3D/3dmodel.model": painted }), false).info.items[0]!.faces;
+check(sides === 6, `the same color of every triangle does not divide the faces: ${sides}`);
 const project = JSON.stringify({ objects: [{ id: 4, volumes: [{ id: 1, type: "ModelPart" }, { id: 2, type: "NegativeVolume" }] }], project: {} });
 const latest = read(zip({ "3D/3dmodel.model": parts, "Metadata/PrusaSlicer3_project.json": project }), false);
 check(latest.file.num_negative() === 2 && latest.info.items.length === 4, `the newest format: ${latest.info.items.length} solids`);

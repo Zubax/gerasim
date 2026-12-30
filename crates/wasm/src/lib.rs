@@ -169,6 +169,7 @@ pub struct FaceMesh {
     #[wasm_bindgen(js_name = faceStarts)]
     pub face_starts: Vec<u32>,
     pub irregular: Vec<u32>,
+    pub deviation: f64,
 }
 
 #[wasm_bindgen]
@@ -233,7 +234,7 @@ impl MeshFile {
             hosts: vec![],
             lo: m.lo.to_array(),
             hi: m.hi.to_array(),
-            tolerance: m.deviation(),
+            tolerance: 0.0,
             detail_thickness: 0.0,
         };
         Ok(serde_json::to_string(&info)?)
@@ -249,7 +250,7 @@ impl MeshFile {
         let item = &mut self.model.items[item as usize];
         let mesh::Mesh { positions, normals, indices, face_starts } = std::mem::take(&mut item.mesh);
         let irregular = std::mem::take(&mut item.irregular);
-        FaceMesh { positions, normals, indices, face_starts, irregular }
+        FaceMesh { positions, normals, indices, face_starts, irregular, deviation: item.deviation }
     }
 }
 

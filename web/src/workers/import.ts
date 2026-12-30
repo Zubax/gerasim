@@ -117,8 +117,8 @@ function classify(detailThickness: number): void {
 
 function readModel(): ModelInfo {
   const info: ModelInfo = JSON.parse((triangles ?? file).info());
-  // The user is going to see this many digits. If there is nothing to choose, this is a measured value, which must be exact.
-  return triangles ? info : { ...info, tolerance: Number(info.tolerance.toPrecision(2)) };
+  // The user is going to see this many digits.
+  return { ...info, tolerance: Number(info.tolerance.toPrecision(2)) };
 }
 
 /** Tessellates everything that collides. */
@@ -139,10 +139,10 @@ function readMeshes(file: MeshFile): Map<number, ItemMesh> {
   return new Map(
     model.items.map(({ faces }, i) => {
       const mesh = file.mesh(i);
-      const { positions, normals, indices, faceStarts, irregular } = mesh;
+      const { positions, normals, indices, faceStarts, irregular, deviation } = mesh;
       mesh.free();
       const faceIds = Uint32Array.from({ length: faces }, (_, k) => k);
-      return [i, { positions, normals, indices, faceStarts, faceIds, irregular }];
+      return [i, { positions, normals, indices, faceStarts, faceIds, irregular, deviation }];
     }),
   );
 }

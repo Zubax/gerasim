@@ -70,6 +70,8 @@ export interface ItemMesh {
   faceIds: Uint32Array;
   /** Faces that are known to be neither flat nor round, even if they look like that; the same kind of indices. */
   irregular?: Uint32Array;
+  /** Chord deviation if it is not the one that has been asked for. */
+  deviation?: number;
 }
 
 /** Face of the item that the triangle belongs to, as an index into `faceStarts`. */

@@ -1,7 +1,7 @@
 //! STL files, both binary and text.
 
 use crate::geom::D3;
-use crate::mesh::{Model, Triangles};
+use crate::mesh::{Model, Precision, Triangles};
 use glam::DMat4;
 
 /// Size of the header and of the number of triangles.
@@ -103,15 +103,34 @@ impl Stl {
 
     /// There are no units in the file, so the number of millimeters in one has to be given.
     pub fn model(&self, scale: f64) -> Model {
-        let mut model = Model::new(vec![]);
-        let is_single = self.solids.len() == 1;
-        for (k, (name, solid)) in self.solids.iter().enumerate() {
-            let mut solid = solid.clone();
+        let mut scaled = self.solids.clone();
+        for (_, solid) in &mut scaled {
             solid.verts.iter_mut().for_each(|v| *v *= scale);
             solid.noise *= scale;
-            let items = model.add_items(&solid);
+        }
+        let model = Self::make_model(&scaled);
+        let count_open = |m: &Model| m.items.iter().filter(|i| !i.closed).count();
+        if scaled.len() == 1 || count_open(&model) == 0 {
+            return model;
+        }
+        // Some programs write every side of a solid separately.
+        let mut all = Triangles::default();
+        for (_, solid) in &scaled {
+            let first = all.verts.len() as u32;
+            all.verts.extend(&solid.verts);
+            all.tris.extend(solid.tris.iter().map(|t| t.map(|v| first + v)));
+            all.noise = all.noise.max(solid.noise);
+        }
+        let joined = Self::make_model(&[(String::new(), all)]);
+        if count_open(&joined) < count_open(&model) { joined } else { model }
+    }
+
+    fn make_model(solids: &[(String, Triangles)]) -> Model {
+        let mut model = Model::new(vec![]);
+        for (k, (name, solid)) in solids.iter().enumerate() {
+            let items = model.add_items(solid);
             let name = match name.as_str() {
-                _ if is_single => String::new(),
+                _ if solids.len() == 1 => String::new(),
                 "" => format!("Solid {}", k + 1),
                 name => name.into(),
             };
@@ -130,51 +149,4 @@ fn is_text(data: &[u8]) -> bool {
     }
     let is_solid = start.trim_ascii_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case(b"solid"));
     is_solid && !start.contains(&0)
-}
-
-impl Triangles {
-    fn add(&mut self, corners: [D3; 3]) {
-        let first = self.verts.len() as u32;
-        self.verts.extend(corners);
-        self.tris.push([first, first + 1, first + 2]);
-    }
-
-    /// The largest coordinate.
-    pub(crate) fn largest(&self) -> f64 {
-        self.verts.iter().map(|v| v.abs().max_element()).fold(0.0, f64::max)
-    }
-}
-
-/// How exact the numbers in a text are.
-#[derive(Copy, Clone, Debug, Default)]
-pub(crate) struct Precision {
-    /// Most digits after the leading zeros.
-    digits: usize,
-    /// The largest weight of the last digit among the numbers that have this many digits. The other ones may be exact.
-    unit: f64,
-}
-
-impl Precision {
-    pub fn parse(&mut self, text: &str) -> Option<f64> {
-        let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
-        let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len() as i32);
-        let digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|c| *c == b'0').count();
-        // The whole numbers are exact.
-        if digits >= self.digits && fraction > 0 {
-            let unit = 10.0_f64.powi(exponent.parse::<i32>().unwrap_or(0) - fraction);
-            self.unit = if digits > self.digits { unit } else { self.unit.max(unit) };
-            self.digits = digits;
-        }
-        text.parse().ok()
-    }
-
-    /// Rounding error of the numbers up to the given one.
-    pub fn error(&self, largest: f64) -> f64 {
-        // They have probably been stored with a single precision before.
-        let stored = largest * f32::EPSILON as f64 / 2.0;
-        // Nobody rounds the numbers more than this, so shorter ones must be exact.
-        let is_rounded = self.digits >= 6 || self.digits >= 4 && self.unit < 2.0e-3;
-        let shown = if is_rounded { self.unit / 2.0 } else { 0.0 };
-        shown.max(stored)
-    }
 }

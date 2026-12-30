@@ -688,11 +688,13 @@ fn relieve(verts: &mut [V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], fa
     }
     for (v, planes) in verts.iter_mut().zip(&around) {
         let concave = planes.iter().filter(|(p, _)| facets[*p as usize].relief > 0.0);
-        let limit =
-            concave.clone().map(|(p, _)| facets[*p as usize].width).fold(f32::INFINITY, f32::min) / 2.0;
-        if limit == f32::INFINITY {
+        let width = concave.clone().map(|(p, _)| facets[*p as usize].width).fold(f32::INFINITY, f32::min);
+        if width == f32::INFINITY {
             continue;
         }
+        // If two facets are almost parallel, they may only meet very far from here.
+        let relief = concave.clone().map(|(p, _)| facets[*p as usize].relief).fold(0.0, f32::max);
+        let limit = (width / 2.0).min(2.0 * relief);
         // The directions across the flat faces are not available.
         let mut basis: [V3; 3] = [V3::ZERO; 3];
         let mut rank = 0;
@@ -705,14 +707,14 @@ fn relieve(verts: &mut [V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], fa
             }
         }
         // Find the shift that moves every facet by its relief, by least squares.
-        let mut matrix = glam::Mat3::from_diagonal(V3::splat(1.0e-4));
-        let mut vector = V3::ZERO;
+        let mut matrix = DMat3::from_diagonal(D3::splat(1.0e-4));
+        let mut vector = D3::ZERO;
         for (p, n) in concave {
-            let n = along(*n, &basis);
-            matrix += glam::Mat3::from_cols(n * n.x, n * n.y, n * n.z);
-            vector -= n * facets[*p as usize].relief;
+            let n = along(*n, &basis).as_dvec3();
+            matrix += DMat3::from_cols(n * n.x, n * n.y, n * n.z);
+            vector -= n * facets[*p as usize].relief as f64;
         }
-        *v += along(matrix.inverse() * vector, &basis).clamp_length_max(limit);
+        *v += along((matrix.inverse() * vector).as_vec3(), &basis).clamp_length_max(limit);
     }
 }
 
