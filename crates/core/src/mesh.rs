@@ -42,6 +42,29 @@ impl Triangles {
         self.verts.iter().map(|v| v.abs().max_element()).fold(0.0, f64::max)
     }
 
+    /// Finds out which vertices are the same. Returns them, and the triangles that are left with their colors; the first
+    /// vertex of each has the smallest index.
+    fn weld(&self) -> (Vec<D3>, Vec<([u32; 3], u32)>) {
+        // The numbers may be rounded much more, but then the same ones are rounded in the same way.
+        let tolerance = WELD.max(3.0 * stored_error(self.largest()));
+        let (verts, remap) = weld(self.verts.iter().copied(), tolerance);
+        let mut tris = vec![];
+        for (i, t) in self.tris.iter().enumerate() {
+            let mut t = t.map(|v| remap[v as usize]);
+            if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
+                let first = (0..3).min_by_key(|&k| t[k]).unwrap();
+                t.rotate_left(first);
+                tris.push((t, self.colors.get(i).copied().unwrap_or(0)));
+            }
+        }
+        (verts, tris)
+    }
+
+    /// Number of edges where something is missing.
+    pub(crate) fn count_open(&self) -> usize {
+        count_open(&self.weld().1)
+    }
+
     pub(crate) fn area(&self) -> f64 {
         self.tris.iter().map(|t| cross(&self.verts, *t).length() / 2.0).sum()
     }
@@ -292,18 +315,7 @@ struct Shell {
 
 /// Divides the triangles into solids; the second value tells whether it is closed.
 pub(crate) fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
-    // The numbers may be rounded much more, but then the same ones are rounded in the same way.
-    let tolerance = WELD.max(3.0 * stored_error(all.largest()));
-    let (verts, remap) = weld(all.verts.iter().copied(), tolerance);
-    let mut tris: Vec<([u32; 3], u32)> = vec![];
-    for (i, t) in all.tris.iter().enumerate() {
-        let mut t = t.map(|v| remap[v as usize]);
-        if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
-            let first = (0..3).min_by_key(|&k| t[k]).unwrap();
-            t.rotate_left(first);
-            tris.push((t, all.colors.get(i).copied().unwrap_or(0)));
-        }
-    }
+    let (verts, mut tris) = all.weld();
     remove_repeated(&mut tris, verts.len());
     let (tris, colors): (Vec<[u32; 3]>, Vec<u32>) = tris.into_iter().unzip();
     let mut shells = find_shells(&verts, &tris, &colors, all.noise);

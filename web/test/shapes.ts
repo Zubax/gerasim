@@ -78,6 +78,33 @@ const edgesAlong = (shape: ShapeHandle, axis: number) =>
     const size = [xmax - xmin, ymax - ymin, zmax - zmin];
     return size.every((x, k) => (k === axis ? x > 1 : x < 0.1));
   });
+const roughly = (shape: ShapeHandle, tolerance: number) => {
+  const { positions, indices, triangleCount, faceGroups } = cad.meshShape(shape, { linearDeflection: tolerance, angularDeflection: 0.5 });
+  const starts = Array.from({ length: faceGroups!.length / 3 }, (_, g) => faceGroups![g * 3]! / 3);
+  return { positions, indices, faceStarts: new Uint32Array([...starts, triangleCount]), tolerance };
+};
+// A pin enters a hole across a shaft, whose edge is on two curved surfaces.
+for (const [shaft, r, clearance, tolerance] of [[15, 10, 0.01, 0.08], [15, 14, 0.01, 0.05], [30, 5, 0.03, 0.1], [30, 5, 0.03, 0.02]] as const) {
+  const body = cad.cut(
+    cad.translate(cad.rotate(cad.makeCylinder(shaft, 80), { point: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 1, z: 0 } }, Math.PI / 2), -40, 0, 0),
+    cad.translate(cad.makeCylinder(r, 200), 0, 0, -100),
+  );
+  const world = new World();
+  const add = ({ positions, indices, faceStarts }: ReturnType<typeof roughly>, deviation: number, z: number) => {
+    world.add_part(positions, indices, faceStarts, IDENTITY, deviation, false);
+    return world.add_body(1000, false, new Float64Array([0, 0, z]))!;
+  };
+  const [a, b] = [add(roughly(body, tolerance), tolerance, 0), add(roughly(cad.makeCylinder(r - clearance, 2.5 * shaft), 0.005), 0.005, shaft + 1)];
+  world.set_fixed(a, true);
+  const axis = (id: number) => new Float32Array([world.origin(id)[0]!, world.origin(id)[1]!, 0, 0, 0, 1]);
+  world.add_mate("coaxial", a, axis(a), false, b, axis(b), false);
+  const start = world.state(b)[2]!;
+  for (let i = 0; i < 100; i++) world.step();
+  const depth = start - world.state(b)[2]!;
+  // It falls to the ground.
+  check(depth > shaft, `a pin of ${2 * r} mm enters a hole across a shaft of ${2 * shaft} mm: ${depth.toFixed(1)}`);
+}
+
 // A key enters a slot with rounded ends even if the slot is much rougher.
 const obround = (length: number, r: number, h: number): ShapeHandle => {
   const middle: ShapeHandle = cad.translate(cad.makeBox(length, 2 * r, h), -length / 2, -r, 0);
@@ -86,11 +113,6 @@ const obround = (length: number, r: number, h: number): ShapeHandle => {
 const pocket = (w: number, l: number, r: number, h: number) => {
   const block = cad.makeBox(w, l, h);
   return cad.translate(cad.fillet(block, edgesAlong(block, 2), r), -w / 2, -l / 2, 0);
-};
-const roughly = (shape: ShapeHandle, tolerance: number) => {
-  const { positions, indices, triangleCount, faceGroups } = cad.meshShape(shape, { linearDeflection: tolerance, angularDeflection: 0.5 });
-  const starts = Array.from({ length: faceGroups!.length / 3 }, (_, g) => faceGroups![g * 3]! / 3);
-  return { positions, indices, faceStarts: new Uint32Array([...starts, triangleCount]), tolerance };
 };
 for (const [name, make] of [
   ["a slot with a radius of 5", (c: number, h: number) => obround(20, 5 - c, h)],

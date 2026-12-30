@@ -108,9 +108,10 @@ impl Stl {
             solid.verts.iter_mut().for_each(|v| *v *= scale);
             solid.noise *= scale;
         }
-        // Some programs write every side of a solid separately.
-        let count_open = |t: &Triangles| divide(t).iter().filter(|(_, closed)| !closed).count();
-        let counts: Vec<usize> = scaled.iter().map(|(_, t)| count_open(t)).collect();
+        // Some programs write every side of a solid separately, and then most of the open edges meet others.
+        let is_single = scaled.len() == 1;
+        let counts: Vec<usize> =
+            scaled.iter().map(|(_, t)| if is_single { 0 } else { t.count_open() }).collect();
         let open = || scaled.iter().zip(&counts).filter(|(_, n)| **n > 0).map(|((_, t), _)| t);
         if open().count() > 1 {
             let mut all = Triangles::default();
@@ -122,7 +123,7 @@ impl Stl {
             }
             // It must not lose anything that is separate on purpose.
             let area: f64 = divide(&all).iter().map(|(t, _)| t.area()).sum();
-            if count_open(&all) < counts.iter().sum() && area > 0.9999 * all.area() {
+            if all.count_open() < counts.iter().sum::<usize>() / 2 && area > 0.9999 * all.area() {
                 let mut counts = counts.into_iter();
                 scaled.retain(|_| counts.next() == Some(0));
                 scaled.push((String::new(), all));

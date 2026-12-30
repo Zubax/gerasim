@@ -214,9 +214,9 @@ const shim = prism([[1000, 0], [1100.5, 0], [1100.5, 20], [1000, 20]], 0.1);
 const far = read(new TextEncoder().encode(`solid\n${shim.map(facet).join("")}endsolid\n`));
 check(Math.abs(far.volumes[0]! - 201) < 0.1, `a shim far from the origin: ${far.volumes[0]} mm³`);
 
-/** A thin wall does not disappear when its concave side is moved. */
-{
-  const pipe = cad.cut(cad.makeCylinder(60, 20), cad.translate(cad.makeCylinder(59.6, 30), 0, 0, -5));
+// A thin wall does not disappear when its concave side is moved, so what lies on a part of it remains there.
+for (const [r, deflection] of [[60, 0.4], [40, 0.5]] as const) {
+  const pipe = cad.cut(cad.makeCylinder(r, 20), cad.translate(cad.makeCylinder(r - 0.4, 30), 0, 0, -5));
   const world = new World();
   const add = (data: Uint8Array, z: number) => {
     const { meshes } = read(data);
@@ -224,17 +224,21 @@ check(Math.abs(far.volumes[0]! - 201) < 0.1, `a shim far from the origin: ${far.
     world.add_part(positions, indices, faceStarts, IDENTITY, deviation!, false);
     return world.add_body(1000, false, new Float64Array([0, 0, z]))!;
   };
-  const angle = Math.PI / 18;
-  const wall = add(cad.exportStl(pipe, 0.4), 0);
+  const wall = add(cad.exportStl(pipe, deflection), 0);
   world.set_fixed(wall, true);
-  const middle = [59.7 * Math.cos(angle), 59.7 * Math.sin(angle)] as const;
-  const cubes = add(stl(prism([[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]].map(([x, y]) => [x! + middle[0], y! + middle[1]]), 3)), 20.2);
-  for (let i = 0; i < 100 && !world.idle; i++) world.step();
-  const height = world.state(cubes)[2]! + world.origin(cubes)[2]!;
-  check(height > 19.9, `a cube rests on a thin wall: ${height.toFixed(3)}`);
-  const plug = add(cad.exportStl(cad.makeCylinder(59.58, 20), 0.05), 25);
+  const heights = Array.from({ length: 12 }, (_, i) => {
+    const angle = (i * Math.PI) / 41;
+    const across = ([x, y]: [number, number]): [number, number] => [x * Math.cos(angle) - y * Math.sin(angle), x * Math.sin(angle) + y * Math.cos(angle)];
+    const strip = add(stl(prism([[-r - 2, -0.2], [r + 2, -0.2], [r + 2, 0.2], [-r - 2, 0.2]].map((p) => across(p as [number, number])), 1)), 20.2);
+    for (let k = 0; k < 100 && !world.idle; k++) world.step();
+    const height = world.state(strip)[2]! + world.origin(strip)[2]!;
+    world.remove_body(strip);
+    return height;
+  });
+  check(heights.every((h) => h > 19.9), `a strip rests on a thin wall with a radius of ${r}: ${heights.map((h) => h.toFixed(2))}`);
+  if (r < 60) continue; // This one is too rough.
+  const plug = add(cad.exportStl(cad.makeCylinder(r - 0.42, 20), 0.05), 25);
   const upright = (id: number) => new Float32Array([...world.origin(id), 0, 0, 1]);
-  world.remove_body(cubes);
   world.add_mate("coaxial", wall, upright(wall), false, plug, upright(plug), false);
   for (let i = 0; i < 1200 && !world.idle; i++) world.step();
   const depth = world.state(plug)[2]! + world.origin(plug)[2]!;
@@ -333,6 +337,9 @@ check(Math.abs(JSON.parse(tiny.file.info()).hi[0] - 0.254) < 1e-6, "the unit can
 const patches = Array.from({ length: 6 }, (_, i) => `solid side${i}\n${box.filter((t) => sideOf(t) === i).map(facet).join("")}endsolid\n`);
 const whole = read(encode(patches.join("")));
 check(summary(whole) === "solid 6 plane, 1000 mm³", `a box whose sides are separate: ${summary(whole)}`);
+const sections = [[...tube].filter((_, i) => i < 96), [...tube].filter((_, i) => i >= 96), annulus, raised].map((t, i) => `solid part${i}\n${t.map(facet).join("")}endsolid\n`);
+const bore = read(encode(sections.join("")));
+check(summary(bore) === "solid 2 plane, 1 r4.00, 1 r5.00, 1410 mm³", `a tube whose sides are separate: ${summary(bore)}`);
 const joined = read(encode([...patches, `solid sheet\n${facet([[50, 0, 0], [51, 0, 0], [50, 1, 0]])}endsolid\n`].join("")));
 check(joined.meshes.length === 7, `nothing is lost if there is a separate sheet: ${joined.meshes.length} parts`);
 const cup = prism(polygon(12, 1.5), 3).filter((t) => t.some((p) => p[2] === 0));

@@ -356,8 +356,11 @@ impl CollisionMesh {
 
         // Find which facets approximate concave surfaces.
         let mut facets = vec![Facet::default(); idx.len()];
+        let mut bends: Vec<([u32; 2], f32, bool)> = vec![];
+        // The mesh of a curved face may have a few edges that are bent in the opposite way. These are the sums of the angles.
+        let mut totals: HashMap<u32, [f32; 2]> = HashMap::new();
+        let face = |s: u32| part.faces.get(sources[s as usize / 3] as usize);
         for &(ends, [s0, s1]) in &edges {
-            let face = |s: u32| part.faces.get(sources[s as usize / 3] as usize);
             if s1 == NONE || patch[s0 as usize / 3] == patch[s1 as usize / 3] || face(s0) != face(s1) {
                 continue;
             }
@@ -367,16 +370,24 @@ impl CollisionMesh {
             }
             let (a, b) = (verts[ends.0 as usize], verts[ends.1 as usize]);
             let convex = is_convex(&verts, &normals, s0, s1);
+            if let Some(face) = face(s0) {
+                totals.entry(*face).or_default()[convex as usize] += angle * a.distance(b);
+            }
             for s in [s0, s1] {
                 let far = verts[idx[s as usize / 3][(s as usize + 2) % 3] as usize];
                 let width = (far - a).cross((b - a).normalize_or_zero()).length();
                 let facet = &mut facets[patch[s as usize / 3] as usize];
                 facet.width = facet.width.max(width);
                 facet.angle = facet.angle.max(angle);
-                if !convex {
-                    let clearance = CLEARANCE.min(part.deviation);
-                    facet.relief = facet.relief.max((width * angle / 8.0).min(part.deviation) + clearance);
-                }
+                bends.push(([patch[s as usize / 3], s], width * angle / 8.0, convex));
+            }
+        }
+        for ([patch, s], height, convex) in bends {
+            let [concave, opposite] = face(s).map_or([0.0; 2], |f| totals[f]);
+            let convex = if concave > 4.0 * opposite { false } else { convex || opposite > 4.0 * concave };
+            if !convex {
+                let facet = &mut facets[patch as usize];
+                facet.relief = facet.relief.max(height.min(part.deviation) + CLEARANCE.min(part.deviation));
             }
         }
         if facets.iter().any(|f| f.relief > THIN) {
@@ -651,6 +662,8 @@ struct Facet {
     relief: f32,
     /// The largest one between it and the adjacent facets of the same surface.
     angle: f32,
+    /// How far it may be moved because of the thickness of the wall behind it, if this is known, mm.
+    room: Option<f32>,
 }
 
 /// The facets of a thin wall must not be moved to its other side. This much of its thickness may be lost.
@@ -664,17 +677,20 @@ fn limit_relief(verts: &[V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], f
     for (t, tri) in idx.iter().enumerate() {
         let facet = &mut facets[patch[t] as usize];
         if facet.relief > THIN {
-            let [a, b, c] = corners(tri);
+            let v = corners(tri);
             let direction = -normals[t];
-            // The nearest surface that the ray leaves the solid through.
+            // The nearest surface that a ray leaves the solid through. The other side of the wall has its own facets.
             let mut thickness = facet.relief / MAX_RELIEF;
-            mesh.cast((a + b + c) / 3.0, direction, thickness, |distance, other| {
-                if mesh.tris[other as usize].n.dot(direction) > 0.0 {
-                    thickness = thickness.min(distance);
-                }
-                thickness
-            });
-            facet.relief = thickness * MAX_RELIEF;
+            for (i, j) in [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (2, 0)] {
+                let point = (v[i] + v[j]) * 0.45 + (v[0] + v[1] + v[2]) * (0.1 / 3.0);
+                mesh.cast(point, direction, thickness, |distance, other| {
+                    if mesh.tris[other as usize].n.dot(direction) > 0.0 {
+                        thickness = thickness.min(distance);
+                    }
+                    thickness
+                });
+            }
+            facet.room = Some(facet.room.unwrap_or(f32::MAX).min(thickness * MAX_RELIEF));
         }
     }
 }
@@ -696,44 +712,55 @@ fn relieve(verts: &mut [V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], fa
         // The facets of the same surface have to be moved together, otherwise they may only meet very far from here.
         let relief = |n: V3| {
             let same = concave.clone().filter(|(_, m)| n.dot(*m) > SMOOTH_ANGLE.cos());
-            same.map(|(p, _)| facets[*p as usize].relief).fold(0.0, f32::max)
+            let same = same.map(|(p, _)| facets[*p as usize]);
+            let room = same.clone().filter_map(|f| f.room).fold(f32::MAX, f32::min);
+            same.map(|f| f.relief).fold(0.0, f32::max).min(room)
         };
         let width = concave.clone().map(|(p, _)| facets[*p as usize].width).fold(f32::INFINITY, f32::min);
         if width == f32::INFINITY {
             continue;
         }
         // The directions across the flat faces are not available.
-        let mut basis: [V3; 3] = [V3::ZERO; 3];
-        let mut rank = 0;
-        let along = |n: V3, basis: &[V3; 3]| basis.iter().fold(n, |n, b| n - *b * b.dot(n));
-        for (_, n) in planes.iter().filter(|(p, _)| facets[*p as usize].width == 0.0) {
-            let rest = along(*n, &basis);
-            if rank < 3 && rest.length() > 1.0e-3 {
-                basis[rank] = rest.normalize();
-                rank += 1;
+        let mut basis: Vec<V3> = vec![];
+        let along = |n: V3, basis: &[V3]| basis.iter().fold(n, |n, b| n - *b * b.dot(n));
+        let add = |n: V3, basis: &mut Vec<V3>| {
+            let rest = along(n, basis);
+            if basis.len() < 3 && rest.length() > 1.0e-3 {
+                basis.push(rest.normalize());
             }
-        }
+        };
+        planes
+            .iter()
+            .filter(|(p, _)| facets[*p as usize].width == 0.0)
+            .for_each(|(_, n)| add(*n, &mut basis));
         // Find the shift that moves every facet by its relief, by least squares. A shift along the facets is of no use.
-        let mut matrix = DMat3::ZERO;
-        let mut vector = D3::ZERO;
-        for (_, n) in concave.clone() {
-            let along = along(*n, &basis).as_dvec3();
-            matrix += DMat3::from_cols(along * along.x, along * along.y, along * along.z);
-            vector -= along * relief(*n) as f64;
-        }
-        let axes = eigenvectors(matrix);
-        let largest = axes[2].0;
-        let useful = axes.iter().filter(|(value, _)| *value > 0.05 * largest && *value > 1.0e-6);
-        let shift: D3 = useful.map(|(value, axis)| axis * (axis.dot(vector) / value)).sum();
-        // If a facet is tangent to a flat face, there is half of the usual angle between them, so the shift is long.
-        let limit =
-            |(p, n): &(u32, V3)| relief(*n) * if rank > 0 { 2.5 / facets[*p as usize].angle } else { 2.0 };
-        let limit = concave.clone().map(limit).fold(0.0, f32::max).min(width / 2.0);
-        let mut shift = along(shift.as_vec3(), &basis).clamp_length_max(limit);
-        // Nothing may stick out of the convex surfaces.
-        for _ in 0..4 {
-            for (_, n) in planes.iter().filter(|(p, _)| facets[*p as usize].relief == 0.0) {
-                shift -= *n * shift.dot(*n).max(0.0);
+        let solve = |basis: &[V3]| {
+            let mut matrix = DMat3::ZERO;
+            let mut vector = D3::ZERO;
+            for (_, n) in concave.clone() {
+                let along = along(*n, basis).as_dvec3();
+                matrix += DMat3::from_cols(along * along.x, along * along.y, along * along.z);
+                vector -= along * relief(*n) as f64;
+            }
+            let axes = eigenvectors(matrix);
+            let useful = axes.iter().filter(|(value, _)| *value > 0.05 * axes[2].0 && *value > 1.0e-6);
+            let shift: D3 = useful.map(|(value, axis)| axis * (axis.dot(vector) / value)).sum();
+            // If a facet is tangent to a flat face, there is half of the usual angle between them, so the shift is long.
+            let limit = |(p, n): &(u32, V3)| {
+                relief(*n) * if basis.is_empty() { 2.0 } else { 2.5 / facets[*p as usize].angle }
+            };
+            let limit = concave.clone().map(limit).fold(0.0, f32::max).min(width / 2.0);
+            along(shift.as_vec3(), basis).clamp_length_max(limit)
+        };
+        let mut shift = solve(&basis);
+        // Nothing may stick out of the convex surfaces, so go along them if necessary.
+        let convex = planes.iter().filter(|(p, _)| facets[*p as usize].relief == 0.0).map(|(_, n)| *n);
+        let outer: V3 = convex.clone().filter(|n| shift.dot(*n) > 0.0).sum();
+        if outer != V3::ZERO {
+            add(outer.normalize(), &mut basis);
+            shift = solve(&basis);
+            for _ in 0..4 {
+                convex.clone().for_each(|n| shift -= n * shift.dot(n).max(0.0));
             }
         }
         *v += shift;
