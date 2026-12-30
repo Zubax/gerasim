@@ -55,6 +55,12 @@ their motion, mates, and measurements in either case; a mate between parts of th
 are split. The context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be
 fixed and removed. *Show all* shows everything that is hidden or almost transparent.
 
+*Export* saves what is selected for 3D printing: every selected body is a 3MF file, and so is everything that is
+selected inside of a body; if there are several of them, they are in a ZIP archive. The parts are oriented the way they
+are in their file rather than how they lie in the scene. Their round surfaces are made much more precise than the ones in
+the simulation, but this needs the original STEP file, so it does not work after a saved scene is opened, in which case
+the accuracy is the one that was chosen when the file was imported. Surfaces that do not enclose any volume are left out.
+
 *Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle, by the slider, or by
 entering its position; it stays in the world when the parts move. The handle sticks to the directions of the axes, and to
 the flat faces of the parts, unless Alt is held. The axes are those of the body that is cut, the heaviest one if there are
@@ -109,7 +115,7 @@ changes along with the application, and files saved by incompatible versions are
 | `crates/core/src/shapes.rs` | Simple shapes for the tests. |
 | `crates/wasm` | JavaScript bindings. |
 | `web/src/workers/import.ts` | Import of one file; the tessellation is distributed over a pool of CAD kernels. |
-| `web/src/workers/kernel.ts`, `web/src/kernel.ts` | One of these kernels: its worker and the tessellation as such. |
+| `web/src/workers/kernel.ts`, `occt.ts`, `web/src/kernel.ts` | One of these kernels: its worker, how it is started, and the tessellation as such. |
 | `web/src/workers/physics.ts`, `web/src/physics.ts` | Real-time loop, which publishes the poses through shared memory, and its client. |
 | `web/src/workers/helper.ts`, `web/src/loading.ts` | Additional threads of the simulation; loading of WebAssembly, and what to tell the user about errors. |
 | `web/src/model.ts`, `protocol.ts` | Imported models with the recognition of faces; messages between the threads. |
@@ -117,7 +123,8 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/render.ts`, `section.ts` | Meshes to be displayed, which consist of many parts; surfaces of the cuts. |
 | `web/src/features.ts`, `measure.ts` | Edges and corners recovered from the meshes; distances and angles between them. |
 | `web/src/app.ts` | Sources, bodies, selection, and what everything looks like. The rest is built on top of it. |
-| `web/src/importing.ts`, `dialog.ts`, `saving.ts`, `playback.ts` | Files and the state of the simulation. |
+| `web/src/importing.ts`, `dialog.ts`, `saving.ts`, `files.ts`, `playback.ts` | Files and the state of the simulation. |
+| `web/src/exporting.ts`, `threemf.ts`, `zip.ts`, `web/src/workers/export.ts` | Files for 3D printing. |
 | `web/src/tree.ts`, `menu.ts`, `actions.ts`, `hints.ts`, `picker.ts`, `densities.ts` | The panel, the context menu, and what they do; the hints; the materials. |
 | `web/src/tools.ts`, `mating.ts`, `measuring.ts`, `snapping.ts`, `faces.ts` | The tools that take over the clicks. |
 | `web/src/cuts.ts`, `alignment.ts`, `holding.ts`, `marks.ts` | The planes and what they stick to, the hand, and the lines and points on top of the view. |
@@ -185,6 +192,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run masses                                        # the same for the masses and the materials
     npm run glue                                          # the same for gluing and splitting
     npm run imports                                       # the same for STL and 3MF files
+    npm run exports                                       # the same for the files for 3D printing
     npm run faults                                        # what the user is told if something is wrong
     npm run split -- a.step solids                        # speed of an assembly divided into loose bodies
 

@@ -370,6 +370,9 @@ await run(4186, async (page) => {
   check((await chosen()) === "panel,table", `its parts can be chosen in the panel too: ${await chosen()}`);
   await click(PANEL, "Control");
   check((await chosen()) === "table", `and in the view: ${await chosen()}`);
+  for (const part of [PANEL, BOLT, TABLE]) await click(part, "Control");
+  check((await chosen()) === "panel,bolt", `one of them is removed after all of them have been chosen: ${await chosen()}`);
+  for (const part of [TABLE, PANEL, BOLT]) await click(part, "Control");
 
   await page.keyboard.press("Control+z");
   await expectBodies(1, "undone");

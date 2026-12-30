@@ -1046,6 +1046,18 @@ await run(4183, async (page, url) => {
   await measureAt("⌀ 10 mm", "so is the outer surface", [-5 * c, -5 * c, 30]);
   await measureAt("6 mm", "the corners of the section", [4, -3, 30], [4, 3, 30]);
   await measureAt("10 mm", "from the section to the other end of the flat face", side, [4, 1, 20]);
+  // The other end of the flat face is right behind the section if seen from above.
+  const isPerspective = (await page.getAttribute("#ortho", "aria-pressed")) !== "true";
+  if (isPerspective) await page.keyboard.press("o");
+  await aim([0, 0, 50], [0, 0, 30]);
+  await page.keyboard.press("m");
+  await click([4, -3, 30]);
+  await aim([20, -15, 30], [0, 0, 30]);
+  await click([4, -3, 20]);
+  await expectMeasured(1, "10 mm", "the nearest one of the corners");
+  await page.keyboard.press("m");
+  await page.locator("#measurements").getByTitle("Remove").first().click();
+  if (isPerspective) await page.keyboard.press("o");
 
   // The outline of what is cut away, such as the end of the shaft.
   const removed: Point = [-5, 0, 40];

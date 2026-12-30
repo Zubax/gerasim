@@ -21,7 +21,7 @@ const negativeMessage = (n: number) => (n === 1 ? "a negative volume is not subt
 let kernel: Promise<WebAssembly.Module> | null = null;
 
 /** The next call tries again after a failure. */
-function getKernel(): Promise<WebAssembly.Module> {
+export function getKernel(): Promise<WebAssembly.Module> {
   kernel ??= loadModule(kernelUrl).catch((error: unknown) => {
     kernel = null;
     throw error;
@@ -119,7 +119,7 @@ async function importFile(file: File, format: Format, at: [number, number]): Pro
               cancel();
               throw error;
             });
-            source = addSource(data.source);
+            source = addSource(data.source, { original: format === "step" ? file : null });
             created.forEach((c, i) => {
               const plan = data.bodies[i]!;
               const render = plan.render.map((mesh) => ({ mesh, detail: false }));

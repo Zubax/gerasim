@@ -18,6 +18,7 @@ import {
 import { numSelections, opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import { addCut } from "./cuts.ts";
+import { exportSelected } from "./exporting.ts";
 import { el } from "./ui.ts";
 
 let menu: HTMLElement | null = null;
@@ -82,6 +83,7 @@ export function openMenu(x: number, y: number): void {
     if (canJoin()) menu.append(item("Glue", "Shift+G", () => void joinSelected()));
     const split = splitLabel(parts);
     if (split) menu.append(item(split, "P", () => void splitSelected()));
+    menu.append(item("Export…", "", () => void exportSelected()));
   }
   if (whole.length) {
     if (areAllWhole(parts)) menu.append(item("Material…", "", () => document.querySelector<HTMLElement>("#properties .material input")?.focus()));

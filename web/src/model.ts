@@ -251,10 +251,10 @@ export function normalize(v: Vec3): Vec3 {
 
 /** Points that are closer than this are the same, mm. */
 const WELD = 1e-4;
-const welded = new WeakMap<ItemMesh, Uint32Array>();
+const welded = new WeakMap<object, Uint32Array>();
 
 /** Gives the same number to the vertices at the same place; the kernel does not share them between the faces. */
-export function weld(mesh: ItemMesh): Uint32Array {
+export function weld(mesh: Pick<ItemMesh, "positions">): Uint32Array {
   let ids = welded.get(mesh);
   if (ids) return ids;
   const { positions } = mesh;

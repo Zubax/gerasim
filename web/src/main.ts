@@ -35,6 +35,7 @@ import {
   viewer,
 } from "./app.ts";
 import { addCut, skipHandle } from "./cuts.ts";
+import { exportSelected } from "./exporting.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
 import { redo, undo } from "./history.ts";
@@ -94,6 +95,7 @@ function toggleContacts(): void {
 /** The buttons of the toolbar; the tools let go of whatever is held. */
 const COMMANDS = {
   save: () => void saveScene(),
+  export: () => void exportSelected(),
   undo: () => sceneReady() && void undo(),
   redo: () => sceneReady() && void redo(),
   coaxial: () => startTool(() => toggleMating("coaxial")),
@@ -425,6 +427,7 @@ viewer.onError = (message) => toast(`The graphics card does not cope, the view m
 window.addEventListener("beforeunload", (e) => bodies.size > 0 && e.preventDefault());
 
 stateChanged.connect(() => {
+  byId<HTMLButtonElement>("export").disabled = !selection.size;
   byId<HTMLButtonElement>("glue").disabled = !canJoin();
   byId<HTMLButtonElement>("split").disabled = !splitLabel();
   hint(describeSelection(lastPicked === numSelections));

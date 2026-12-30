@@ -1,10 +1,10 @@
 // Runs the CAD kernel. There are many of these working in parallel.
 
 import { explain } from "../loading.ts";
-import { OcctKernel } from "occt-wasm";
-import createModule from "occt-wasm/dist/occt-wasm.js";
+import type { OcctKernel } from "occt-wasm";
 import { type MeshOptions, tessellate } from "../kernel.ts";
 import type { ItemInfo, ItemMesh } from "../model.ts";
+import { startKernel } from "./occt.ts";
 
 export interface KernelInit {
   module: WebAssembly.Module;
@@ -26,25 +26,13 @@ addEventListener("message", ({ data }: MessageEvent<KernelInit | KernelJob | Uin
   if (data instanceof Uint8Array) {
     individual?.(data);
   } else if ("module" in data) {
-    kernel = load(data.module);
+    kernel = startKernel(data.module);
     kernel.catch(() => {}); // Reported when it is used.
   } else {
     // The parent is not notified about the rejected promises.
     process(data).catch((e: unknown) => postMessage({ error: explain(e) } satisfies KernelReply));
   }
 });
-
-/** The compiled code is shared between the workers. */
-function load(module: WebAssembly.Module): Promise<OcctKernel> {
-  return new Promise((resolve, reject) => {
-    const instantiateWasm = (imports: WebAssembly.Imports, done: (i: WebAssembly.Instance) => void) => {
-      WebAssembly.instantiate(module, imports).then(done).catch(reject);
-      return {};
-    };
-    const factory = (options: object) => createModule({ ...options, instantiateWasm });
-    OcctKernel.init({ createModule: factory as never, wasm: new Uint8Array() }).then(resolve, reject);
-  });
-}
 
 async function process({ step, items, options }: KernelJob): Promise<void> {
   const meshes = await tessellate(await kernel, step, items, options, (index) => {

@@ -2,6 +2,7 @@
 
 import { addBody, addSource, bodies, forgetBody, hideActive, inOrder, physics, structureChanged, viewer } from "./app.ts";
 import { removeCuts, restoreCuts } from "./cuts.ts";
+import { chooseTarget, store } from "./files.ts";
 import { release } from "./holding.ts";
 import { importing } from "./importing.ts";
 import { workerError } from "./loading.ts";
@@ -10,7 +11,7 @@ import { removeMeasurements, restoreMeasurements } from "./measuring.ts";
 import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
 import { EXTENSION, type SavedPiece, type Scene } from "./scene.ts";
 import { useTool } from "./tools.ts";
-import { confirmDialog, el, progressToast, toast } from "./ui.ts";
+import { confirmDialog, progressToast, toast } from "./ui.ts";
 import type { SceneReply, SceneRequest } from "./workers/scene.ts";
 import { capture, describe, listMates } from "./world.ts";
 
@@ -26,13 +27,6 @@ export function sceneReady(): boolean {
   if (importing.size > 0) toast("Import in progress", "info");
   else if (sceneBusy) toast("Busy, try again later", "info");
   return importing.size === 0 && !sceneBusy;
-}
-
-declare global {
-  interface Window {
-    /** Not available in all browsers. */
-    showSaveFilePicker?(options: object): Promise<FileSystemFileHandle>;
-  }
 }
 
 /**
@@ -71,37 +65,16 @@ export async function saveScene(): Promise<void> {
   if (!sceneReady()) return;
   // The browser clears the file as soon as it is chosen.
   if (physics.hasCrashed) return toast("Cannot save: the simulation has crashed");
-  // The location has to be requested right away, otherwise the browser does not permit it.
-  let handle: FileSystemFileHandle | undefined;
-  try {
-    handle = await window.showSaveFilePicker?.({
-      suggestedName: sceneName + EXTENSION,
-      types: [{ description: "Scene", accept: { "application/x-gerasim": [EXTENSION] } }],
-    });
-  } catch (error) {
-    if ((error as Error).name === "AbortError") return; // By the user.
-    return toast(`Cannot save: ${(error as Error).message}`);
-  }
+  const target = await chooseTarget(sceneName, EXTENSION, "Scene", "application/x-gerasim");
+  if (!target) return;
   if (!sceneReady()) return;
   sceneBusy = true;
   const status = progressToast("Saving…");
   try {
     const reply = await processScene({ encode: await inOrder(captureScene) });
     if (!("blob" in reply)) return;
-    const size = `${(reply.blob.size / 1e6).toFixed(1)} MB`;
-    if (handle) {
-      const stream = await handle.createWritable();
-      await stream.write(reply.blob);
-      await stream.close();
-      sceneName = handle.name.replace(/\.[^.]*$/, "");
-      toast(`Saved, ${size}`, "info");
-    } else {
-      const link = el("a", { href: URL.createObjectURL(reply.blob), download: sceneName + EXTENSION });
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
-      // It is not known if the browser succeeds.
-      toast(`Passed to the downloads of the browser, ${size}`, "info");
-    }
+    await store(reply.blob, target);
+    if (target.handle) sceneName = target.name.replace(/\.[^.]*$/, "");
   } catch (error) {
     toast(`Cannot save: ${(error as Error).message}`);
   } finally {

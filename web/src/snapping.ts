@@ -3,7 +3,7 @@
 import { Matrix4, Vector3 } from "three/webgpu";
 import { type Piece, type Source, cutsOf, opacityAt, physics, pieceAt, structureChanged, viewer } from "./app.ts";
 import { DEPTH } from "./cuts.ts";
-import { type Edge, type Features, featuresOf, outlineOf, surfaceOf } from "./features.ts";
+import { type Cut, type Edge, type Features, featuresOf, outlineOf, surfaceOf } from "./features.ts";
 import { type Shape, nearest } from "./measure.ts";
 import { type ItemMesh, type Vec3, areaOf, cross, distance, faceOfTriangle, normalize, subtract } from "./model.ts";
 import type { PickHit } from "./protocol.ts";
@@ -185,7 +185,7 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
     const mesh = source.items.get(ref.item)!;
     const matrix = sourceMatrix(source.owners[part]!).multiply(new Matrix4().fromArray(ref.matrix));
     const world = (p: Vec3) => apply(matrix, p);
-    const all = [featuresOf(mesh), ...outlinesOf(source, part, mesh, matrix)];
+    const all = [featuresOf(mesh), outlineAt(source, part, mesh, matrix)].filter((f) => f !== null);
     const base = { source, part, lines: [] };
     for (const p of all.flatMap((f) => f.corners)) {
       const at = world(p);
@@ -227,7 +227,10 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
     recent.splice(0, recent.length, center, ...recent.filter((r) => r.source !== center.source || r.part !== center.part).slice(0, NUM_RECENT - 1));
   }
   // The test above is approximate, so look at the best ones directly.
-  const best = candidates.sort((a, b) => a.score - b.score).slice(0, NUM_TESTED);
+  // The nearest one is preferred if they are at the same place in the window.
+  const farthest = Math.max(...candidates.map(({ at }) => view.distance(at)));
+  const rank = ({ score, at }: Candidate) => score + (0.5 * view.distance(at)) / farthest;
+  const best = candidates.sort((a, b) => rank(a) - rank(b)).slice(0, NUM_TESTED);
   const lengths = best.map(({ at }) => view.distance(at));
   const direct = await physics.call.probe(best.map(({ at }) => view.rayTo(at)));
   const visible = best.find(({ source, part }, i) => {
@@ -259,15 +262,16 @@ function isRemoved(source: Source, part: number): boolean {
 }
 
 /** The edges that appear where the part is cut; what is measured to them stays there when the plane is moved. */
-function outlinesOf(source: Source, part: number, mesh: ItemMesh, matrix: Matrix4): Features[] {
-  if (source.parts[part]!.surface) return [];
+function outlineAt(source: Source, part: number, mesh: ItemMesh, matrix: Matrix4): Features | null {
+  const { planes } = cutsOf(source, part);
+  if (!planes.length || source.parts[part]!.surface) return null;
   const inverse = matrix.clone().invert();
-  // The items may be scaled.
-  const depth = DEPTH * Math.cbrt(Math.abs(inverse.determinant()));
-  return cutsOf(source, part).planes.map(({ plane }) => {
+  const cuts = planes.map(({ plane }): Cut => {
     const { normal, constant } = plane.clone().applyMatrix4(inverse);
-    return outlineOf(mesh, normal.toArray(), constant, depth);
+    return { normal: normal.toArray(), offset: constant };
   });
+  // The items may be scaled.
+  return outlineOf(mesh, cuts, DEPTH * Math.cbrt(Math.abs(inverse.determinant())));
 }
 
 const EDGE_NAMES = { line: "Edge", arc: "Circle", curve: "Curve" };

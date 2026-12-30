@@ -23,6 +23,8 @@ export interface Source extends SourceData {
   /** Of every part; see `opacityAt`. */
   opacity: number[];
   hidden: boolean[];
+  /** The STEP file, if it has been imported since the page was loaded; the user may have changed or deleted it. */
+  original: File | null;
 }
 
 /** Some parts of a file that move as a whole. */
@@ -111,10 +113,11 @@ export function inOrder<T>(task: () => Promise<T>): Promise<T> {
 
 let numSources = 0;
 
-export function addSource(data: SourceData, look: Partial<Pick<Source, "opacity" | "hidden">> = {}): Source {
+export function addSource(data: SourceData, rest: Partial<Pick<Source, "opacity" | "hidden" | "original">> = {}): Source {
   const children: number[][] = data.tree.map(() => []);
   data.tree.forEach(({ parent }, i) => parent !== null && children[parent]!.push(i));
-  const source = { ...data, id: numSources++, children, owners: [], volumes: [], opacity: data.parts.map(() => 1), hidden: data.parts.map(() => false), ...look };
+  const [opacity, hidden] = [data.parts.map(() => 1), data.parts.map(() => false)];
+  const source: Source = { ...data, id: numSources++, children, owners: [], volumes: [], opacity, hidden, original: null, ...rest };
   sources.add(source);
   return source;
 }
@@ -435,6 +438,14 @@ export function removeActive(): boolean {
   return true;
 }
 
+/** The bodies whose parts are being selected one by one, even if there are none left. */
+const opened = new Set<Body>();
+
+/** Whether the user is choosing the parts of the body rather than the body itself. */
+export function isOpen(body: Body, parts: PartSet): boolean {
+  return opened.has(body) || !partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part));
+}
+
 /** Incremented by every selection. */
 export let numSelections = 0;
 
@@ -445,7 +456,16 @@ export let numSelections = 0;
 export function select(items: Item[], add = false): void {
   numSelections++;
   setActive(null);
-  if (!add) selection.clear();
+  if (!add) {
+    selection.clear();
+    opened.clear();
+  }
+  const keys = new Set(items.map(keyOf));
+  const isGiven = ({ source, node }: Item) => pathTo({ source, node }).some((i) => keys.has(keyOf({ source, node: i })));
+  for (const body of bodiesOf(partSet(items))) {
+    if (itemsOf(body).every(isGiven)) opened.delete(body);
+    else opened.add(body);
+  }
   for (const item of items) {
     if (selectedAncestors(item).length) continue;
     for (const node of descendants(item)) selection.delete(keyOf({ source: item.source, node }));

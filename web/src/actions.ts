@@ -13,6 +13,7 @@ import {
   divide,
   hide,
   inOrder,
+  isOpen,
   itemsOf,
   join,
   keyOf,
@@ -25,7 +26,6 @@ import {
   refresh,
   removeBodies,
   select,
-  selectedAncestors,
   selection,
   setOpacity,
   show,
@@ -51,9 +51,7 @@ export const wholeBodies = (parts = current()) => bodiesOf(parts).filter((b) => 
 const partialBodies = (parts: PartSet) => bodiesOf(parts).filter((b) => !isWhole(b, parts));
 
 /** The user is choosing the parts of these, even if all of them are selected already. */
-export function openBodies(parts = current()): Body[] {
-  return bodiesOf(parts).filter((b) => !itemsOf(b).every((item) => selectedAncestors(item).length));
-}
+export const openBodies = (parts = current()) => bodiesOf(parts).filter((b) => isOpen(b, parts));
 
 /** The whole bodies that are selected, but tells the user if there are others. */
 function chosenBodies(): Body[] {

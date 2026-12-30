@@ -3,7 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { OcctKernel, type ShapeHandle } from "occt-wasm";
-import { borders, featuresOf } from "../src/features.ts";
+import { type Cut, borders, featuresOf, outlineOf } from "../src/features.ts";
 import { tessellate } from "../src/kernel.ts";
 import { type Shape, formatMeasurement, measure, measureOne } from "../src/measure.ts";
 import { fitSurface, type ItemMesh, type ModelInfo, type Vec3, weld } from "../src/model.ts";
@@ -294,5 +294,38 @@ const hinged = {
 for (const side of [1, -1]) {
   const found = area(slice(hinged, [0, 0, side], 1e-3));
   check(Math.abs(found - 1) < 0.01, `solids that share a side: ${found.toFixed(3)} mm², expected 1`);
+}
+
+// The edges that appear there. The planes are slightly deeper than asked, but the edges are where they are expected.
+const DEPTH = 1e-3;
+const at = (normal: Vec3, position: number): Cut => ({ normal, offset: -position - DEPTH });
+const tilt = (degrees: number): Vec3 => [Math.sin((degrees * Math.PI) / 180), 0, Math.cos((degrees * Math.PI) / 180)];
+const wedge = () => cad.cut(cad.makeBox(100, 20, 10), cad.rotate(cad.translate(cad.makeBox(200, 40, 20), 0, 0, 1), { point: { x: 0, y: 0, z: 1 }, direction: { x: 0, y: 1, z: 0 } }, -Math.atan(0.02)));
+const pipe = cad.cut(cad.makeCylinder(5, 40), cad.makeCylinder(3, 40));
+for (const [name, shape, cuts, expected] of [
+  ["a box", cad.makeBox(20, 30, 40), [at([1, 0, 0], 10)], "line 30, line 30, line 40, line 40; 4 corners"],
+  ["two cuts", cad.makeBox(20, 30, 40), [at([1, 0, 0], 10), at([0, 1, 0], 15)], "line 10, line 10, line 15, line 15, line 40, line 40, line 40; 6 corners"],
+  ["the same planes", cad.makeBox(20, 30, 40), [at([1, 0, 0], 10), at([-1, 0, 0], -15)], "line 30, line 30, line 30, line 30, line 40, line 40, line 40, line 40; 8 corners"],
+  ["a pipe", pipe, [at([0, 0, 1], 30)], "⌀6 18.85, ⌀10 31.416; 0 corners"],
+  ["a pipe with two cuts", pipe, [at([0, 0, 1], 30), at([1, 0, 0], 0)], "⌀6 9.425, ⌀10 15.708, line 2, line 2, line 2, line 2, line 10, line 10, line 10, line 10; 8 corners"],
+  ["a pipe aside from its axis", pipe, [at([1, 0, 0], 1)], "line 2.071, line 2.071, line 2.071, line 2.071, line 40, line 40, line 40, line 40; 8 corners"],
+  ["a cone", cad.makeCone(10, 5, 20), [at([0, 0, 1], 8)], "⌀16 50.264; 0 corners"],
+  ["a disk at an angle", cad.translate(cad.makeCylinder(10, 3), 0, 0, -1.5), [at(tilt(60), 0)], "curve 3.465, curve 3.465, line 19.925, line 19.925; 4 corners"],
+] as const) {
+  const { mesh } = await load(shape);
+  const { edges, corners } = outlineOf(mesh, [...cuts], DEPTH);
+  // The seams of the round faces divide the circles.
+  const own = Map.groupBy(edges, (e) => (e.kind === "arc" ? `⌀${Number((2 * e.radius).toFixed(3))}` : ""));
+  const round = [...own].filter(([kind]) => kind).map(([kind, arcs]) => `${kind} ${Number(arcs.reduce((sum, e) => sum + e.length, 0).toFixed(3))}`);
+  const rest = (own.get("") ?? []).map((e) => `${e.kind} ${Number(e.length.toFixed(3))}`);
+  const found = `${[...round, ...rest].sort((a, b) => a.localeCompare(b, "en", { numeric: true })).join(", ")}; ${corners.length} corners`;
+  check(found === expected, `the edges of a section, ${name}: ${found}`);
+}
+for (const side of [1, -1]) {
+  const { mesh } = await load(wedge());
+  const { edges } = outlineOf(mesh, [at([0, 0, side], side * 2)], DEPTH);
+  // The top rises by 2 mm over 100 mm.
+  const positions = edges.flatMap((e) => e.points.map((p) => p[0])).filter((x) => x > 1 && x < 99);
+  check(positions.length === 4 && positions.every((x) => Math.abs(x - 50) < 2e-3), `the edge on a slope: ${positions.map((x) => x.toFixed(3))}`);
 }
 process.exit(failed ? 1 : 0);

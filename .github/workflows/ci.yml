@@ -54,7 +54,7 @@ jobs:
         run: npm run shapes && npm run meshes
         working-directory: web
       - name: Application in the browser
-        run: npm run e2e && npm run inspect && npm run masses && npm run glue && npm run imports && npm run faults
+        run: npm run e2e && npm run inspect && npm run masses && npm run glue && npm run imports && npm run exports && npm run faults
         working-directory: web
         env:
           SOFTWARE: 1

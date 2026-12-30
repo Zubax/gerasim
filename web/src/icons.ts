@@ -4,6 +4,7 @@ const ICONS = {
   import: '<path d="M12 3v11M8 10l4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
   open: '<path d="M3 19V5.500a1 1 0 0 1 1-1h5l2 2.500h8a1 1 0 0 1 1 1V10M3 19l3-9h15.500l-3 9z"/>',
   save: '<path d="M4 5a1 1 0 0 1 1-1h11.500L20 7.500V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM8 4v5h7V4M7.500 20v-6.500h9V20"/>',
+  export: '<path d="M12 14V3M8 7l4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
   coaxial: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3.2"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3"/>',
   coplanar: '<path d="M12 7H4v10h8M12 9.5h7.5v5H12"/><path d="M12 2v20" stroke-dasharray="3 2.2"/>',
   parallel: '<path d="M4.5 20l8-16M11.5 20l8-16"/>',

@@ -84,46 +84,110 @@ export function findFeatures(mesh: ItemMesh): Features {
   return connect(points, [...pieces.values()].filter(({ faces }) => faces.length !== 2 || faces[0] !== faces[1]));
 }
 
-/** The same for the outline of the surface that appears where the solid is cut, see `outlineOf`. */
-function findOutline(mesh: ItemMesh, normal: Vec3, offset: number, depth: number): Features {
-  const { positions, edges, sources } = slice(mesh, normal, offset);
-  const segments = sources.map((triangle, i): Segment => ({ ends: [edges[2 * i]!, edges[2 * i + 1]!], faces: [faceOfTriangle(mesh, triangle)] }));
-  const around: Surface[][] = Array.from({ length: positions.length / 3 }, () => []);
-  for (const { ends, faces } of segments) for (const p of ends) around[p]!.push(surfaceOf(mesh, faces[0]!));
-  const points = around.map((surfaces, i) => refine(positions.slice(i * 3, i * 3 + 3) as Vec3, surfaces, normal));
-  return connect(points.map((p) => subtract(p, scale(normal, depth))), segments);
+/** A plane that cuts a solid: `normal . p + offset = 0`; what is left is on its positive side. */
+export interface Cut {
+  normal: Vec3;
+  offset: number;
 }
 
-/** Moves a point of a section from the facets to the cylinders that they stand for, along the section and the flat faces. */
-function refine(point: Vec3, surfaces: Surface[], normal: Vec3): Vec3 {
-  const walls = [normal];
-  for (const { kind, direction } of surfaces) {
-    if (kind !== "plane") continue;
-    const across = walls.reduce((d, w) => subtract(d, scale(w, dot(d, w))), direction);
-    if (Math.hypot(...across) > 1e-3) walls.push(normalize(across));
+/**
+ * The edges and the corners that appear where a solid is cut. The planes are this much deeper than they are supposed to
+ * be, which is corrected here.
+ */
+function findOutline(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
+  const count = mesh.faceStarts.length - 1;
+  const height = ({ normal, offset }: Cut, p: Vec3) => dot(normal, p) + offset;
+  /** Where the plane crosses the line between the points, which are on its different sides. */
+  const crossing = (cut: Cut, a: Vec3, b: Vec3): Vec3 => {
+    const [u, v] = [height(cut, a), height(cut, b)];
+    return a.map((x, k) => x + (b[k]! - x) * (u / (u - v))) as Vec3;
+  };
+  const isCrossed = (cut: Cut, a: Vec3, b: Vec3) => height(cut, a) < 0 !== height(cut, b) < 0;
+  // The planes are numbered after the faces.
+  const pieces: { ends: [Vec3, Vec3]; faces: number[] }[] = [];
+  for (const [i, cut] of cuts.entries()) {
+    const { positions, edges, sources } = slice(mesh, cut.normal, cut.offset);
+    const at = (v: number) => positions.slice(v * 3, v * 3 + 3) as Vec3;
+    const own = sources.map((triangle, k): [Vec3, Vec3, number] => [at(edges[2 * k]!), at(edges[2 * k + 1]!), faceOfTriangle(mesh, triangle)]);
+    for (const [a, b, face] of own) pieces.push({ ends: [a, b], faces: [face, count + i] });
+    // The sections meet there.
+    for (const [k, other] of cuts.entries()) {
+      const direction = cross(cut.normal, other.normal);
+      if (k <= i || Math.hypot(...direction) < 1e-6) continue;
+      const points = own.filter(([a, b]) => isCrossed(other, a, b)).map(([a, b]) => crossing(other, a, b));
+      points.sort((a, b) => dot(a, direction) - dot(b, direction));
+      for (let n = 1; n < points.length; n += 2) pieces.push({ ends: [points[n - 1]!, points[n]!], faces: [count + i, count + k] });
+    }
   }
-  // Two cylinders may meet there.
-  for (let k = 0; k < 10; k++) {
-    for (const { direction, point: center, radius } of surfaces) {
-      if (radius === undefined) continue;
+  const left = pieces.flatMap(({ ends, faces }) => {
+    let [a, b] = ends;
+    for (const cut of cuts.filter((_, i) => !faces.includes(count + i))) {
+      if (height(cut, a) < 0 && height(cut, b) < 0) return [];
+      if (!isCrossed(cut, a, b)) continue;
+      const middle = crossing(cut, a, b);
+      if (height(cut, a) < 0) a = middle;
+      else b = middle;
+    }
+    return [{ ends: [a, b], faces }];
+  });
+  const all = left.flatMap(({ ends }) => ends);
+  const ids = weld({ positions: new Float32Array(all.flat()) });
+  const segments = left
+    .map(({ faces }, i): Segment => ({ ends: [ids[2 * i]!, ids[2 * i + 1]!], faces }))
+    .filter(({ ends: [a, b] }) => a !== b);
+  const planes = cuts.map(({ normal, offset }): Surface => ({ kind: "plane", point: scale(normal, -offset - depth), direction: normal }));
+  const surface = (face: number) => planes[face - count] ?? surfaceOf(mesh, face);
+  const around = all.map(() => new Set<number>());
+  for (const { ends, faces } of segments) for (const p of ends) for (const f of faces) around[p]!.add(f);
+  // The planes go first.
+  const points = all.map((p, i) => refine(p, [...around[i]!].sort((a, b) => b - a).map(surface)));
+  return connect(points, segments, (path, [face, plane]) => {
+    const { kind, point, direction, radius } = surface(face!);
+    const { normal } = cuts[plane! - count]!;
+    if (kind === "axis" && Math.abs(dot(direction, normal)) > 1 - 1e-6) {
+      const center = subtract(point, scale(direction, dot(subtract(point, path[0]!), direction)));
+      // The points on the facets of a cone are closer to the axis.
+      return makeArc(path, center, direction, radius ?? path.reduce((most, p) => Math.max(most, distance(p, center)), 0));
+    }
+    // A short piece of an ellipse looks like that of a circle.
+    const edge = classify(path);
+    return edge.kind === "arc" ? { ...edge, kind: "curve" } : edge;
+  });
+}
+
+/** Moves a point from the facets, and from the planes that are slightly too deep, to where the surfaces meet. */
+function refine(point: Vec3, surfaces: Surface[]): Vec3 {
+  // It gets there at once unless there are cylinders.
+  for (let k = 0; k < 8; k++) {
+    const used: Vec3[] = [];
+    for (const { kind, direction, point: center, radius } of surfaces) {
+      if (kind === "other" || (kind === "axis" && radius === undefined)) continue;
       const arm = subtract(point, center);
-      const across = subtract(arm, scale(direction, dot(arm, direction)));
-      const outward = normalize(across);
-      const way = walls.reduce((d, w) => subtract(d, scale(w, dot(d, w))), outward);
-      const slope = dot(way, outward);
-      // It touches the cylinder there otherwise.
-      if (slope > 0.01) point = subtract(point, scale(way, (Math.hypot(...across) - radius) / slope));
+      const along = dot(arm, direction);
+      const outward = radius === undefined ? arm : subtract(arm, scale(direction, along));
+      const [normal, off] = radius === undefined ? [direction, along] : [normalize(outward), Math.hypot(...outward) - radius];
+      // Stay on the other ones.
+      const way = used.reduce((d, u) => subtract(d, scale(u, dot(d, u))), normal);
+      const slope = dot(way, normal);
+      // They touch each other, or it is the same one again.
+      if (slope < (radius === undefined ? 1e-5 : 1e-2)) continue;
+      point = subtract(point, scale(way, off / slope));
+      used.push(normalize(way));
     }
   }
   return point;
 }
 
-function connect(points: Vec3[], segments: Segment[]): Features {
-  const around: { to: number; faces: string; used: boolean[] }[][] = points.map(() => []);
-  for (const { ends: [a, b], faces } of segments) {
+/** The path goes between two faces, which are given in the ascending order. */
+type Classifier = (path: Vec3[], faces: number[]) => Edge;
+
+function connect(points: Vec3[], segments: Segment[], describe: Classifier = classify): Features {
+  const around: { to: number; faces: string; segment: Segment; used: boolean[] }[][] = points.map(() => []);
+  for (const segment of segments) {
+    const { ends: [a, b], faces } = segment;
     const [name, used] = [faces.sort((x, y) => x - y).join(), [false]];
-    around[a]!.push({ to: b, faces: name, used });
-    around[b]!.push({ to: a, faces: name, used });
+    around[a]!.push({ to: b, faces: name, segment, used });
+    around[b]!.push({ to: a, faces: name, segment, used });
   }
   const isCorner = points.map((p, i) => {
     const [first, second, ...rest] = around[i]!;
@@ -140,7 +204,7 @@ function connect(points: Vec3[], segments: Segment[]): Features {
       path.push(step.to);
       step = isCorner[step.to] ? undefined : around[step.to]!.find((s) => !s.used[0]);
     }
-    edges.push(classify(path.map((i) => points[i]!)));
+    edges.push(describe(path.map((i) => points[i]!), next.segment.faces));
   };
   // The closed ones without corners are left after the others.
   for (const corners of [true, false]) {
@@ -180,9 +244,13 @@ function classify(points: Vec3[]): Edge {
   const isOn = (p: Vec3) =>
     Math.abs(distance(p, center) - radius) < tolerance && Math.abs(dot(subtract(p, center), axis)) < tolerance;
   if (!points.every(isOn)) return curve;
+  return makeArc(points, center, axis, radius);
+}
+
+function makeArc(points: Vec3[], center: Vec3, axis: Vec3, radius: number): Edge {
   // The points are connected with chords.
-  const arc = points.slice(1).reduce((sum, p, i) => sum + angleBetween(subtract(points[i]!, center), subtract(p, center)), 0);
-  return { ...curve, kind: "arc", center, axis, radius, length: arc * radius };
+  const angle = points.slice(1).reduce((sum, p, i) => sum + angleBetween(subtract(points[i]!, center), subtract(p, center)), 0);
+  return { kind: "arc", points, center, axis, radius, length: angle * radius };
 }
 
 export function angleBetween(a: Vec3, b: Vec3): number {
@@ -204,12 +272,12 @@ export function featuresOf(mesh: ItemMesh): Features {
   return (cached(mesh).features ??= findFeatures(mesh));
 }
 
-/** What appears where the solid is cut with the plane `normal . p + offset = 0`, which is this much deeper than it is supposed to be. */
-export function outlineOf(mesh: ItemMesh, normal: Vec3, offset: number, depth: number): Features {
+/** What appears where the solid is cut, see `findOutline`. */
+export function outlineOf(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
   const { outlines } = cached(mesh);
-  const key = [...normal, offset].join();
+  const key = cuts.map(({ normal, offset }) => [...normal, offset].join()).join();
   let outline = outlines.get(key);
-  if (!outline) outlines.set(key, (outline = findOutline(mesh, normal, offset, depth)));
+  if (!outline) outlines.set(key, (outline = findOutline(mesh, cuts, depth)));
   if (outlines.size > MAX_OUTLINES) outlines.delete(outlines.keys().next().value!);
   return outline;
 }
