@@ -1,7 +1,8 @@
 // Edges and corners of solids, recovered from the meshes of their faces. The kernel meshes every face separately, but
 // the points along their common edges are the same.
 
-import { type ItemMesh, type Surface, type Vec3, cross, distance, dot, fitSurface, normalize, scale, subtract, weld } from "./model.ts";
+import { type ItemMesh, type Surface, type Vec3, cross, distance, dot, faceOfTriangle, fitSurface, normalize, scale, subtract, weld } from "./model.ts";
+import { slice } from "./section.ts";
 
 /** A corner may be smoother than that, but then it cannot be told from a coarse arc, rad. */
 const CORNER_ANGLE = 0.6;
@@ -53,6 +54,12 @@ function* faceBorders({ faceStarts, indices }: ItemMesh): Generator<[number, num
   }
 }
 
+/** A piece of an edge between two points, along with the faces on its sides. */
+interface Segment {
+  ends: [number, number];
+  faces: number[];
+}
+
 /** Finds the edges and the corners. */
 export function findFeatures(mesh: ItemMesh): Features {
   const points: Vec3[] = [];
@@ -64,8 +71,7 @@ export function findFeatures(mesh: ItemMesh): Features {
     if (index === undefined) indices.set(id, (index = points.push([...mesh.positions.subarray(id * 3, id * 3 + 3)] as Vec3) - 1));
     return index;
   };
-  // Every piece of an edge along with the faces on its sides.
-  const pieces = new Map<string, { ends: [number, number]; faces: number[] }>();
+  const pieces = new Map<string, Segment>();
   for (const [u, v, face] of faceBorders(mesh)) {
     const [a, b] = [indexOf(u), indexOf(v)];
     if (a === b) continue;
@@ -75,9 +81,46 @@ export function findFeatures(mesh: ItemMesh): Features {
     else pieces.set(key, { ends: [a, b], faces: [face] });
   }
   // A round face is closed by a seam. It is displayed, but there is no use in measuring it.
-  const real = [...pieces.values()].filter(({ faces }) => faces.length !== 2 || faces[0] !== faces[1]);
+  return connect(points, [...pieces.values()].filter(({ faces }) => faces.length !== 2 || faces[0] !== faces[1]));
+}
+
+/** The same for the outline of the surface that appears where the solid is cut, see `outlineOf`. */
+function findOutline(mesh: ItemMesh, normal: Vec3, offset: number, depth: number): Features {
+  const { positions, edges, sources } = slice(mesh, normal, offset);
+  const segments = sources.map((triangle, i): Segment => ({ ends: [edges[2 * i]!, edges[2 * i + 1]!], faces: [faceOfTriangle(mesh, triangle)] }));
+  const around: Surface[][] = Array.from({ length: positions.length / 3 }, () => []);
+  for (const { ends, faces } of segments) for (const p of ends) around[p]!.push(surfaceOf(mesh, faces[0]!));
+  const points = around.map((surfaces, i) => refine(positions.slice(i * 3, i * 3 + 3) as Vec3, surfaces, normal));
+  return connect(points.map((p) => subtract(p, scale(normal, depth))), segments);
+}
+
+/** Moves a point of a section from the facets to the cylinders that they stand for, along the section and the flat faces. */
+function refine(point: Vec3, surfaces: Surface[], normal: Vec3): Vec3 {
+  const walls = [normal];
+  for (const { kind, direction } of surfaces) {
+    if (kind !== "plane") continue;
+    const across = walls.reduce((d, w) => subtract(d, scale(w, dot(d, w))), direction);
+    if (Math.hypot(...across) > 1e-3) walls.push(normalize(across));
+  }
+  // Two cylinders may meet there.
+  for (let k = 0; k < 10; k++) {
+    for (const { direction, point: center, radius } of surfaces) {
+      if (radius === undefined) continue;
+      const arm = subtract(point, center);
+      const across = subtract(arm, scale(direction, dot(arm, direction)));
+      const outward = normalize(across);
+      const way = walls.reduce((d, w) => subtract(d, scale(w, dot(d, w))), outward);
+      const slope = dot(way, outward);
+      // It touches the cylinder there otherwise.
+      if (slope > 0.01) point = subtract(point, scale(way, (Math.hypot(...across) - radius) / slope));
+    }
+  }
+  return point;
+}
+
+function connect(points: Vec3[], segments: Segment[]): Features {
   const around: { to: number; faces: string; used: boolean[] }[][] = points.map(() => []);
-  for (const { ends: [a, b], faces } of real) {
+  for (const { ends: [a, b], faces } of segments) {
     const [name, used] = [faces.sort((x, y) => x - y).join(), [false]];
     around[a]!.push({ to: b, faces: name, used });
     around[b]!.push({ to: a, faces: name, used });
@@ -147,16 +190,28 @@ export function angleBetween(a: Vec3, b: Vec3): number {
 }
 
 /** Surfaces and features of the meshes are found when they are needed for the first time. */
-const cache = new WeakMap<ItemMesh, { features?: Features; surfaces: Map<number, Surface> }>();
+const cache = new WeakMap<ItemMesh, { features?: Features; surfaces: Map<number, Surface>; outlines: Map<string, Features> }>();
+/** How many of the latest sections are remembered for every mesh. */
+const MAX_OUTLINES = 8;
 
 function cached(mesh: ItemMesh) {
   let entry = cache.get(mesh);
-  if (!entry) cache.set(mesh, (entry = { surfaces: new Map() }));
+  if (!entry) cache.set(mesh, (entry = { surfaces: new Map(), outlines: new Map() }));
   return entry;
 }
 
 export function featuresOf(mesh: ItemMesh): Features {
   return (cached(mesh).features ??= findFeatures(mesh));
+}
+
+/** What appears where the solid is cut with the plane `normal . p + offset = 0`, which is this much deeper than it is supposed to be. */
+export function outlineOf(mesh: ItemMesh, normal: Vec3, offset: number, depth: number): Features {
+  const { outlines } = cached(mesh);
+  const key = [...normal, offset].join();
+  let outline = outlines.get(key);
+  if (!outline) outlines.set(key, (outline = findOutline(mesh, normal, offset, depth)));
+  if (outlines.size > MAX_OUTLINES) outlines.delete(outlines.keys().next().value!);
+  return outline;
 }
 
 export function surfaceOf(mesh: ItemMesh, face: number): Surface {

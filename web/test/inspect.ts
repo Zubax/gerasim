@@ -27,6 +27,12 @@ function makeRig(): string {
   return saveText("rig.step", document.exportSTEP());
 }
 
+/** A pipe with a flat on one side of its upper half. */
+function makeShaft(): string {
+  const shaft = kernel.cut(kernel.makeCylinder(5, 40), kernel.makeCylinder(3, 40));
+  return saveText("shaft.step", kernel.exportStep(kernel.cut(shaft, box([2, 10, 20], [4, -5, 20]))));
+}
+
 await run(4183, async (page, url) => {
   const rows = () =>
     page.locator("#parts li").evaluateAll((all) =>
@@ -997,5 +1003,52 @@ await run(4183, async (page, url) => {
   await shot(page, "ghosts");
   await page.keyboard.press("Escape");
   await expectGhosts(0, "they disappear when everything is at rest");
+
+  // The edges that appear where a part is cut can be measured too.
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  await expectCount(BODY, 0, "everything is removed");
+  await page.setInputFiles("#files", makeShaft());
+  await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
+  await page.waitForSelector(BODY, { timeout: 20000 });
+  const aim = (direction: Point, at: Point) =>
+    page.evaluate(([direction, at]) => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      const { group } = viewer.pieces.values().next().value!;
+      const center = group.localToWorld(group.position.clone().set(...at));
+      viewer.navigation.look(center.clone().add(center.clone().set(...direction)), center);
+    }, [direction, at] as const);
+  /** The plane is this far from the highest or the farthest point of the part. */
+  const cutAt = async (axis: string, depth: number) => {
+    await page.locator("#cuts li").getByText(axis, { exact: true }).click();
+    const most = await page.locator("#cuts input[type=range]").evaluate((e) => Number((e as HTMLInputElement).max));
+    await page.locator("#cuts input[type=number]").fill(String(most - depth));
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(150);
+  };
+  const measureAt = async (expected: string, what: string, ...points: Point[]) => {
+    await page.keyboard.press("m");
+    for (const p of points) await click(p);
+    await expectMeasured(1, expected, what);
+    await page.keyboard.press("m");
+    await page.locator("#measurements").getByTitle("Remove").first().click();
+  };
+  await aim([20, -15, 30], [0, 0, 30]);
+  await page.keyboard.press("c");
+  await cutAt("Z", 10);
+  await shot(page, "section");
+  const [side, c] = [[4, 1, 30], Math.SQRT1_2] as [Point, number];
+  await measureAt("6 mm", "the edge of the section of a flat face", side);
+  await measureAt("90°, 4 mm", "from this edge to the axis", side, [-3, 0, 25]);
+  await measureAt("⌀ 6 mm", "the hole is round in the section", [-3 * c, 3 * c, 30]);
+  await measureAt("⌀ 10 mm", "so is the outer surface", [-5 * c, -5 * c, 30]);
+  await measureAt("6 mm", "the corners of the section", [4, -3, 30], [4, 3, 30]);
+  await measureAt("10 mm", "from the section to the other end of the flat face", side, [4, 1, 20]);
+  await cutAt("Y", 5);
+  await aim([20, -60, 20], [0, 0, 20]);
+  await shot(page, "section-along");
+  await measureAt("6 mm", "the width of the hole in a section along it", [-3, 0, 15], [3, 0, 15]);
+  await measureAt("10 mm", "the width of the shaft", [-5, 0, 15], [5, 0, 15]);
+  await measureAt("9 mm", "the width at the flat face", [-5, 0, 28], [4, 0, 28]);
   check((await page.locator(".toast.error").count()) === 0, "no error messages");
 });

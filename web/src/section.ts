@@ -10,6 +10,8 @@ export interface Section {
   indices: number[];
   /** Pairs of vertices along the outline. */
   edges: number[];
+  /** The triangle of the mesh that every one of them belongs to. */
+  sources: number[];
 }
 
 /**
@@ -26,7 +28,7 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
   }
   // Every triangle that crosses the plane adds a piece of the outline between two of its sides. A point of the outline is
   // identified by the side of the triangle that it is on, so the pieces always fit together.
-  const next = new Map<number, number[]>();
+  const next = new Map<number, { to: number; triangle: number }[]>();
   for (let i = 0; i < indices.length; i += 3) {
     let [from, to] = [-1, -1];
     for (let k = 0; k < 3; k++) {
@@ -40,11 +42,12 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
     }
     if (from < 0) continue;
     // More than two triangles may share a side, for example, at the poles of spheres.
+    const step = { to, triangle: i / 3 };
     const others = next.get(from);
-    if (others) others.push(to);
-    else next.set(from, [to]);
+    if (others) others.push(step);
+    else next.set(from, [step]);
   }
-  const out: Section = { positions: [], indices: [], edges: [] };
+  const out: Section = { positions: [], indices: [], edges: [], sources: [] };
   const u = normalize(cross(normal, Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
   const v = cross(normal, u);
   const place = (key: number): Vec3 => {
@@ -62,23 +65,25 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
   const loops: Loop[] = [];
   while (next.size) {
     const [start] = next.keys();
-    const keys: number[] = [];
+    const steps: { at: Vec3; triangle: number }[] = [];
     let key = start!;
     do {
-      keys.push(key);
-      const others: number[] = next.get(key)!;
-      const to = others.pop()!;
+      const others: { to: number; triangle: number }[] = next.get(key)!;
+      const { to, triangle } = others.pop()!;
+      steps.push({ at: place(key), triangle });
       if (!others.length) next.delete(key);
       key = to;
     } while (key !== start && next.has(key));
     // The solid may have a crack.
-    if (key !== start || keys.length < 3) continue;
+    if (key !== start || steps.length < 3) continue;
     // Several points are the same if the plane goes through a vertex.
-    const places = keys.map(place).filter((p, i, all) => distance(p, all.at(i - 1)!) > 1e-6);
-    if (places.length < 3) continue;
+    const distinct = steps.filter(({ at }, i) => distance(at, steps[(i + 1) % steps.length]!.at) > 1e-6);
+    if (distinct.length < 3) continue;
+    const places = distinct.map((s) => s.at);
     const first = out.positions.length / 3;
     places.forEach((p) => out.positions.push(...p));
     places.forEach((_, i) => out.edges.push(first + i, first + ((i + 1) % places.length)));
+    out.sources.push(...distinct.map((s) => s.triangle));
     const points = places.map((p) => new Vector2(dot(p, u), dot(p, v)));
     loops.push({ points, first, area: ShapeUtils.area(points), holes: [] });
   }

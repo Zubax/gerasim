@@ -60,12 +60,13 @@ entering its position; it stays in the world when the parts move. The handle sti
 the flat faces of the parts, unless Alt is held. The axes are those of the body that is cut, the heaviest one if there are
 several, or of the world if everything is cut. The button in the list applies it to another selection.
 
-*Measure* displays the size of the feature that is clicked, such as the diameter of a circle, the length of an edge, or
-the area of a flat face. The next click turns this into the distance or the angle between the two features; click
-the same one again, or stop the tool, to keep the size. It snaps to
-corners, edges, their middles, centers of arcs, axes, flat faces, and the points where the extensions of nearby
-edges meet, such as corners that have been rounded or beveled. The measurements follow the parts. Click a dimension to
-highlight what it is about; Delete removes it, and the same applies to a cut whose handle is displayed.
+*Measure* displays the size of the feature that is clicked, such as the diameter of a circle, the length of an edge,
+or the area of a flat face. The next click turns this into the distance or the angle between the two features; click
+the same one again, or stop the tool, to keep the size. It snaps to corners, edges, their middles, centers of arcs,
+axes, flat faces, and the points where the extensions of nearby edges meet, such as corners that have been rounded or
+beveled. The edges that appear where a part is cut can be measured too; such a dimension stays at the same place of
+the part when the plane is moved. The measurements follow the parts. Click a dimension to highlight what it is about;
+Delete removes it, and the same applies to a cut whose handle is displayed.
 
 The panel under the tree shows the material, the density, and the mass of the selected bodies, and any of them can be
 changed. The total mass of several bodies is divided in proportion to their masses. Split a body to make its components

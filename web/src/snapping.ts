@@ -3,9 +3,9 @@
 import { Matrix4, Vector3 } from "three/webgpu";
 import { type Piece, type Source, cutsOf, opacityAt, physics, pieceAt, structureChanged, viewer } from "./app.ts";
 import { DEPTH } from "./cuts.ts";
-import { type Edge, featuresOf, surfaceOf } from "./features.ts";
+import { type Edge, type Features, featuresOf, outlineOf, surfaceOf } from "./features.ts";
 import { type Shape, nearest } from "./measure.ts";
-import { type Vec3, areaOf, cross, distance, faceOfTriangle, normalize, subtract } from "./model.ts";
+import { type ItemMesh, type Vec3, areaOf, cross, distance, faceOfTriangle, normalize, subtract } from "./model.ts";
 import type { PickHit } from "./protocol.ts";
 
 /** A feature of a part, in the coordinates of the file that it came from. */
@@ -185,14 +185,14 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
     const mesh = source.items.get(ref.item)!;
     const matrix = sourceMatrix(source.owners[part]!).multiply(new Matrix4().fromArray(ref.matrix));
     const world = (p: Vec3) => apply(matrix, p);
-    const features = featuresOf(mesh);
+    const all = [featuresOf(mesh), ...outlinesOf(source, part, mesh, matrix)];
     const base = { source, part, lines: [] };
-    for (const p of features.corners) {
+    for (const p of all.flatMap((f) => f.corners)) {
       const at = world(p);
       corners.push(at);
       offer({ ...base, name: "Corner", shape: { kind: "point", point: p }, at }, POINT_BONUS);
     }
-    for (const edge of features.edges) {
+    for (const edge of all.flatMap((f) => f.edges)) {
       const near = nearestOnPath(edge.points.map(world), view, x, y);
       if (!near) continue;
       const lines = [edge.points];
@@ -255,6 +255,18 @@ function isRemoved(source: Source, part: number): boolean {
   return planes.some(({ plane }) => {
     const { x, y, z } = plane.normal;
     return plane.distanceToPoint(new Vector3(x > 0 ? box.max.x : box.min.x, y > 0 ? box.max.y : box.min.y, z > 0 ? box.max.z : box.min.z)) < 0;
+  });
+}
+
+/** The edges that appear where the part is cut; what is measured to them stays there when the plane is moved. */
+function outlinesOf(source: Source, part: number, mesh: ItemMesh, matrix: Matrix4): Features[] {
+  if (source.parts[part]!.surface) return [];
+  const inverse = matrix.clone().invert();
+  // The items may be scaled.
+  const depth = DEPTH * Math.cbrt(Math.abs(inverse.determinant()));
+  return cutsOf(source, part).planes.map(({ plane }) => {
+    const { normal, constant } = plane.clone().applyMatrix4(inverse);
+    return outlineOf(mesh, normal.toArray(), constant, depth);
   });
 }
 
