@@ -384,7 +384,7 @@ impl CollisionMesh {
         }
         for ([patch, s], height, convex) in bends {
             let [concave, opposite] = face(s).map_or([0.0; 2], |f| totals[f]);
-            let convex = if concave > 4.0 * opposite { false } else { convex || opposite > 4.0 * concave };
+            let convex = convex && concave <= 4.0 * opposite;
             if !convex {
                 let facet = &mut facets[patch as usize];
                 facet.relief = facet.relief.max(height.min(part.deviation) + CLEARANCE.min(part.deviation));
@@ -680,13 +680,15 @@ fn limit_relief(verts: &[V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], f
     let mut mesh = CollisionMesh::default();
     mesh.tris.extend(idx.iter().zip(normals).map(|(t, n)| Tri::new(corners(t), *n)));
     mesh.build_bvh();
+    let largest = facets.iter().map(|f| f.relief).fold(0.0, f32::max);
     for (t, tri) in idx.iter().enumerate() {
         let facet = &mut facets[patch[t] as usize];
         if facet.relief > THIN {
             let v = corners(tri);
             let direction = -normals[t];
             // The nearest surface that a ray leaves the solid through. The other side of the wall has its own facets.
-            let mut thickness = facet.relief / MAX_RELIEF;
+            let far = largest / MAX_RELIEF;
+            let mut thickness = far;
             for (i, j) in [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (2, 0)] {
                 let point = (v[i] + v[j]) * 0.45 + (v[0] + v[1] + v[2]) * (0.1 / 3.0);
                 mesh.cast(point, direction, thickness, |distance, other| {
@@ -696,7 +698,9 @@ fn limit_relief(verts: &[V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], f
                     thickness
                 });
             }
-            facet.room = Some(facet.room.unwrap_or(f32::MAX).min(thickness * MAX_RELIEF));
+            if thickness < far {
+                facet.room = Some(facet.room.unwrap_or(f32::MAX).min(thickness * MAX_RELIEF));
+            }
         }
     }
 }
