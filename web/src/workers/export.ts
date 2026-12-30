@@ -29,8 +29,16 @@ export interface ExportRequest {
   kernel: WebAssembly.Module | null;
 }
 
-/** `failed` tells how many of the items could not be meshed again. */
-export type ExportReply = { done: number; total: number } | { blob: Blob; failed: number } | { error: string };
+export type ExportReply =
+  | { done: number; total: number }
+  | {
+      blob: Blob;
+      /** Indices of the sources whose files could not be read. */
+      unread: number[];
+      /** How many items of the others could not be meshed again. */
+      failed: number;
+    }
+  | { error: string };
 
 /** This is finer than what the printers are capable of. */
 const FINE: MeshOptions = { linearDeflection: 0.01, angularDeflection: 0.2 };
@@ -42,16 +50,18 @@ addEventListener("message", ({ data }: MessageEvent<ExportRequest>) => {
 });
 
 async function process({ models, sources, kernel: module }: ExportRequest): Promise<void> {
-  const original = sources.filter((s) => s.file);
-  const total = original.reduce((n, { items }) => n + items.size, 0);
+  const total = sources.reduce((n, { file, items }) => n + (file ? items.size : 0), 0);
+  const unread: number[] = [];
   let [done, failed] = [0, 0];
-  if (original.length) {
-    const [kernel] = await Promise.all([startKernel(module!), loadModule(moduleUrl).then((module) => init({ module_or_path: module }))]);
-    for (const { file, items, tolerance } of original) {
-      const text = await file!.arrayBuffer().catch(() => null);
+  if (total) {
+    let [kernel] = await Promise.all([startKernel(module!), loadModule(moduleUrl).then((module) => init({ module_or_path: module }))]);
+    for (const [index, { file, items, tolerance }] of sources.entries()) {
+      if (!file || !items.size) continue;
+      const text = await file.arrayBuffer().catch(() => null);
       // It has been changed or deleted since then.
       if (!text) {
-        failed += items.size;
+        unread.push(index);
+        done += items.size;
         continue;
       }
       const step = new StepFile(new Uint8Array(text));
@@ -59,7 +69,11 @@ async function process({ models, sources, kernel: module }: ExportRequest): Prom
       const options = { ...FINE, linearDeflection: Math.min(FINE.linearDeflection, tolerance) };
       for (const [i, coarse] of items) {
         const extract = async () => step.extract(new Uint32Array([i]));
-        const [mesh] = await tessellate(kernel, await extract(), [info.items[i]!], options, extract).catch(() => []);
+        const [mesh] = await tessellate(kernel, await extract(), [info.items[i]!], options, extract).catch(async () => {
+          // It is out of memory, and cannot be used anymore.
+          kernel = await startKernel(module!);
+          return [];
+        });
         if (mesh && mesh.faceIds.length >= coarse.faceIds.length) items.set(i, mesh);
         else failed++;
         send({ done: ++done, total });
@@ -72,7 +86,7 @@ async function process({ models, sources, kernel: module }: ExportRequest): Prom
     const own = parts.map((p) => ({ ...p, mesh: sources[p.source]!.items.get(p.item)! }));
     files.push([name, await write3mf(name, own)]);
   }
-  if (files.length === 1) return send({ blob: files[0]![1], failed });
+  if (files.length === 1) return send({ blob: files[0]![1], unread, failed });
   const contents = files.map(async ([name, blob]): Promise<[string, Uint8Array<ArrayBuffer>]> => [`${name}.3mf`, new Uint8Array(await blob.arrayBuffer())]);
-  send({ blob: await zip(await Promise.all(contents), "application/zip"), failed });
+  send({ blob: await zip(await Promise.all(contents), "application/zip"), unread, failed });
 }

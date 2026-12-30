@@ -307,3 +307,17 @@ export function multiply(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
 }
 
 export const IDENTITY: readonly number[] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+/** The product of such a matrix and a vector; the last coordinate is zero for directions. */
+export function transform(m: ArrayLike<number>, x: number, y: number, z: number, w: number): Vec3 {
+  return [
+    m[0]! * x + m[4]! * y + m[8]! * z + m[12]! * w,
+    m[1]! * x + m[5]! * y + m[9]! * z + m[13]! * w,
+    m[2]! * x + m[6]! * y + m[10]! * z + m[14]! * w,
+  ];
+}
+
+/** It is negative if the matrix makes a mirror image. */
+export function determinant([a, b, c, , d, e, f, , g, h, i]: number[]): number {
+  return a! * (e! * i! - f! * h!) - d! * (b! * i! - c! * h!) + g! * (b! * f! - c! * e!);
+}

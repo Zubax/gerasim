@@ -15,8 +15,9 @@ let isBusy = false;
 /** Every selected body is a file, and so is everything that is selected inside of a body. */
 export async function exportSelected(): Promise<void> {
   if (isBusy) return void toast("Busy, try again later", "info");
-  const sources: Source[] = [];
-  const models = uniqueNames(listModels(sources));
+  const sources = [...partSet(selection.values()).keys()];
+  const chosen = chosenItems().map(({ body, items }) => makeModel(body, items, sources));
+  const models = uniqueNames(chosen.filter((m) => m.parts.length));
   if (!models.length) return void toast(selection.size ? "What is selected has no volume" : "Select what to export", "info");
   const [first] = models as [Model];
   const request = { models, sources: sources.map((s, i) => describe(s, models, i)) };
@@ -36,14 +37,14 @@ export async function exportSelected(): Promise<void> {
   }
 }
 
-/** Adds the files that they come from to the list. */
-function listModels(sources: Source[]): Model[] {
+/** The bodies, and the parts of those that are open. */
+function chosenItems(): { body: Body; items: Item[] }[] {
+  const chosen = [...selection.values()];
   const open = new Set(openBodies());
-  const contents = bodiesOf(partSet(selection.values())).flatMap((body) => {
-    if (open.has(body)) return [...selection.values()].map((item) => ({ body, items: [item] }));
-    return [{ body, items: itemsOf(body) }];
+  return bodiesOf(partSet(chosen)).flatMap((body) => {
+    if (!open.has(body)) return [{ body, items: itemsOf(body) }];
+    return chosen.filter((item) => bodiesOf(partSet([item])).includes(body)).map((item) => ({ body, items: [item] }));
   });
-  return contents.map(({ body, items }) => makeModel(body, items, sources)).filter((m) => m.parts.length);
 }
 
 function makeModel(body: Body, items: Item[], sources: Source[]): Model {
@@ -53,7 +54,6 @@ function makeModel(body: Body, items: Item[], sources: Source[]): Model {
   const origin = new Matrix4().fromArray(chosen[0]?.piece.place ?? IDENTITY).invert();
   const own = chosen.map(({ piece: { source, place }, part }) => {
     const { item, matrix } = source.parts[part]!;
-    if (!sources.includes(source)) sources.push(source);
     const name = source.tree.find((n) => n.part === part)!.name;
     const placed = origin.clone().multiply(new Matrix4().fromArray(place)).multiply(new Matrix4().fromArray(matrix));
     return { name, source: sources.indexOf(source), item, matrix: placed.toArray() };
@@ -82,7 +82,7 @@ async function run(request: Omit<ExportRequest, "kernel">, target: Target, progr
   const kernel = request.sources.some((s) => s.file) ? await getKernel() : null;
   const worker = new Worker(new URL("./workers/export.ts", import.meta.url), { type: "module" });
   try {
-    const { blob, failed } = await new Promise<Extract<ExportReply, { blob: Blob }>>((resolve, reject) => {
+    const { blob, unread, failed } = await new Promise<Extract<ExportReply, { blob: Blob }>>((resolve, reject) => {
       worker.onerror = (e) => reject(new Error(workerError(e, "a part of the application")));
       worker.onmessage = ({ data }: MessageEvent<ExportReply>) => {
         if ("error" in data) reject(new Error(data.error));
@@ -94,11 +94,10 @@ async function run(request: Omit<ExportRequest, "kernel">, target: Target, progr
     await store(blob, target);
     // The triangles that come from a mesh are as good as they can be.
     const isCoarse = ({ file, items }: ExportRequest["sources"][number]) => !file && [...items.values()].some((m) => m.deviation === undefined);
-    const coarse = request.sources.filter((s) => (s.file ? failed > 0 : isCoarse(s)));
-    if (coarse.length) {
-      const deviation = Math.max(...coarse.map((s) => s.tolerance));
-      toast(`Curved surfaces are only accurate to ${deviation} mm, because the original file is not available. Import it again to do better`, "info");
-    }
+    const coarse = request.sources.filter((s, i) => unread.includes(i) || isCoarse(s));
+    const accuracy = (list: typeof coarse) => `accurate to ${Math.max(...list.map((s) => s.tolerance))} mm`;
+    if (coarse.length) toast(`Curved surfaces are only ${accuracy(coarse)}, because the original file is not available. Import it again to do better`, "info");
+    if (failed) toast(`${failed} solid${failed === 1 ? " is" : "s are"} only ${accuracy(request.sources)}`, "info");
   } finally {
     worker.terminate();
   }

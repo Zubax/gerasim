@@ -14,6 +14,7 @@ import {
   hide,
   inOrder,
   isOpen,
+  isWhole,
   itemsOf,
   join,
   keyOf,
@@ -41,8 +42,6 @@ const TRANSLUCENT = 0.3;
 const BARELY_VISIBLE = 0.25;
 
 const current = (): PartSet => partSet(selection.values());
-
-const isWhole = (body: Body, parts: PartSet) => partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part));
 
 /** The selected bodies, except for those that are selected in part. */
 export const wholeBodies = (parts = current()) => bodiesOf(parts).filter((b) => isWhole(b, parts));

@@ -1,13 +1,13 @@
 // Writes 3MF files, which are what the slicers for 3D printers read.
 
-import { type ItemMesh, weld } from "./model.ts";
+import { type ItemMesh, determinant, transform, weld } from "./model.ts";
 import { zip } from "./zip.ts";
 
 export interface PrintedPart {
   name: string;
   mesh: ItemMesh;
   /** Column-major matrix to the common coordinates, mm. */
-  matrix: ArrayLike<number>;
+  matrix: number[];
 }
 
 const TYPES = `<?xml version="1.0" encoding="UTF-8"?>
@@ -49,7 +49,7 @@ export async function write3mf(name: string, parts: PrintedPart[]): Promise<Blob
 }
 
 /** The faces are meshed separately, but they have to share their vertices, otherwise the solid would not be closed. */
-function place({ mesh, matrix: m }: PrintedPart): { points: number[][]; triangles: number[][] } {
+function place({ mesh, matrix }: PrintedPart): { points: number[][]; triangles: number[][] } {
   const { positions: p, indices } = mesh;
   const ids = weld(mesh);
   const points: number[][] = [];
@@ -59,13 +59,11 @@ function place({ mesh, matrix: m }: PrintedPart): { points: number[][]; triangle
     let index = known.get(i);
     if (index === undefined) {
       known.set(i, (index = points.length));
-      points.push([0, 1, 2].map((k) => m[k]! * p[i]! + m[k + 4]! * p[i + 1]! + m[k + 8]! * p[i + 2]! + m[k + 12]!));
+      points.push(transform(matrix, p[i]!, p[i + 1]!, p[i + 2]!, 1));
     }
     return index;
   };
-  const [a, b, c] = [[m[0]!, m[1]!, m[2]!], [m[4]!, m[5]!, m[6]!], [m[8]!, m[9]!, m[10]!]] as const;
-  const isMirrored =
-    a[0]! * (b[1]! * c[2]! - b[2]! * c[1]!) - a[1]! * (b[0]! * c[2]! - b[2]! * c[0]!) + a[2]! * (b[0]! * c[1]! - b[1]! * c[0]!) < 0;
+  const isMirrored = determinant(matrix) < 0;
   const triangles: number[][] = [];
   for (let i = 0; i < indices.length; i += 3) {
     const triangle = [indices[i]!, indices[i + 1]!, indices[i + 2]!].map(indexOf);

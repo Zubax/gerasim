@@ -4,7 +4,7 @@
 import { borders } from "../features.ts";
 import { explain, loadModule, workerError } from "../loading.ts";
 import type { MeshOptions } from "../kernel.ts";
-import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type NodeInfo, type Vec3 } from "../model.ts";
+import { type Color, type ItemInfo, type ItemMesh, type ModelInfo, type NodeInfo, type Vec3, determinant, transform } from "../model.ts";
 import type { BodyPlan, Extent, ImportEvent, ImportRequest, PartRef, RenderMesh, Split, TreeNode } from "../protocol.ts";
 import { RANGE_SIZE } from "../render.ts";
 import init, { MeshFile, StepFile } from "../wasm/gerasim_wasm.js";
@@ -341,14 +341,6 @@ function extent(bodies: BodyPlan[]): Extent {
   return { lo, hi };
 }
 
-function transform(m: number[], x: number, y: number, z: number, w: number): Vec3 {
-  return [
-    m[0]! * x + m[4]! * y + m[8]! * z + m[12]! * w,
-    m[1]! * x + m[5]! * y + m[9]! * z + m[13]! * w,
-    m[2]! * x + m[6]! * y + m[10]! * z + m[14]! * w,
-  ];
-}
-
 function findScales(): number[] {
   const scales = model.items.map(() => 0);
   for (const { placement, items } of model.nodes) {
@@ -356,10 +348,6 @@ function findScales(): number[] {
     for (const i of items) scales[i] = Math.max(scales[i]!, scale);
   }
   return scales;
-}
-
-function determinant([a, b, c, , d, e, f, , g, h, i]: number[]): number {
-  return a! * (e! * i! - f! * h!) - d! * (b! * i! - c! * h!) + g! * (b! * f! - c! * e!);
 }
 
 /** Combines the items into as few meshes as possible to reduce the number of draw calls. */

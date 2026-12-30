@@ -2,7 +2,7 @@
 // the points along their common edges are the same.
 
 import { type ItemMesh, type Surface, type Vec3, cross, distance, dot, faceOfTriangle, fitSurface, normalize, scale, subtract, weld } from "./model.ts";
-import { slice } from "./section.ts";
+import { meet, slice } from "./section.ts";
 
 /** A corner may be smoother than that, but then it cannot be told from a coarse arc, rad. */
 const CORNER_ANGLE = 0.6;
@@ -98,12 +98,7 @@ function findOutline(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
   const count = mesh.faceStarts.length - 1;
   const height = ({ normal, offset }: Cut, p: Vec3) => dot(normal, p) + offset;
   /** Where the plane crosses the line between the points, which are on its different sides. */
-  const crossing = (cut: Cut, a: Vec3, b: Vec3): Vec3 => {
-    const [u, v] = [height(cut, a), height(cut, b)];
-    // Where it is supposed to be, see `slice`.
-    const t = Math.min(Math.max((u + depth) / (u - v), 0), 1);
-    return a.map((x, k) => x + (b[k]! - x) * t) as Vec3;
-  };
+  const crossing = (cut: Cut, a: Vec3, b: Vec3) => meet(a, b, height(cut, a), height(cut, b), depth);
   const isCrossed = (cut: Cut, a: Vec3, b: Vec3) => height(cut, a) < 0 !== height(cut, b) < 0;
   // The planes are numbered after the faces.
   const pieces: { ends: [Vec3, Vec3]; faces: number[] }[] = [];

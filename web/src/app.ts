@@ -441,10 +441,10 @@ export function removeActive(): boolean {
 /** The bodies whose parts are being selected one by one, even if there are none left. */
 const opened = new Set<Body>();
 
+export const isWhole = (body: Body, parts: PartSet) => partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part));
+
 /** Whether the user is choosing the parts of the body rather than the body itself. */
-export function isOpen(body: Body, parts: PartSet): boolean {
-  return opened.has(body) || !partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part));
-}
+export const isOpen = (body: Body, parts: PartSet) => opened.has(body) || !isWhole(body, parts);
 
 /** Incremented by every selection. */
 export let numSelections = 0;
