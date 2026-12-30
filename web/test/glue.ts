@@ -405,5 +405,32 @@ await run(4186, async (page) => {
   await expectRows("panel, leaf, base", "only the rest is removed");
   await page.keyboard.press("Control+z");
   await expectBodies(4, "undone");
+
+  // What has been removed is not counted, not even in a file that does not contain it anymore.
+  await row("base").click();
+  await page.keyboard.press("Delete");
+  await expectBodies(3, "removed");
+  await expectRows("panel, leaf, frame", "the rest of the group is on its own");
+  const mass = await row("frame").locator(".mass").textContent();
+  const [last] = await Promise.all([page.waitForEvent("download", { timeout: 20000 }), page.click("#save")]);
+  await page.setInputFiles("#scene-file", saveText("removed.gerasim", readFileSync(await last.path())));
+  await page.click("dialog.confirm button.primary", { timeout: 10000 });
+  await page.waitForFunction(() => !document.querySelector("dialog.confirm") && !document.querySelector(".toast.info"), null, { timeout: 10000 });
+  const saved = await row("frame").locator(".mass").textContent();
+  check(saved === mass && Number.parseFloat(mass!) > 0, `the mass is the same: ${mass}, ${saved}`);
+
+  // If something inside of a body is selected, only this is split off, and the other bodies stay the way they are.
+  await page.locator("#parts li.group", { has: page.locator(".name", { hasText: "lid" }) }).locator(".twisty").click();
+  await row("panel").click();
+  await row("leaf").click({ modifiers: ["Control"] });
+  await page.keyboard.press("Shift+G");
+  await expectBodies(2, "glued");
+  await page.keyboard.press("Escape");
+  await click(TABLE);
+  await click(TABLE);
+  await click(LEAF, "Control");
+  check((await chosen()) === "panel,leaf,table", `a part and another body: ${await chosen()}`);
+  await page.keyboard.press("p");
+  await expectBodies(3, "only the part is split off");
   check((await page.locator(".toast.error, .toast.fatal").count()) === 0, "no error messages");
 });

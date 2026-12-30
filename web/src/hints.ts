@@ -16,7 +16,7 @@ export function describeSelection(isPicked: boolean): string {
   const hints = [
     isPicked && isOne && isGroup && "Click again: one level deeper",
     `Ctrl+click: select more ${isPart ? "parts" : "bodies"}`,
-    !isOne && "Shift+G: glue",
+    !isOne && "Shift+G: glue the bodies",
     canSplit() && (isPart ? "P: split off" : "P: split"),
     isOne && !isPart && (body.fixed ? "L: unfix" : "Shift+click: pick up"),
   ];

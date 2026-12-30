@@ -161,12 +161,15 @@ export function removeSelected(): void {
 /** Bodies that are being joined or divided. */
 const changing = new Set<Body>();
 
-/** The selected bodies that can be divided, or some parts of which can be split off. */
-const divisible = (parts: PartSet) => [...partialBodies(parts), ...wholeBodies(parts).filter(canDivide)];
+/** The bodies some parts of which can be split off, or the ones that can be divided if all of them are selected as a whole. */
+function divisible(parts: PartSet): Body[] {
+  const partial = partialBodies(parts);
+  return partial.length ? partial : wholeBodies(parts).filter(canDivide);
+}
 
 export const canSplit = () => divisible(current()).length > 0;
 
-/** Replaces the selected bodies with what they consist of. If only some parts of a body are selected, they become another one. */
+/** Replaces the selected bodies with what they consist of, or makes other bodies of the parts if only some of them are selected. */
 export async function splitSelected(): Promise<void> {
   const parts = current();
   const partial = partialBodies(parts);

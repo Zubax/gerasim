@@ -162,7 +162,8 @@ let numPieces = 0;
 
 /** g; the parts that have been removed do not count. */
 export function massOf({ source, parts }: Pick<Piece, "source" | "parts">): number {
-  return parts.reduce((sum, p) => sum + (source.owners[p]?.density ?? 0) * source.volumes[p]! * 1e-6, 0);
+  const present = parts.filter((p) => source.owners[p]);
+  return present.reduce((sum, p) => sum + source.owners[p]!.density * source.volumes[p]! * 1e-6, 0);
 }
 
 /** The parts of a body in the order that is known to the simulation. */
