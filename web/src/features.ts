@@ -150,8 +150,8 @@ function findOutline(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
     const edge = classify(path);
     return edge.kind === "arc" ? { ...edge, kind: "curve" } : edge;
   };
-  // The faces are smooth, and an ellipse may turn sharply.
-  return connect(points, segments, describe, Infinity);
+  // A section of a cylinder may turn sharply too, but there are no corners.
+  return connect(points, segments, describe, (faces) => faces.every((f) => surface(f).kind !== "other"));
 }
 
 /** Moves a point from the facets to where the surfaces that they stand for meet. */
@@ -188,7 +188,8 @@ function distanceTo({ kind, point, direction, radius, cone }: Surface, p: Vec3):
 /** The path goes between two faces, which are given in the ascending order. */
 type Classifier = (path: Vec3[], faces: number[]) => Edge;
 
-function connect(points: Vec3[], segments: Segment[], describe: Classifier = classify, cornerAngle = CORNER_ANGLE): Features {
+/** An edge is divided where it turns sharply, unless `isSmooth` tells that the faces next to it have no creases. */
+function connect(points: Vec3[], segments: Segment[], describe: Classifier = classify, isSmooth = (_faces: number[]) => false): Features {
   const around: { to: number; faces: string; segment: Segment; used: boolean[] }[][] = points.map(() => []);
   for (const segment of segments) {
     const { ends: [a, b], faces } = segment;
@@ -201,7 +202,7 @@ function connect(points: Vec3[], segments: Segment[], describe: Classifier = cla
     if (!first) return false;
     if (!second || rest.length || first.faces !== second.faces) return true;
     const [u, v] = [subtract(p, points[first.to]!), subtract(points[second.to]!, p)];
-    return angleBetween(u, v) > cornerAngle;
+    return angleBetween(u, v) > CORNER_ANGLE && !isSmooth(first.segment.faces);
   });
   const edges: Edge[] = [];
   const follow = (start: number, next: (typeof around)[0][0]) => {
