@@ -105,6 +105,30 @@ for (const [shaft, r, clearance, tolerance] of [[15, 10, 0.01, 0.08], [15, 14, 0
   check(depth > shaft, `a pin of ${2 * r} mm enters a hole across a shaft of ${2 * shaft} mm: ${depth.toFixed(1)}`);
 }
 
+// The same for a ball, and for a tube, where only the ends of the facets are left near the hole.
+const across = (r: number, length: number) =>
+  cad.translate(cad.rotate(cad.makeCylinder(r, length), { point: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 1, z: 0 } }, Math.PI / 2), -length / 2, 0, 0);
+for (const [name, make, size, r, clearance] of [
+  ["a ball", () => cad.makeSphere(10), 10, 5, 0.005],
+  ["a ball", () => cad.makeSphere(15), 15, 9, 0.005],
+  ["a tube", () => cad.cut(across(10, 40), across(8, 50)), 10, 2.5, 0.05],
+  ["a tube", () => cad.cut(across(10, 40), across(8, 50)), 10, 5, 0.05],
+] as const) {
+  const ways = [];
+  for (const shape of [cad.cut(make(), cad.translate(cad.makeCylinder(r, 100), 0, 0, -50)), cad.makeCylinder(r - clearance, 2 * size)]) ways.push(await load(shape));
+  const world = new World();
+  const [a, b] = ways.map(({ mesh, tolerance }, i) => {
+    world.add_part(mesh.positions, mesh.indices, mesh.faceStarts, IDENTITY, tolerance, false);
+    return world.add_body(1000, false, new Float64Array([0, 0, i ? 101 + size : 100]))!;
+  }) as [number, number];
+  world.set_fixed(a, true);
+  const axis = (id: number) => new Float32Array([world.origin(id)[0]!, world.origin(id)[1]!, 0, 0, 0, 1]);
+  world.add_mate("coaxial", a, axis(a), false, b, axis(b), false);
+  for (let i = 0; i < 400; i++) world.step();
+  const bottom = world.state(b)[2]! + world.origin(b)[2]!;
+  check(bottom < 1, `a pin of ${2 * r} mm goes through ${name} of ${2 * size} mm: ${bottom.toFixed(2)}`);
+}
+
 // A key enters a slot with rounded ends even if the slot is much rougher.
 const obround = (length: number, r: number, h: number): ShapeHandle => {
   const middle: ShapeHandle = cad.translate(cad.makeBox(length, 2 * r, h), -length / 2, -r, 0);

@@ -121,7 +121,8 @@ impl Precision {
     /// Rounding error of the numbers up to the given one.
     pub fn error(&self, largest: f64) -> f64 {
         // If there are few digits, the numbers are probably exact, unless there are extra zeros in the other ones.
-        let is_rounded = self.digits >= 6 || self.fraction.is_some_and(|f| f >= 2);
+        let least = if self.unit < 2.0e-3 { 5 } else { 6 };
+        let is_rounded = self.digits >= least || self.fraction.is_some_and(|f| f >= 2);
         let shown = if is_rounded { self.unit / 2.0 } else { 0.0 };
         shown.max(stored_error(largest))
     }
@@ -360,26 +361,37 @@ fn remove_repeated(tris: &mut Vec<([u32; 3], u32)>, num_verts: usize) {
         join(&mut parent, *a, *b);
         join(&mut parent, *a, *c);
     }
-    let mut pieces: HashMap<u32, (Vec<_>, Vec<_>)> = HashMap::new();
-    for (t, is_new) in tris.iter().zip(&is_new) {
-        let (all, unique) = pieces.entry(find_root(&mut parent, t.0[0])).or_default();
-        all.push(*t);
-        unique.extend(is_new.then_some(*t));
+    // How many more times every edge is passed in one direction than in the other: by all of them, and by the unique ones.
+    let mut balance: HashMap<[u32; 2], [i32; 2]> = HashMap::with_capacity(tris.len() * 2);
+    for ((t, _), is_new) in tris.iter().zip(&is_new) {
+        for (edge, sign) in directed_edges(*t) {
+            let [all, unique] = balance.entry(edge).or_default();
+            *all += sign;
+            *unique += if *is_new { sign } else { 0 };
+        }
     }
-    let is_better = |(all, unique): (Vec<_>, Vec<_>)| count_open(&unique) <= count_open(&all);
-    let is_better: HashMap<u32, bool> =
-        pieces.into_iter().map(|(root, piece)| (root, is_better(piece))).collect();
+    let mut num_open: HashMap<u32, [usize; 2]> = HashMap::new();
+    for ([a, _], balance) in balance {
+        let counts = num_open.entry(find_root(&mut parent, a)).or_default();
+        (0..2).for_each(|k| counts[k] += (balance[k] != 0) as usize);
+    }
     let mut is_new = is_new.into_iter();
-    tris.retain(|(t, _)| is_new.next() == Some(true) || !is_better[&find_root(&mut parent, t[0])]);
+    tris.retain(|(t, _)| {
+        let [all, unique] = num_open[&find_root(&mut parent, t[0])];
+        is_new.next() == Some(true) || all < unique
+    });
+}
+
+/// The edges with their ends in the ascending order, and whether they are passed in this direction or in the opposite one.
+fn directed_edges([a, b, c]: [u32; 3]) -> [([u32; 2], i32); 3] {
+    [(a, b), (b, c), (c, a)].map(|(p, q)| ([p.min(q), p.max(q)], if p < q { 1 } else { -1 }))
 }
 
 /// Number of edges that are not passed the same number of times in both directions.
 fn count_open(tris: &[([u32; 3], u32)]) -> usize {
     let mut balance: HashMap<[u32; 2], i32> = HashMap::with_capacity(tris.len() * 2);
-    for ([a, b, c], _) in tris {
-        for (p, q) in [(a, b), (b, c), (c, a)] {
-            *balance.entry([*p.min(q), *p.max(q)]).or_default() += if p < q { 1 } else { -1 };
-        }
+    for (edge, sign) in tris.iter().flat_map(|(t, _)| directed_edges(*t)) {
+        *balance.entry(edge).or_default() += sign;
     }
     balance.values().filter(|n| **n != 0).count()
 }

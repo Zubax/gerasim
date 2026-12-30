@@ -151,7 +151,8 @@ Units are millimeters, grams, and seconds; Z is up.
 
 - Bodies are rigid. Curved surfaces are faceted within the chosen deviation.
 - If solids of the same body overlap, their common volume is counted twice in the mass.
-- A round pin enters a hole of exactly the same size, but a part with flat sides needs a few micrometers of clearance.
+- A round pin enters a hole of exactly the same size, but a few micrometers of clearance are needed if there are flat sides
+  or if the hole is in a curved surface.
 - A flat part that slides from one body onto another one of the same height may catch on its edge. Adjacent solids of
   the same body are not affected.
 - A mate that cannot be satisfied is marked and gives up after five seconds.

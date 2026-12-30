@@ -455,7 +455,13 @@ impl CollisionMesh {
                 continue;
             }
             let convex = is_convex(&verts, &normals, s0, s1);
-            let kind = if convex { EdgeKind::Convex } else { EdgeKind::Concave };
+            // The facets of a hole do not continue beyond its rim, unlike the walls that meet at a corner.
+            let is_corner = normals[t0].angle_between(normals[t1]) > SMOOTH_ANGLE;
+            let kind = match (convex, is_corner) {
+                (true, _) => EdgeKind::Convex,
+                (false, true) => EdgeKind::Concave,
+                (false, false) => EdgeKind::Flat,
+            };
             self.tris[first_tri + t0].edge_kind[s0 as usize % 3] = kind;
             self.tris[first_tri + t1].edge_kind[s1 as usize % 3] = kind;
             if convex {
