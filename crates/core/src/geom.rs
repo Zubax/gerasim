@@ -743,10 +743,12 @@ fn relieve(verts: &mut [V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], fa
         let convex = planes.iter().filter(|(p, _)| facets[*p as usize].relief == 0.0).map(|(_, n)| *n);
         let outer: V3 = convex.clone().filter(|n| shift.dot(*n) > 0.0).sum();
         if outer != V3::ZERO {
+            let flat = basis.clone();
             add(outer.normalize(), &mut basis);
             shift = solve(&basis);
             for _ in 0..4 {
                 convex.clone().for_each(|n| shift -= n * shift.dot(n).max(0.0));
+                shift = along(shift, &flat);
             }
         }
         *v += shift;
