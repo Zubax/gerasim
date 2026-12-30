@@ -40,7 +40,7 @@ impl Role {
     fn parse(text: &str) -> Self {
         match text {
             "negative_part" | "NegativeVolume" => Self::Negative,
-            // The number is used by the old versions.
+            // The old versions only tell whether it is a modifier.
             "modifier_part" | "ParameterModifier" | "1" => Self::Auxiliary,
             "support_blocker" | "support_enforcer" | "SupportBlocker" | "SupportEnforcer" => Self::Auxiliary,
             _ => Self::Solid,
@@ -296,11 +296,8 @@ impl Reader3mf {
                                 let note = notes.last_mut().filter(|_| is_part).map(|n| &mut n.name);
                                 *note.unwrap_or(name) = value.trim().into();
                             }
-                            ("volume_type", Some((_, _, notes))) if is_part => {
+                            ("volume_type" | "modifier", Some((_, _, notes))) if is_part => {
                                 notes.last_mut().into_iter().for_each(|n| n.role = Role::parse(value));
-                            }
-                            ("modifier", Some((_, _, notes))) if is_part && value == "1" => {
-                                notes.last_mut().into_iter().for_each(|n| n.role = Role::Auxiliary);
                             }
                             _ => {}
                         }

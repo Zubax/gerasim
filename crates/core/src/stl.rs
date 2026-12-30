@@ -1,7 +1,7 @@
 //! STL files, both binary and text.
 
 use crate::geom::D3;
-use crate::mesh::{Model, Precision, Triangles, stored_error};
+use crate::mesh::{Model, Precision, Triangles, divide, stored_error};
 use glam::DMat4;
 
 /// Size of the header and of the number of triangles.
@@ -108,32 +108,31 @@ impl Stl {
             solid.verts.iter_mut().for_each(|v| *v *= scale);
             solid.noise *= scale;
         }
-        let model = Self::make_model(&scaled);
-        let count_open = |m: &Model| m.items.iter().filter(|i| !i.closed).count();
-        if scaled.len() == 1 || count_open(&model) == 0 {
-            return model;
-        }
         // Some programs write every side of a solid separately.
-        let mut all = Triangles::default();
-        for (_, solid) in &scaled {
-            let first = all.verts.len() as u32;
-            all.verts.extend(&solid.verts);
-            all.tris.extend(solid.tris.iter().map(|t| t.map(|v| first + v)));
-            all.noise = all.noise.max(solid.noise);
+        let count_open = |t: &Triangles| divide(t).iter().filter(|(_, closed)| !closed).count();
+        let counts: Vec<usize> = scaled.iter().map(|(_, t)| count_open(t)).collect();
+        let open = || scaled.iter().zip(&counts).filter(|(_, n)| **n > 0).map(|((_, t), _)| t);
+        if open().count() > 1 {
+            let mut all = Triangles::default();
+            for solid in open() {
+                let first = all.verts.len() as u32;
+                all.verts.extend(&solid.verts);
+                all.tris.extend(solid.tris.iter().map(|t| t.map(|v| first + v)));
+                all.noise = all.noise.max(solid.noise);
+            }
+            // It must not lose anything that is separate on purpose.
+            let area: f64 = divide(&all).iter().map(|(t, _)| t.area()).sum();
+            if count_open(&all) < counts.iter().sum() && area > 0.9999 * all.area() {
+                let mut counts = counts.into_iter();
+                scaled.retain(|_| counts.next() == Some(0));
+                scaled.push((String::new(), all));
+            }
         }
-        let joined = Self::make_model(&[(String::new(), all)]);
-        // It must not lose anything that is separate on purpose.
-        let area = |m: &Model| m.items.iter().map(|i| i.triangles.area()).sum::<f64>();
-        let is_better = count_open(&joined) < count_open(&model) && area(&joined) > 0.9999 * area(&model);
-        if is_better { joined } else { model }
-    }
-
-    fn make_model(solids: &[(String, Triangles)]) -> Model {
         let mut model = Model::new(vec![]);
-        for (k, (name, solid)) in solids.iter().enumerate() {
+        for (k, (name, solid)) in scaled.iter().enumerate() {
             let items = model.add_items(solid);
             let name = match name.as_str() {
-                _ if solids.len() == 1 => String::new(),
+                _ if scaled.len() == 1 => String::new(),
                 "" => format!("Solid {}", k + 1),
                 name => name.into(),
             };

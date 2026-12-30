@@ -5,7 +5,7 @@
 //! joined into flat facets. Then, the adjacent facets whose vertices are on a common cylinder or cone are found, and what
 //! remains is either flat or some other smooth surface.
 
-use crate::geom::{D3, find_root, join};
+use crate::geom::{D3, eigenvectors, find_root, join};
 use crate::mesh::cross;
 use glam::DMat3;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -693,7 +693,7 @@ impl<'a> Finder<'a> {
         let area: f64 = facets().map(|f| f.area).sum();
         let mean = facets().map(|f| f.normal * f.area).sum::<D3>() / area;
         let spread = facets().map(|f| product(f.normal - mean) * f.area).fold(DMat3::ZERO, |a, b| a + b);
-        let axis = smallest_eigenvector(spread);
+        let [(_, axis), ..] = eigenvectors(spread);
         // The apex of a cylinder is nowhere, and its facets may be tilted if the vertices at its ends are not aligned.
         if let Some(start) = self.circle(members, axis).and_then(|c| self.fit(members, c, false)) {
             let found = self.extend(members, start, false);
@@ -921,34 +921,6 @@ fn fit_circle(points: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
     let x = (xz * yy - yz * xy) / determinant / 2.0;
     let y = (yz * xx - xz * xy) / determinant / 2.0;
     Some(([mean[0] + x, mean[1] + y], (zz / n + x * x + y * y).sqrt()))
-}
-
-/// Of a symmetric matrix, by the method of Jacobi.
-fn smallest_eigenvector(m: DMat3) -> D3 {
-    let mut a = m.to_cols_array_2d();
-    let mut v = DMat3::IDENTITY.to_cols_array_2d();
-    for _ in 0..16 {
-        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
-            if a[p][q].abs() < 1.0e-300 {
-                continue;
-            }
-            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
-            let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
-            let c = 1.0 / (t * t + 1.0).sqrt();
-            let s = t * c;
-            for row in &mut a {
-                (row[p], row[q]) = (c * row[p] - s * row[q], s * row[p] + c * row[q]);
-            }
-            for k in 0..3 {
-                (a[p][k], a[q][k]) = (c * a[p][k] - s * a[q][k], s * a[p][k] + c * a[q][k]);
-            }
-            for row in &mut v {
-                (row[p], row[q]) = (c * row[p] - s * row[q], s * row[p] + c * row[q]);
-            }
-        }
-    }
-    let k = (0..3).min_by(|&i, &j| a[i][i].total_cmp(&a[j][j])).unwrap();
-    D3::new(v[0][k], v[1][k], v[2][k]).normalize_or(D3::Z)
 }
 
 /// Joins the facets that are neither on a cylinder nor on a cone if they make a smooth surface.

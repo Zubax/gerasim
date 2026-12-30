@@ -71,13 +71,6 @@ for (const r of [0.5, 1.5, 3, 10, 30]) {
   }
 }
 
-// Features that the measurements snap to.
-const counts = (mesh: ItemMesh) => {
-  const { edges, corners } = featuresOf(mesh);
-  const of = (kind: string) => edges.filter((e) => e.kind === kind).length;
-  return [corners.length, of("line"), of("arc"), of("curve")].join();
-};
-const cube = cad.makeBox(20, 20, 10);
 /** The edges along one of the axes. */
 const edgesAlong = (shape: ShapeHandle, axis: number) =>
   cad.getSubShapes(shape, "edge").filter((e) => {
@@ -85,6 +78,50 @@ const edgesAlong = (shape: ShapeHandle, axis: number) =>
     const size = [xmax - xmin, ymax - ymin, zmax - zmin];
     return size.every((x, k) => (k === axis ? x > 1 : x < 0.1));
   });
+// A key enters a slot with rounded ends even if the slot is much rougher.
+const obround = (length: number, r: number, h: number): ShapeHandle => {
+  const middle: ShapeHandle = cad.translate(cad.makeBox(length, 2 * r, h), -length / 2, -r, 0);
+  return [-1, 1].reduce<ShapeHandle>((all, s) => cad.fuse(all, cad.translate(cad.makeCylinder(r, h), (s * length) / 2, 0, 0)), middle);
+};
+const pocket = (w: number, l: number, r: number, h: number) => {
+  const block = cad.makeBox(w, l, h);
+  return cad.translate(cad.fillet(block, edgesAlong(block, 2), r), -w / 2, -l / 2, 0);
+};
+const roughly = (shape: ShapeHandle, tolerance: number) => {
+  const { positions, indices, triangleCount, faceGroups } = cad.meshShape(shape, { linearDeflection: tolerance, angularDeflection: 0.5 });
+  const starts = Array.from({ length: faceGroups!.length / 3 }, (_, g) => faceGroups![g * 3]! / 3);
+  return { positions, indices, faceStarts: new Uint32Array([...starts, triangleCount]), tolerance };
+};
+for (const [name, make] of [
+  ["a slot with a radius of 5", (c: number, h: number) => obround(20, 5 - c, h)],
+  ["a slot with a radius of 10", (c: number, h: number) => obround(20, 10 - c, h)],
+  ["a slot with a radius of 30", (c: number, h: number) => obround(20, 30 - c, h)],
+  ["a pocket with a radius of 5", (c: number, h: number) => pocket(70 - 2 * c, 50 - 2 * c, 5 - c, h)],
+  ["a pocket with a radius of 10", (c: number, h: number) => pocket(70 - 2 * c, 50 - 2 * c, 10 - c, h)],
+] as const) {
+  const depths = ([[0.05, 0.05], [0.03, 0.005], [0.05, 0.005], [0.1, 0.01]] as const).map(([rough, fine]) => {
+    const block = cad.translate(cad.makeBox(120, 80, 10), -60, -40, 0);
+    const world = new World();
+    const add = ({ positions, indices, faceStarts, tolerance }: ReturnType<typeof roughly>, z: number) => {
+      world.add_part(positions, indices, faceStarts, IDENTITY, tolerance, false);
+      return world.add_body(1000, false, new Float64Array([0, 0, z]))!;
+    };
+    world.set_fixed(add(roughly(cad.cut(block, cad.translate(make(0, 20), 0, 0, -5)), rough), 0), true);
+    const key = add(roughly(make(0.01, 10), fine), 10.5);
+    const start = world.state(key)[2]!;
+    for (let i = 0; i < 600 && !world.idle; i++) world.step();
+    return start - world.state(key)[2]!;
+  });
+  check(depths.every((d) => Math.abs(d - 10.5) < 0.01), `a key enters ${name}: ${depths.map((d) => d.toFixed(3))}`);
+}
+
+// Features that the measurements snap to.
+const counts = (mesh: ItemMesh) => {
+  const { edges, corners } = featuresOf(mesh);
+  const of = (kind: string) => edges.filter((e) => e.kind === kind).length;
+  return [corners.length, of("line"), of("arc"), of("curve")].join();
+};
+const cube = cad.makeBox(20, 20, 10);
 const vertical = edgesAlong(cube, 2).slice(0, 1);
 const hollow = cad.cut(cube, cad.translate(cad.makeCylinder(4, 20), 10, 10, -1));
 for (const [name, shape, expected] of [

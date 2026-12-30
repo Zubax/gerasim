@@ -372,6 +372,7 @@ impl CollisionMesh {
                 let width = (far - a).cross((b - a).normalize_or_zero()).length();
                 let facet = &mut facets[patch[s as usize / 3] as usize];
                 facet.width = facet.width.max(width);
+                facet.angle = facet.angle.max(angle);
                 if !convex {
                     let clearance = CLEARANCE.min(part.deviation);
                     facet.relief = facet.relief.max((width * angle / 8.0).min(part.deviation) + clearance);
@@ -648,6 +649,8 @@ struct Facet {
     width: f32,
     /// How far it protrudes from the concave surface that it approximates, mm.
     relief: f32,
+    /// The largest one between it and the adjacent facets of the same surface.
+    angle: f32,
 }
 
 /// The facets of a thin wall must not be moved to its other side. This much of its thickness may be lost.
@@ -690,13 +693,15 @@ fn relieve(verts: &mut [V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], fa
     }
     for (v, planes) in verts.iter_mut().zip(&around) {
         let concave = planes.iter().filter(|(p, _)| facets[*p as usize].relief > 0.0);
+        // The facets of the same surface have to be moved together, otherwise they may only meet very far from here.
+        let relief = |n: V3| {
+            let same = concave.clone().filter(|(_, m)| n.dot(*m) > SMOOTH_ANGLE.cos());
+            same.map(|(p, _)| facets[*p as usize].relief).fold(0.0, f32::max)
+        };
         let width = concave.clone().map(|(p, _)| facets[*p as usize].width).fold(f32::INFINITY, f32::min);
         if width == f32::INFINITY {
             continue;
         }
-        // If two facets are almost parallel, they may only meet very far from here.
-        let relief = concave.clone().map(|(p, _)| facets[*p as usize].relief).fold(0.0, f32::max);
-        let limit = (width / 2.0).min(2.0 * relief);
         // The directions across the flat faces are not available.
         let mut basis: [V3; 3] = [V3::ZERO; 3];
         let mut rank = 0;
@@ -708,16 +713,64 @@ fn relieve(verts: &mut [V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], fa
                 rank += 1;
             }
         }
-        // Find the shift that moves every facet by its relief, by least squares.
-        let mut matrix = DMat3::from_diagonal(D3::splat(1.0e-4));
+        // Find the shift that moves every facet by its relief, by least squares. A shift along the facets is of no use.
+        let mut matrix = DMat3::ZERO;
         let mut vector = D3::ZERO;
-        for (p, n) in concave {
-            let n = along(*n, &basis).as_dvec3();
-            matrix += DMat3::from_cols(n * n.x, n * n.y, n * n.z);
-            vector -= n * facets[*p as usize].relief as f64;
+        for (_, n) in concave.clone() {
+            let along = along(*n, &basis).as_dvec3();
+            matrix += DMat3::from_cols(along * along.x, along * along.y, along * along.z);
+            vector -= along * relief(*n) as f64;
         }
-        *v += along((matrix.inverse() * vector).as_vec3(), &basis).clamp_length_max(limit);
+        let axes = eigenvectors(matrix);
+        let largest = axes[2].0;
+        let useful = axes.iter().filter(|(value, _)| *value > 0.05 * largest && *value > 1.0e-6);
+        let shift: D3 = useful.map(|(value, axis)| axis * (axis.dot(vector) / value)).sum();
+        // If a facet is tangent to a flat face, there is half of the usual angle between them, so the shift is long.
+        let limit =
+            |(p, n): &(u32, V3)| relief(*n) * if rank > 0 { 2.5 / facets[*p as usize].angle } else { 2.0 };
+        let limit = concave.clone().map(limit).fold(0.0, f32::max).min(width / 2.0);
+        let mut shift = along(shift.as_vec3(), &basis).clamp_length_max(limit);
+        // Nothing may stick out of the convex surfaces.
+        for _ in 0..4 {
+            for (_, n) in planes.iter().filter(|(p, _)| facets[*p as usize].relief == 0.0) {
+                shift -= *n * shift.dot(*n).max(0.0);
+            }
+        }
+        *v += shift;
     }
+}
+
+/// Eigenvalues and eigenvectors of a symmetric matrix from the smallest one to the largest one, by the method of Jacobi.
+pub(crate) fn eigenvectors(m: DMat3) -> [(f64, D3); 3] {
+    let mut a = m.to_cols_array_2d();
+    let mut v = DMat3::IDENTITY.to_cols_array_2d();
+    for _ in 0..16 {
+        let size = a[0][0].abs() + a[1][1].abs() + a[2][2].abs();
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            if a[p][q].abs() <= 1.0e-18 * size {
+                continue;
+            }
+            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+            let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            for row in &mut a {
+                (row[p], row[q]) = (c * row[p] - s * row[q], s * row[p] + c * row[q]);
+            }
+            for k in 0..3 {
+                (a[p][k], a[q][k]) = (c * a[p][k] - s * a[q][k], s * a[p][k] + c * a[q][k]);
+            }
+            for row in &mut v {
+                (row[p], row[q]) = (c * row[p] - s * row[q], s * row[p] + c * row[q]);
+            }
+        }
+        if a[0][1].abs() + a[0][2].abs() + a[1][2].abs() <= 1.0e-16 * size {
+            break;
+        }
+    }
+    let mut order = [0, 1, 2];
+    order.sort_by(|&i, &j| a[i][i].total_cmp(&a[j][j]));
+    order.map(|k| (a[k][k], D3::new(v[0][k], v[1][k], v[2][k]).normalize_or(D3::Z)))
 }
 
 /// The representative of the set that the item belongs to, given the parents of all items.

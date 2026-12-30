@@ -1,7 +1,7 @@
 //! Models that consist of nothing but triangles. They are divided into solids, whose faces are recognized, so that the
 //! rest of the application does not see much difference between them and the ones made by the CAD kernel.
 
-use crate::geom::{D3, WELD, weld};
+use crate::geom::{D3, WELD, find_root, join, weld};
 use crate::step::{Color, Node};
 use crate::surfaces::{Face, Surface, recognize};
 use glam::{DMat4, DVec2};
@@ -98,7 +98,7 @@ impl Precision {
     /// Rounding error of the numbers up to the given one.
     pub fn error(&self, largest: f64) -> f64 {
         // If there are few digits, the numbers are probably exact, unless there are extra zeros in the other ones.
-        let is_rounded = self.digits >= 6 || self.fraction.is_some_and(|f| f >= 3);
+        let is_rounded = self.digits >= 6 || self.fraction.is_some_and(|f| f >= 2);
         let shown = if is_rounded { self.unit / 2.0 } else { 0.0 };
         shown.max(stored_error(largest))
     }
@@ -291,7 +291,7 @@ struct Shell {
 }
 
 /// Divides the triangles into solids; the second value tells whether it is closed.
-fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
+pub(crate) fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
     // The numbers may be rounded much more, but then the same ones are rounded in the same way.
     let tolerance = WELD.max(3.0 * stored_error(all.largest()));
     let (verts, remap) = weld(all.verts.iter().copied(), tolerance);
@@ -304,12 +304,7 @@ fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
             tris.push((t, all.colors.get(i).copied().unwrap_or(0)));
         }
     }
-    // Some files have everything or some of the faces twice, but some have no holes only because of this.
-    let mut known = HashSet::with_capacity(tris.len());
-    let unique: Vec<_> = tris.iter().copied().filter(|(t, _)| known.insert(*t)).collect();
-    if unique.len() < tris.len() && count_open(&unique) <= count_open(&tris) {
-        tris = unique;
-    }
+    remove_repeated(&mut tris, verts.len());
     let (tris, colors): (Vec<[u32; 3]>, Vec<u32>) = tris.into_iter().unzip();
     let mut shells = find_shells(&verts, &tris, &colors, all.noise);
     let area = |s: &Shell| s.tris.iter().map(|t| cross(&verts, *t).length() / 2.0).sum::<f64>();
@@ -338,6 +333,32 @@ fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
         solids.push((Triangles::select(&verts, all.noise, tris), shell.closed));
     }
     solids
+}
+
+/// Some files have some of the solids or the faces twice, but others have no holes only because of this. This is decided for
+/// each of the connected pieces.
+fn remove_repeated(tris: &mut Vec<([u32; 3], u32)>, num_verts: usize) {
+    let mut known = HashSet::with_capacity(tris.len());
+    let is_new: Vec<bool> = tris.iter().map(|(t, _)| known.insert(*t)).collect();
+    if known.len() == tris.len() {
+        return;
+    }
+    let mut parent: Vec<u32> = (0..num_verts as u32).collect();
+    for ([a, b, c], _) in &*tris {
+        join(&mut parent, *a, *b);
+        join(&mut parent, *a, *c);
+    }
+    let mut pieces: HashMap<u32, (Vec<_>, Vec<_>)> = HashMap::new();
+    for (t, is_new) in tris.iter().zip(&is_new) {
+        let (all, unique) = pieces.entry(find_root(&mut parent, t.0[0])).or_default();
+        all.push(*t);
+        unique.extend(is_new.then_some(*t));
+    }
+    let is_better = |(all, unique): (Vec<_>, Vec<_>)| count_open(&unique) <= count_open(&all);
+    let is_better: HashMap<u32, bool> =
+        pieces.into_iter().map(|(root, piece)| (root, is_better(piece))).collect();
+    let mut is_new = is_new.into_iter();
+    tris.retain(|(t, _)| is_new.next() == Some(true) || !is_better[&find_root(&mut parent, t[0])]);
 }
 
 /// Number of edges that are not passed the same number of times in both directions.

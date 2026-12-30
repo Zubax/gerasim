@@ -271,6 +271,8 @@ check(pleated.info.items[0]!.solid && Math.abs(pleated.volumes[0]! - 1000) < 1, 
 const damaged = read(stl([...prism(circle, 10).slice(1), prism(circle, 10)[1]!]));
 check(damaged.info.items[0]!.solid && Math.abs(damaged.volumes[0]! - 783) < 1, `a triangle is repeated instead of another one: ${summary(damaged)}`);
 const bottom = box.filter((t) => t.every((p) => p[2] === 0));
+const twice = read(stl([...box, ...box, ...prism(square, 5, [50, 0, 0])]));
+check(summary(twice) === "solid 6 plane, 1000 mm³ and solid 6 plane, 500 mm³", `one of two solids is there twice: ${summary(twice)}`);
 const lined = read(stl([...box, ...bottom]));
 check(summary(lined) === "solid 6 plane, 1000 mm³", `a side is there twice: ${summary(lined)}`);
 // Something that is flat remains so even if it is divided into many pieces.
@@ -333,6 +335,10 @@ const whole = read(encode(patches.join("")));
 check(summary(whole) === "solid 6 plane, 1000 mm³", `a box whose sides are separate: ${summary(whole)}`);
 const joined = read(encode([...patches, `solid sheet\n${facet([[50, 0, 0], [51, 0, 0], [50, 1, 0]])}endsolid\n`].join("")));
 check(joined.meshes.length === 7, `nothing is lost if there is a separate sheet: ${joined.meshes.length} parts`);
+const cup = prism(polygon(12, 1.5), 3).filter((t) => t.some((p) => p[2] === 0));
+const boxes = Array.from({ length: 9 }, (_, i) => `solid box${i}\n${prism(square, 10, [20 * i, 0, 0]).map(facet).join("")}endsolid\n`);
+const mixed = read(encode([...boxes, `solid cup\n${cup.map(facet).join("")}endsolid\n`].join(""))).info;
+check(mixed.nodes.length === 10 && mixed.nodes.at(-1)!.name === "cup" && !mixed.items.at(-1)!.solid, `an open solid among the others: ${mixed.nodes.map((n) => n.name)}`);
 const errorOf = (data: Uint8Array, isStl = true) => {
   try {
     return read(data, isStl) && "";
