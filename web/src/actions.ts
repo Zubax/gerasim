@@ -28,6 +28,7 @@ import {
   selection,
   setOpacity,
   show,
+  splitOff,
   stateChanged,
   viewer,
 } from "./app.ts";
@@ -46,17 +47,21 @@ export function wholeBodies(parts = current()): Body[] {
   return bodiesOf(parts).filter((body) => partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part)));
 }
 
-/** The same, but tells the user if there are others. */
+/** Only some parts of these are selected. */
+export function partialBodies(parts = current()): Body[] {
+  const whole = new Set(wholeBodies(parts));
+  return bodiesOf(parts).filter((b) => !whole.has(b));
+}
+
+/** The whole bodies that are selected, but tells the user if there are others. */
 function chosenBodies(): Body[] {
-  const [whole, all] = [wholeBodies(), bodiesOf(current())];
-  if (whole.length < all.length) toast("Only for whole bodies: split them, or select all of them", "info");
-  return whole;
+  if (partialBodies().length) toast("Only for whole bodies: split the parts off first", "info");
+  return wholeBodies();
 }
 
 /** No body is selected in part, so it is possible to edit what is selected. */
 export function areAllWhole(parts = current()): boolean {
-  const whole = wholeBodies(parts);
-  return whole.length > 0 && whole.length === bodiesOf(parts).length;
+  return parts.size > 0 && !partialBodies(parts).length;
 }
 
 /** Including the hidden ones. */
@@ -156,14 +161,21 @@ export function removeSelected(): void {
 /** Bodies that are being joined or divided. */
 const changing = new Set<Body>();
 
-/** Replaces the selected bodies with what they consist of, see `divide`. */
-export async function divideSelected(): Promise<void> {
-  const chosen = chosenBodies().filter((b) => canDivide(b) && !changing.has(b));
+/** The selected bodies that can be divided, or some parts of which can be split off. */
+const divisible = (parts: PartSet) => [...partialBodies(parts), ...wholeBodies(parts).filter(canDivide)];
+
+export const canSplit = () => divisible(current()).length > 0;
+
+/** Replaces the selected bodies with what they consist of. If only some parts of a body are selected, they become another one. */
+export async function splitSelected(): Promise<void> {
+  const parts = current();
+  const partial = partialBodies(parts);
+  const chosen = divisible(parts).filter((b) => !changing.has(b));
   if (!chosen.length) return;
   const cancel = checkpoint("world");
   let isChanged = false;
   await change("split", chosen, () => isChanged || cancel(), async () => {
-    const results = await Promise.allSettled(chosen.map(divide));
+    const results = await Promise.allSettled(chosen.map((b) => (partial.includes(b) ? splitOff(b, parts) : divide(b))));
     isChanged = results.some((r) => r.status === "fulfilled");
     const failure = results.find((r) => r.status === "rejected");
     if (failure) throw failure.reason;

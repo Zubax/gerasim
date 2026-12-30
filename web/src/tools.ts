@@ -33,7 +33,7 @@ export function useTool(tool: Tool | null): void {
   if (current) {
     current.stop();
     byId(current.button).ariaPressed = "false";
-    prompt(null);
+    prompt("");
   }
   current = tool;
   if (tool) byId(tool.button).ariaPressed = "true";

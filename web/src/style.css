@@ -604,6 +604,12 @@ dialog {
   padding: 8px 14px;
 }
 
+#prompt.hint {
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
+}
+
 #status {
   position: fixed;
   bottom: 10px;

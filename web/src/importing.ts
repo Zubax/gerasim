@@ -124,9 +124,10 @@ async function importFile(file: File, format: Format, at: [number, number]): Pro
               const plan = data.bodies[i]!;
               const render = plan.render.map((mesh) => ({ mesh, detail: false }));
               if (!c) return;
-              const { id, origin, volume, mass } = c;
-              const piece = { source: source!, parts: plan.parts, render, place: [...IDENTITY], volume, density: (mass / volume) * 1e6 };
-              addBody({ id, origin, pieces: [piece], glue: null, fixed: false });
+              const { id, origin, volumes, mass } = c;
+              const density = (mass / volumes.reduce((sum, v) => sum + v)) * 1e6;
+              const piece = { source: source!, parts: plan.parts, render, place: [...IDENTITY], density };
+              addBody({ id, origin, volumes, pieces: [piece], glue: null, fixed: false });
             });
             structureChanged.emit();
             return created;

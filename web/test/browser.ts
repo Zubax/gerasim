@@ -14,6 +14,9 @@ export type Exposed = { gerasim: { viewer: Viewer } };
 /** Rows of the tree; the others are groups of bodies or parts of them. */
 export const BODY = "#parts li.body";
 
+/** Tells what to do next while a tool is in use or something is held; a hint about the selection may be there otherwise. */
+export const PROMPT = "#prompt:not([hidden], .hint)";
+
 export const kernel = await OcctKernel.init();
 export const box = (size: [number, number, number], at: [number, number, number]) =>
   kernel.translate(kernel.makeBox(...size), ...at);

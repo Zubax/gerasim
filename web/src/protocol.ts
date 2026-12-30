@@ -35,8 +35,10 @@ export interface PartRef {
 export interface TreeNode {
   name: string;
   parent: number | null;
-  /** Index of the part if this is a solid. */
+  /** Index of the part if there is nothing to divide. */
   part: number | null;
+  /** This is one of the solids of the parent rather than its component. */
+  own: boolean;
 }
 
 /** The contents of an imported file. */
@@ -133,8 +135,8 @@ export interface BodyInfo {
   id: number;
   /** Position of the origin of the model in the frame of the body. */
   origin: Vec3;
-  /** mm³ */
-  volume: number;
+  /** Of every part, mm³. */
+  volumes: Float64Array;
   /** g */
   mass: number;
 }
@@ -211,15 +213,15 @@ export interface PhysicsApi {
     groups: { pieces: (PieceSpec & { from: number })[]; fixed: boolean }[],
     mates: [mate: number, end: number, group: number][],
     masks: Uint32Array[],
-  ): { id: number; origin: Vec3; places: number[][]; volumes: number[] }[];
+  ): { id: number; origin: Vec3; places: number[][]; volumes: Float64Array }[];
   snapshot(): Snapshot;
   /**
    * Puts everything that was saved in place of the given bodies and of all the mates; returns the identifiers. If it
    * fails, nothing changes.
    */
   restore(scene: Pick<Scene, "sources" | "bodies" | "mates" | "contacts">, replaced: number[]): {
-    /** The volumes are those of the pieces. */
-    bodies: { id: number; origin: Vec3; volumes: number[] }[];
+    /** The volumes are those of the parts. */
+    bodies: { id: number; origin: Vec3; volumes: Float64Array }[];
     mates: number[];
   };
   setFixed(id: number, fixed: boolean): void;

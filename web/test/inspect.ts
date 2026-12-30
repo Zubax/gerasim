@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import type { Object3D } from "three/webgpu";
 import { decode } from "../src/scene.ts";
-import { BODY, type Exposed, box, check, kernel, openApplication, run, saveText, shot } from "./browser.ts";
+import { BODY, type Exposed, PROMPT, box, check, kernel, openApplication, run, saveText, shot } from "./browser.ts";
 
 type Point = [number, number, number];
 
@@ -988,7 +988,7 @@ await run(4183, async (page, url) => {
   await page.keyboard.down("Shift");
   await page.mouse.click(corner.x, corner.y);
   await page.keyboard.up("Shift");
-  await page.waitForSelector("#prompt:not([hidden])", { timeout: 5000 });
+  await page.waitForSelector(PROMPT, { timeout: 5000 });
   for (let k = 1; k <= 20; k++) {
     await page.mouse.move(corner.x + 5 * k, corner.y);
     await page.waitForTimeout(20);

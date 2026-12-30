@@ -125,13 +125,6 @@ const shiftBy = ([x, y, z]: Vec3) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 
 
 const originOf = (id: number) => [...world.origin(id)] as Vec3;
 
-/** Of the pieces with the given numbers of parts. */
-function volumesOf(id: number, pieces: PieceSpec[]): number[] {
-  const volumes = world.volumes(id);
-  let end = 0;
-  return pieces.map(({ parts }) => volumes.subarray(end, (end += parts.length)).reduce((sum, v) => sum + v, 0));
-}
-
 const api: PhysicsApi = {
   addBodies(items, bodies, extent, tolerance, at) {
     reserve(bodies.length);
@@ -143,7 +136,7 @@ const api: PhysicsApi = {
       parts.forEach((_, part) => addPart({ items, parts, tolerance }, part));
       const id = addBody(mass, offset);
       if (id === null) return null;
-      return { id, origin: originOf(id), volume: world.volumes(id).reduce((sum, v) => sum + v, 0), mass: world.mass(id) };
+      return { id, origin: originOf(id), volumes: world.volumes(id), mass: world.mass(id) };
     });
   },
   removeBody: (id) => world.remove_body(id),
@@ -163,7 +156,7 @@ const api: PhysicsApi = {
     // The contacts are displayed even if nothing moves.
     if (paused) world.refresh();
     numBodies = Math.max(...ids) + 1;
-    return ids.map((id, i) => ({ id, origin: originOf(id), places: places[i]!, volumes: volumesOf(id, groups[i]!.pieces) }));
+    return ids.map((id, i) => ({ id, origin: originOf(id), places: places[i]!, volumes: world.volumes(id) }));
   },
   snapshot() {
     const bodies = new Map([...world.bodies()].map((id) => [id, [...world.state(id)]]));
@@ -208,7 +201,7 @@ const api: PhysicsApi = {
       }
       replaced.forEach((id) => world.remove_body(id));
       world.refresh();
-      return { bodies: ids.map((id, i) => ({ id, origin: originOf(id), volumes: volumesOf(id, bodies[i]!.pieces) })), mates: mateIds };
+      return { bodies: ids.map((id) => ({ id, origin: originOf(id), volumes: world.volumes(id) })), mates: mateIds };
     } catch (error) {
       added.forEach((id) => world.remove_body(id));
       throw error;

@@ -18,6 +18,8 @@ export interface Source extends SourceData {
   children: number[][];
   /** The piece that every part belongs to, if it has not been removed. */
   owners: (Piece | undefined)[];
+  /** Of every part, mm³. */
+  volumes: number[];
   /** Of every part; see `opacityAt`. */
   opacity: number[];
   hidden: boolean[];
@@ -29,15 +31,12 @@ export interface Piece {
   id: number;
   body: Body;
   source: Source;
-  /** The node of the tree that it consists of. */
+  /** The lowest node of the tree that contains all of it; the rest of this node may belong to others, see `itemsOf`. */
   node: number;
-  name: string;
   parts: number[];
   render: { mesh: RenderMesh; detail: boolean }[];
   /** Column-major matrix from the model of the file to that of the body. */
   place: number[];
-  /** mm³ */
-  volume: number;
   /** kg/m³ */
   density: number;
 }
@@ -115,7 +114,7 @@ let numSources = 0;
 export function addSource(data: SourceData, look: Partial<Pick<Source, "opacity" | "hidden">> = {}): Source {
   const children: number[][] = data.tree.map(() => []);
   data.tree.forEach(({ parent }, i) => parent !== null && children[parent]!.push(i));
-  const source = { ...data, id: numSources++, children, owners: [], opacity: data.parts.map(() => 1), hidden: data.parts.map(() => false), ...look };
+  const source = { ...data, id: numSources++, children, owners: [], volumes: [], opacity: data.parts.map(() => 1), hidden: data.parts.map(() => false), ...look };
   sources.add(source);
   return source;
 }
@@ -127,46 +126,57 @@ export function partsOf({ source, node }: Item): number[] {
   return source.children[node]!.flatMap((child) => partsOf({ source, node: child }));
 }
 
-/** The nodes from the root to the given part. */
-export function pathTo(source: Source, part: number): number[] {
-  const path: number[] = [];
-  for (let node: number | null = source.tree.findIndex((n) => n.part === part); node !== null; node = source.tree[node]!.parent) {
-    path.unshift(node);
-  }
+/** The nodes from the root to the given one. */
+export function pathTo({ source, node }: Item): number[] {
+  const path = [node];
+  for (let i = source.tree[node]!.parent; i !== null; i = source.tree[i]!.parent) path.unshift(i);
   return path;
+}
+
+/** The same for a part. */
+export function pathToPart(source: Source, part: number): number[] {
+  return pathTo({ source, node: source.tree.findIndex((n) => n.part === part) });
 }
 
 /** The lowest node that contains all of the parts. */
 function commonNode(source: Source, parts: number[]): number {
-  const paths = [parts[0]!, parts.at(-1)!].map((part) => pathTo(source, part));
+  const paths = [parts[0]!, parts.at(-1)!].map((part) => pathToPart(source, part));
   return paths[0]!.filter((node, i) => paths[1]![i] === node).at(-1)!;
 }
 
-type NewPiece = Omit<Piece, "id" | "body" | "node" | "name">;
+type NewPiece = Omit<Piece, "id" | "body" | "node">;
 
 /** The mask is what the simulation knows about the body, see `PhysicsApi.setMasks`. */
-export function addBody(data: Omit<Body, "pieces"> & { pieces: NewPiece[] }, mask?: Uint32Array<ArrayBuffer>): Body {
+export function addBody(
+  { pieces, volumes, ...data }: Omit<Body, "pieces"> & { pieces: NewPiece[]; volumes: Float64Array },
+  mask?: Uint32Array<ArrayBuffer>,
+): Body {
   const body: Body = { ...data, pieces: [] };
-  body.pieces = data.pieces.map((piece) => {
-    const node = commonNode(piece.source, piece.parts);
-    return { ...piece, id: numPieces++, body, node, name: piece.source.tree[node]!.name };
-  });
+  body.pieces = pieces.map((piece) => ({ ...piece, id: numPieces++, body, node: commonNode(piece.source, piece.parts) }));
+  partsIn(body).forEach(({ piece, part }, i) => (piece.source.volumes[part] = volumes[i]!));
   registerBody(body, mask);
   return body;
 }
 
 let numPieces = 0;
 
-/** g */
-export const massOf = ({ density, volume }: Piece) => density * volume * 1e-6;
+/** g; the parts that have been removed do not count. */
+export function massOf({ source, parts }: Pick<Piece, "source" | "parts">): number {
+  return parts.reduce((sum, p) => sum + (source.owners[p]?.density ?? 0) * source.volumes[p]! * 1e-6, 0);
+}
 
 /** The parts of a body in the order that is known to the simulation. */
-export function partsIn({ pieces }: Body): { piece: Piece; part: number }[] {
+export function partsIn({ pieces }: Body): PickedPart[] {
   return pieces.flatMap((piece) => piece.parts.map((part) => ({ piece, part })));
 }
 
+export interface PickedPart {
+  piece: Piece;
+  part: number;
+}
+
 /** What the ray has hit; nothing if the body has been replaced in the meantime. */
-export function pieceAt(hit: PickHit): { piece: Piece; part: number } | undefined {
+export function pieceAt(hit: PickHit): PickedPart | undefined {
   const body = bodies.get(hit.body);
   return body && partsIn(body)[hit.part];
 }
@@ -235,13 +245,9 @@ export function forgetBody(body: Body): void {
   }
 }
 
-/** How a single piece can be divided: the components that it consists of. */
-export function componentsOf({ source, node }: Piece): Item[] {
-  return source.children[node]!.map((child) => ({ source, node: child }));
-}
-
 export function canDivide({ pieces, glue }: Body): boolean {
-  return glue !== null || componentsOf(pieces[0]!).length > 1;
+  const [{ source, node }] = pieces as [Piece];
+  return glue !== null || source.children[node]!.length > 1;
 }
 
 /** The mates have to stay with the parts that they are attached to. */
@@ -265,9 +271,28 @@ function divisionOf({ pieces, glue, fixed }: Body): Group[] {
       fixed: fixed && (g.fixed || !isInherited),
     }));
   }
-  const [piece] = pieces;
-  const components = componentsOf(piece!).map((item) => partsOf(item).filter((p) => piece!.source.owners[p] === piece));
-  return components.filter((parts) => parts.length).map((parts) => ({ pieces: [{ piece: piece!, parts }], glue: null, fixed }));
+  const [piece] = pieces as [Piece];
+  const { source, node } = piece;
+  const components = source.children[node]!.map((child) => partsOf({ source, node: child }).filter((p) => source.owners[p] === piece));
+  return components.filter((parts) => parts.length).map((parts) => ({ pieces: [{ piece, parts }], glue: null, fixed }));
+}
+
+/** Some of the parts of a body; what is left of the bodies that it has been glued of can still be divided. */
+function sectionOf(body: Body, isIn: (source: Source, part: number) => boolean): Group {
+  const pieces = body.pieces.map((piece) => {
+    const parts = piece.parts.filter((part) => isIn(piece.source, part));
+    return { piece, parts: parts.length === piece.parts.length ? piece.parts : parts };
+  });
+  let end = 0;
+  const trim = (glue: Glue | null, fixed: boolean): Glue[number] => {
+    if (!glue) return { pieces: pieces[end++]!.parts.length ? 1 : 0, fixed, glue: null };
+    const isInherited = glue.some((g) => g.fixed);
+    const left = glue.map((g) => trim(g.glue, fixed && (g.fixed || !isInherited))).filter((g) => g.pieces);
+    if (left.length < 2) return left[0] ?? { pieces: 0, fixed, glue: null };
+    return { pieces: left.reduce((sum, g) => sum + g.pieces, 0), fixed: left.some((g) => g.fixed), glue: left };
+  };
+  const { fixed, glue } = trim(body.glue, body.fixed);
+  return { pieces: pieces.filter(({ parts }) => parts.length), glue, fixed };
 }
 
 /** Replaces a body with what it consists of, which continues its motion. */
@@ -276,6 +301,17 @@ export function divide(body: Body): Promise<Body[]> {
     if (!bodies.has(body.id)) return [];
     const groups = divisionOf(body);
     return groups.length < 2 ? [body] : replace([body], groups);
+  });
+}
+
+/** Makes another body of some of the parts of this one, and returns it. */
+export function splitOff(body: Body, parts: PartSet): Promise<Body[]> {
+  return inOrder(async () => {
+    if (!bodies.has(body.id)) return [];
+    const isIn = (source: Source, part: number) => parts.get(source)?.has(part) ?? false;
+    const [rest, own] = [sectionOf(body, (...at) => !isIn(...at)), sectionOf(body, isIn)];
+    if (!rest.pieces.length || !own.pieces.length) return [body];
+    return (await replace([body], [rest, own])).slice(1);
   });
 }
 
@@ -319,9 +355,9 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
       const set = new Set(parts);
       const meshes = parts === all ? render : render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));
       const shown = meshes.filter((r) => r.mesh !== null) as Piece["render"];
-      return { source, parts, density, place: places[k]!, volume: volumes[k]!, render: [...shown] };
+      return { source, parts, density, place: places[k]!, render: [...shown] };
     });
-    return addBody({ id, origin, glue, fixed: isFixed, pieces: own }, known[i]);
+    return addBody({ id, origin, volumes, glue, fixed: isFixed, pieces: own }, known[i]);
   });
   replaced.forEach(forgetBody);
   structureChanged.emit();
@@ -339,9 +375,26 @@ export function keyOf({ source, node }: Item): string {
   return `${source.id}/${node}`;
 }
 
+/** What the body consists of: the highest nodes of the trees that do not contain anything else. */
 export function itemsOf({ pieces }: Body): Item[] {
-  return pieces.map(({ source, node }) => ({ source, node }));
+  return pieces.flatMap((piece) => {
+    const { source } = piece;
+    const find = (node: number): Item[] => {
+      const owners = new Set(partsOf({ source, node }).flatMap((p) => source.owners[p] ?? []));
+      if (!owners.has(piece)) return [];
+      return owners.size === 1 ? [{ source, node }] : source.children[node]!.flatMap(find);
+    };
+    return find(piece.node);
+  });
 }
+
+/** The one of the above that contains the part, which has not been removed. */
+export function itemAt(source: Source, part: number): Item {
+  const path = pathToPart(source, part);
+  return itemsOf(source.owners[part]!.body).find((item) => item.source === source && path.includes(item.node))!;
+}
+
+export const nameOf = ({ source, node }: Item) => source.tree[node]!.name;
 
 /** All of the nodes below the given one. */
 export function descendants({ source, node }: Item): number[] {
@@ -350,8 +403,7 @@ export function descendants({ source, node }: Item): number[] {
 
 /** The nodes from the selected one down to the given one; nothing if it is not selected on its own or within a group. */
 export function selectedAncestors({ source, node }: Item): number[] {
-  const path: number[] = [];
-  for (let i: number | null = node; i !== null; i = source.tree[i]!.parent) path.unshift(i);
+  const path = pathTo({ source, node });
   const first = path.findIndex((i) => selection.has(keyOf({ source, node: i })));
   return first < 0 ? [] : path.slice(first);
 }

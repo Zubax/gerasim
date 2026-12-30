@@ -3,18 +3,20 @@
 import {
   areAllWhole,
   canJoin,
-  divideSelected,
+  canSplit,
   fit,
   isolate,
   joinSelected,
+  partialBodies,
   removeSelected,
   showAll,
+  splitSelected,
   toggleFixed,
   toggleTranslucent,
   toggleVisible,
   wholeBodies,
 } from "./actions.ts";
-import { canDivide, numSelections, opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
+import { numSelections, opacityOf, partSet, selection, setOpacity, stateChanged } from "./app.ts";
 import { checkpoint } from "./history.ts";
 import { addCut } from "./cuts.ts";
 import { el } from "./ui.ts";
@@ -76,10 +78,12 @@ export function openMenu(x: number, y: number): void {
   menu.append(item("Show all", "Shift+H", showAll), line());
   if (parts.size) menu.append(item("Cut", "C", addCut));
   menu.append(item("Fit", "F", () => fit()));
-  if (whole.length) {
+  if (parts.size) {
     menu.append(line());
     if (canJoin()) menu.append(item("Glue", "Shift+G", () => void joinSelected()));
-    if (whole.some(canDivide)) menu.append(item("Split", "P", () => void divideSelected()));
+    if (canSplit()) menu.append(item(partialBodies(parts).length ? "Split off" : "Split", "P", () => void splitSelected()));
+  }
+  if (whole.length) {
     if (areAllWhole(parts)) menu.append(item("Material…", "", () => document.querySelector<HTMLElement>("#properties .material input")?.focus()));
     menu.append(item(whole.every((b) => b.fixed) ? "Unfix" : "Fix", "L", () => toggleFixed()), item("Remove", "Del", removeSelected));
   }

@@ -2,26 +2,26 @@
 
 import {
   canJoin,
-  divideSelected,
+  canSplit,
   fit,
   invertSelection,
   isolate,
   joinSelected,
+  partialBodies,
   removeSelected,
   selectAll,
   showAll,
+  splitSelected,
   toggleFixed,
   toggleTranslucent,
   toggleVisible,
-  wholeBodies,
 } from "./actions.ts";
 import {
   type Item,
-  type Piece,
+  type PickedPart,
   bodies,
-  bodiesOf,
-  canDivide,
   hideActive,
+  itemAt,
   itemsOf,
   numSelections,
   partSet,
@@ -31,12 +31,14 @@ import {
   select,
   selection,
   stateChanged,
+  toggle,
   viewer,
 } from "./app.ts";
 import { addCut, skipHandle } from "./cuts.ts";
 import { cast } from "./faces.ts";
 import { dragHeld, isBusy, isHolding, pickUp, pushHeld, release, toggleGrip, turnHeld } from "./holding.ts";
 import { redo, undo } from "./history.ts";
+import { describeSelection } from "./hints.ts";
 import { type IconName, icon } from "./icons.ts";
 import { importFiles } from "./importing.ts";
 import { showConflicts, toggleMating } from "./mating.ts";
@@ -47,9 +49,9 @@ import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, update
 import { openScene, saveScene, sceneReady } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
 import { activeTool, useTool } from "./tools.ts";
-import { drill, reveal, setUpDivider } from "./tree.ts";
+import { componentAt, drill, reveal, setUpDivider } from "./tree.ts";
 import { reportBug } from "./report.ts";
-import { byId, helpDialog, toast } from "./ui.ts";
+import { byId, helpDialog, hint, toast } from "./ui.ts";
 
 const IS_MAC = /Mac/.test(navigator.platform);
 /** Rotation speed of the held part, rad/s. */
@@ -98,7 +100,7 @@ const COMMANDS = {
   coplanar: () => startTool(() => toggleMating("coplanar")),
   parallel: () => startTool(() => toggleMating("parallel")),
   glue: () => afterClicks(() => void joinSelected()),
-  split: () => afterClicks(() => void divideSelected()),
+  split: () => afterClicks(() => void splitSelected()),
   measure: () => startTool(toggleMeasuring),
   cut: () => afterClicks(addCut),
   pause: togglePause,
@@ -136,6 +138,8 @@ function remove(): void {
 let clicks = Promise.resolve();
 /** How many times something has been selected by them, see `numSelections`. */
 let numPicked = 0;
+/** The value of `numSelections` after the last one of them. */
+let lastPicked = 0;
 
 /** Does something to what is selected; what has just been clicked may not be selected yet. */
 function afterClicks(action: () => void): void {
@@ -177,11 +181,12 @@ function setUpPointer(): void {
     if (others !== numSelections - numPicked) return undefined;
     return found ?? null;
   };
-  /** Selects the items, which include the given piece or something inside of it. */
-  const choose = (items: Item[], piece?: Piece) => {
+  /** The items include the part that has been picked, if any. */
+  const choose = (change: (items: Item[]) => void, items: Item[], picked: PickedPart | null) => {
     numPicked++;
-    select(items);
-    if (piece) reveal(items.length > 1 ? piece : items[0]!);
+    change(items);
+    lastPicked = numSelections;
+    if (picked) reveal(items.length > 1 ? itemAt(picked.piece.source, picked.part) : items[0]!);
   };
   const enqueue = (x: number, y: number, process: (ray: Ray, others: number) => Promise<void>) => {
     const [ray, others] = [navigation.ray(x, y), numSelections - numPicked];
@@ -195,14 +200,8 @@ function setUpPointer(): void {
     enqueue(x, y, async (ray, others) => {
       const picked = await pickPart(ray, others);
       if (picked === undefined) return;
-      if (!add) return choose(picked ? drill(picked.piece, picked.part) : [], picked?.piece);
-      if (!picked) return;
-      numPicked++;
-      // Whatever is selected inside of a body is extended to the whole of it.
-      const { body } = picked.piece;
-      const [whole, chosen] = [wholeBodies(), bodiesOf(partSet(selection.values()))];
-      const kept = chosen.filter((b) => b !== body);
-      select((whole.includes(body) ? kept : [...kept, body]).flatMap(itemsOf));
+      if (!add) return choose(select, picked ? drill(picked) : [], picked);
+      if (picked) choose(toggle, partialBodies().includes(picked.piece.body) ? [componentAt(picked)] : itemsOf(picked.piece.body), picked);
     });
   };
   navigation.onMenu = (x, y) => {
@@ -212,7 +211,7 @@ function setUpPointer(): void {
       if (picked === undefined) return;
       // The menu is for what is selected if this is where it has been opened.
       const isSelected = picked && partSet(selection.values()).get(picked.piece.source)?.has(picked.part);
-      if (!isSelected) choose(picked ? itemsOf(picked.piece.body) : [], picked?.piece);
+      if (!isSelected) choose(select, picked ? itemsOf(picked.piece.body) : [], picked);
       openMenu(x, y);
     });
   };
@@ -426,9 +425,9 @@ viewer.onError = (message) => toast(`The graphics card does not cope, the view m
 window.addEventListener("beforeunload", (e) => bodies.size > 0 && e.preventDefault());
 
 stateChanged.connect(() => {
-  const whole = wholeBodies();
   byId<HTMLButtonElement>("glue").disabled = !canJoin();
-  byId<HTMLButtonElement>("split").disabled = !whole.some(canDivide);
+  byId<HTMLButtonElement>("split").disabled = !canSplit();
+  hint(describeSelection(lastPicked === numSelections));
 });
 
 export async function start(): Promise<void> {

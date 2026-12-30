@@ -6,6 +6,8 @@ import {
   bodies,
   hideActive,
   inOrder,
+  itemAt,
+  nameOf,
   opacityAt,
   physics,
   select,
@@ -250,15 +252,15 @@ function removeByUser(id: number): void {
 /** The mates disappear along with the bodies. If both ends are in the same body, they are waiting for it to be split. */
 function updateMates(): void {
   for (const [id, { kind, parts, row }] of mates) {
-    const [a, b] = parts.map(pieceOf);
+    const [a, b] = parts.map((p) => pieceOf(p)?.body);
     if (!a || !b) {
       forgetMate(id);
       continue;
     }
     const name = row.querySelector<HTMLElement>(".name")!;
-    name.textContent = name.title = `${MATES[kind].name}: ${a.name}, ${b.name}`;
-    row.classList.toggle("inner", a.body === b.body);
-    row.title = a.body === b.body ? "It has no effect while the parts are glued together" : "";
+    name.textContent = name.title = `${MATES[kind].name}: ${parts.map((p) => nameOf(itemAt(p.source, p.part))).join(", ")}`;
+    row.classList.toggle("inner", a === b);
+    row.title = a === b ? "It has no effect while the parts are glued together" : "";
   }
   byId("mate-section").hidden = mates.size === 0;
 }

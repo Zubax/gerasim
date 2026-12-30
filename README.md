@@ -45,10 +45,12 @@ If one of the parts would end up under the ground, both of them are raised to ma
 
 The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue),
 which consist of parts; the number at the top is that of the bodies. Click a part in the view to select its body, and
-click again to select the component inside of it, one level deeper each time; Ctrl-click selects several bodies.
-*Glue* makes one body of the selected ones, even if they are from different files; they stay where they are, keep
-their materials, and are fixed if any of them has been. *Split* is the opposite: it takes apart what has been glued
-last, or otherwise divides a body into the components of the next level, which can be divided further. The bodies keep
+click again to select the component inside of it, one level deeper each time. Ctrl-click selects several bodies, or
+several parts of the body if only something inside of it is selected; a hint at the bottom tells what can be done
+next. *Glue* makes one body of the selected ones, even if they are from different files; they stay where they are,
+keep their materials, and are fixed if any of them has been. *Split* is the opposite: it takes apart what has been
+glued last, or otherwise divides a body into the components of the next level, which can be divided further. If only
+some parts of a body are selected, they become another body, and the rest of it stays in one piece. The bodies keep
 their motion, mates, and measurements in either case; a mate between parts of the same body has no effect until they
 are split. The context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be
 fixed and removed. *Show all* shows everything that is hidden or almost transparent.

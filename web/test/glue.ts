@@ -2,7 +2,22 @@
 
 import { readFileSync } from "node:fs";
 import { decode } from "../src/scene.ts";
-import { BODY, type Exposed, box, check, kernel, run, save, saveText, shot } from "./browser.ts";
+import { BODY, type Exposed, PROMPT, box, check, kernel, run, save, saveText, shot } from "./browser.ts";
+
+/** Two groups of parts that stand in a row: a panel and a leaf; a table, a base, and a bolt that consists of two solids. */
+function makeAssembly(): string {
+  const document = kernel.createXCAFDocument();
+  const root = document.addShape(kernel.makeCompound([]), { name: "stand", assembly: true });
+  const group = (name: string, parts: Record<string, ReturnType<typeof box>>) => {
+    const node = document.addShape(kernel.makeCompound([]), { name, assembly: true });
+    for (const [name, shape] of Object.entries(parts)) document.addReference(node, document.addShape(shape, { name }), { name });
+    document.addReference(root, node, { name });
+  };
+  const at = (k: number) => box([20, 20, 20], [30 * k, 0, 0]);
+  group("lid", { panel: at(0), leaf: at(1) });
+  group("frame", { table: at(2), base: at(3), bolt: kernel.makeCompound([box([20, 9, 20], [120, 0, 0]), box([20, 9, 20], [120, 11, 0])]) });
+  return saveText("assembly.step", document.exportSTEP());
+}
 
 /** A post on a plate, and a peg with a head. They are placed such that nothing touches anything. */
 function makeModels(): string[] {
@@ -100,7 +115,15 @@ await run(4186, async (page) => {
   await expectRows("plate glued selected, post glued selected, peg glued selected", "the whole body is selected");
   await row("post").click();
   await expectRows("plate glued, post glued selected, peg glued", "only the piece is");
-  check((await isEnabled()) === "false,false", "it cannot be split off on its own");
+  check((await isEnabled()) === "false,true", "it can be split off on its own");
+  await page.keyboard.press("p");
+  await expectBodies(2, "split off");
+  await expectRows("plate glued, post selected, peg glued", "the others are still glued");
+  await expectPlaces(start, "nothing has moved");
+  check((await masses()) === before, `the masses are the same: ${await masses()}`);
+  await page.keyboard.press("Control+z");
+  await expectBodies(1, "undone");
+  await expectRows("plate glued, post glued selected, peg glued", "it is glued again");
 
   // It moves as a whole, and it can be split at another place.
   await page.keyboard.press("Escape");
@@ -115,7 +138,7 @@ await run(4186, async (page) => {
   });
   await page.mouse.click(...spot);
   await page.keyboard.up("Shift");
-  await page.waitForSelector("#prompt:not([hidden])", { timeout: 3000 });
+  await page.waitForSelector(PROMPT, { timeout: 3000 });
   await page.keyboard.press("Shift+KeyR");
   await page.mouse.move(spot[0] + 60, spot[1] - 150, { steps: 10 });
   await page.waitForTimeout(1200);
@@ -244,7 +267,7 @@ await run(4186, async (page) => {
   await page.keyboard.press("Escape");
   check((await marks()) === 0, "it is gone");
 
-  // If only something inside of a body is selected, adding another body extends this to the whole of it.
+  // Adding another body does not change what is selected already.
   const [large, small] = [await top(0), await top(1)];
   const selected = () => page.locator(`${BODY}.selected`).count();
   for (let k = 0; k < 2; k++) {
@@ -256,7 +279,7 @@ await run(4186, async (page) => {
   await page.mouse.click(...small);
   await page.keyboard.up("Control");
   await page.waitForTimeout(300);
-  check((await selected()) === 3 && (await page.isEnabled("#glue")), "both bodies are selected");
+  check((await selected()) === 2 && (await page.isEnabled("#glue")), "the other body is selected too");
 
   // What the user does while the bodies are being glued does not affect the wrong ones.
   await page.keyboard.press("Control+a");
@@ -283,5 +306,104 @@ await run(4186, async (page) => {
   check((await page.locator(`${BODY}.selected`).count()) === 3, "it is still selected");
   await row(names[0]!).click({ modifiers: ["Control"] });
   check((await page.locator(`${BODY}.selected`).count()) === 0, "it can be deselected as a whole");
+
+  // Some of the parts of an assembly are split off, and the rest of it stays in one piece.
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  await expectBodies(0, "removed");
+  await load(makeAssembly(), "Single", 1);
+  await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    viewer.fit();
+    viewer.navigation.align("z", false);
+  });
+  await page.waitForTimeout(600);
+  const click = async (part: number, ...modifiers: "Control"[]) => {
+    const at = await page.evaluate((part) => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      const [bounds] = [...viewer.pieces.keys()].flatMap((id) => viewer.boxes(id, new Set([part])));
+      const { x, y } = bounds!.getCenter(bounds!.min.clone()).setZ(bounds!.max.z).project(viewer.camera);
+      const area = viewer.canvas.getBoundingClientRect();
+      return [area.x + ((x + 1) / 2) * area.width, area.y + ((1 - y) / 2) * area.height] as const;
+    }, part);
+    for (const m of modifiers) await page.keyboard.down(m);
+    await page.mouse.click(...at);
+    for (const m of modifiers) await page.keyboard.up(m);
+    await page.waitForTimeout(200);
+  };
+  const [PANEL, LEAF, TABLE, BASE, BOLT] = [0, 1, 2, 3, 4];
+  const chosen = () => page.locator("#parts li.selected .name").allTextContents().then(String);
+  const hint = async () => (await page.textContent("#prompt"))!;
+  const total = async () => {
+    await page.keyboard.press("Control+a");
+    return field("mass-field").inputValue();
+  };
+  const whole = await total();
+  await page.keyboard.press("Escape");
+  check(!(await page.isVisible("#prompt")), "no hints if nothing is selected");
+  for (const [name, isLast] of [["assembly", false], ["lid", false], ["leaf", true]] as const) {
+    await click(LEAF);
+    check((await chosen()) === name, `one level deeper: ${await chosen()}`);
+    check((await hint()).includes("one level deeper") === !isLast && (await hint()).includes(name === "assembly" ? "P: split" : "P: split off"), `the hint: ${await hint()}`);
+  }
+  await shot(page, "hint");
+  await click(BOLT, "Control");
+  check((await chosen()) === "leaf,bolt", `a component is added as a whole: ${await chosen()}`);
+  await click(BOLT, "Control");
+  check((await chosen()) === "leaf", `it is removed: ${await chosen()}`);
+  await click(BASE, "Control");
+  check((await chosen()) === "leaf,base", `another one is added: ${await chosen()}`);
+  await page.keyboard.press("p");
+  await expectBodies(2, "split off together");
+  const divided = "panel glued, leaf glued selected, table glued, base glued selected, bolt glued";
+  await expectRows(divided, "the rest is in one piece");
+  check((await total()) === whole, `the mass is the same: ${await total()} g`);
+  await click(TABLE);
+  await expectRows("panel glued selected, leaf glued, table glued selected, base glued, bolt glued selected", "the rest is selected as a whole");
+  await click(TABLE);
+  await row("panel").click({ modifiers: ["Control"] });
+  check((await chosen()) === "panel,table", `its parts can be chosen in the panel too: ${await chosen()}`);
+  await click(PANEL, "Control");
+  check((await chosen()) === "table", `and in the view: ${await chosen()}`);
+
+  await page.keyboard.press("Control+z");
+  await expectBodies(1, "undone");
+  await expectRows("assembly", "it is in one piece again");
+  await page.keyboard.press("Control+y");
+  await expectBodies(2, "done again");
+  const [copy] = await Promise.all([page.waitForEvent("download", { timeout: 20000 }), page.click("#save")]);
+  await page.setInputFiles("#scene-file", saveText("divided.gerasim", readFileSync(await copy.path())));
+  await page.click("dialog.confirm button.primary", { timeout: 10000 });
+  await page.waitForFunction(() => !document.querySelector("dialog.confirm") && !document.querySelector(".toast.info"), null, { timeout: 10000 });
+  for (const name of ["lid", "frame"]) await page.locator("#parts li.group", { has: page.locator(".name", { hasText: name }) }).locator(".twisty").click();
+  await expectRows(divided.replaceAll(" selected", ""), "opened");
+  check((await total()) === whole, "the mass is the same");
+  await page.keyboard.press("Escape");
+
+  // A mate stays with its parts.
+  await page.keyboard.press("Shift+P");
+  await page.waitForTimeout(100);
+  await click(LEAF);
+  await click(PANEL);
+  await page.waitForSelector("#mates li", { timeout: 5000 }).catch(() => {});
+  const isMated = async (what: string) => check((await mates()) === "Parallel: leaf, panel" && (await inner()) === 0, `${what}: ${await mates()}`);
+  await isMated("mated");
+  await page.keyboard.press("Escape");
+  await click(PANEL);
+  await click(PANEL);
+  await page.keyboard.press("p");
+  await expectBodies(3, "one more is split off");
+  await expectRows("panel selected, leaf glued, table glued, base glued, bolt glued", "it is on its own");
+  await isMated("the mate is kept");
+  // What is left is divided into the components of the next level as usual.
+  await row("leaf").click();
+  await page.keyboard.press("p");
+  await expectBodies(4, "split further");
+  await expectRows("panel, leaf selected, table glued, base selected, bolt glued", "the parts that were split off together");
+  await row("table").click();
+  await page.keyboard.press("Delete");
+  await expectRows("panel, leaf, base", "only the rest is removed");
+  await page.keyboard.press("Control+z");
+  await expectBodies(4, "undone");
   check((await page.locator(".toast.error, .toast.fatal").count()) === 0, "no error messages");
 });

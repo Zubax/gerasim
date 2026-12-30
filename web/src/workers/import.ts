@@ -266,8 +266,6 @@ interface Member extends Occurrence {
 
 interface Assembly {
   tree: TreeNode[];
-  /** For every node of the tree: whether this is a solid of the parent rather than a component. */
-  own: boolean[];
   /** The parts. */
   members: Occurrence[];
 }
@@ -304,11 +302,10 @@ function readAssembly(isPresent: (item: number) => boolean): Assembly {
   const filled = roots.filter((r) => r.member || r.children.length);
   const root = filled.length === 1 ? filled[0]! : { name: "", children: filled, member: null, own: false };
   root.name = fileName;
-  const assembly: Assembly = { tree: [], own: [], members: [] };
+  const assembly: Assembly = { tree: [], members: [] };
   const add = ({ name, children, member, own }: Draft, parent: number | null) => {
     const part = member && assembly.members.push(member) - 1;
-    const index = assembly.tree.push({ name, parent, part }) - 1;
-    assembly.own.push(own);
+    const index = assembly.tree.push({ name, parent, part, own }) - 1;
     children.forEach((c) => add(c, index));
   };
   add(root, null);
@@ -316,12 +313,12 @@ function readAssembly(isPresent: (item: number) => boolean): Assembly {
 }
 
 /** Divides the parts into bodies. */
-function groups({ tree, own, members }: Assembly, split: Split): number[][] {
+function groups({ tree, members }: Assembly, split: Split): number[][] {
   if (split === "whole") return [[...members.keys()]];
   if (split === "solids") return [...members.keys()].map((i) => [i]);
   const top = tree.keys().filter((i) => tree[i]!.parent === 0).toArray();
   // This is a component made of several solids.
-  if (top.every((i) => own[i])) return [[...members.keys()]];
+  if (top.every((i) => tree[i]!.own)) return [[...members.keys()]];
   const owner: number[] = [];
   const parts = new Map(top.map((i): [number, number[]] => [i, []]));
   tree.forEach(({ parent, part }, i) => {

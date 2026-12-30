@@ -182,7 +182,7 @@ async function restoreScene(scene: Scene): Promise<void> {
   );
   scene.bodies.forEach(({ pieces, glue, fixed }, i) => {
     const { id, origin, volumes } = ids.bodies[i]!;
-    addBody({ id, origin, glue, fixed, pieces: pieces.map((p, k) => ({ ...p, source: files[p.source]!, volume: volumes[k]! })) });
+    addBody({ id, origin, volumes, glue, fixed, pieces: pieces.map((p) => ({ ...p, source: files[p.source]! })) });
   });
   structureChanged.emit();
   listMates(scene, ids.mates, files);

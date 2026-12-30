@@ -5,7 +5,7 @@
 import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { ShapeHandle } from "occt-wasm";
-import { BODY, type Exposed, box, check, kernel, openApplication, run, save, saveText, shot as takeShot } from "./browser.ts";
+import { BODY, type Exposed, PROMPT, box, check, kernel, openApplication, run, save, saveText, shot as takeShot } from "./browser.ts";
 
 /** Makes a 6 mm thick plate with a hole of 1 mm, and a square pin of 0.64 mm pointing up from its head. */
 function makePinAndSocket(): string[] {
@@ -160,7 +160,7 @@ await run(4179, async (page, url) => {
   if (files.length > 1) {
     // Mate the parts by whatever faces are found in the view.
     await page.keyboard.press("Shift+KeyP");
-    await page.waitForSelector("#prompt:not([hidden])");
+    await page.waitForSelector(PROMPT);
     const view = (await page.locator("#view canvas").boundingBox())!;
     const middle = { x: view.x + view.width / 2, y: view.y + view.height / 2 };
     let picks = 0;
@@ -192,7 +192,7 @@ await run(4179, async (page, url) => {
   const area = (await page.locator("#view canvas").boundingBox())!;
   let [cx, cy] = [0, 0];
   await page.keyboard.down("Shift");
-  for (let k = 0; k < 60 && !(await page.isVisible("#prompt")); k++) {
+  for (let k = 0; k < 60 && !(await page.isVisible(PROMPT)); k++) {
     // Search in a spiral from the center because the part may be not convex.
     cx = area.x + area.width / 2 + 4 * k * Math.cos(k);
     cy = area.y + area.height / 2 + 4 * k * Math.sin(k);
@@ -200,7 +200,7 @@ await run(4179, async (page, url) => {
     await page.waitForTimeout(40);
   }
   await page.keyboard.up("Shift");
-  await page.waitForSelector("#prompt:not([hidden])", { timeout: 3000 });
+  await page.waitForSelector(PROMPT, { timeout: 3000 });
   check((await page.textContent("#prompt"))!.startsWith("Shift+click: release"), "the part is held");
   for (let k = 1; k <= 20; k++) await page.mouse.move(cx + k * 8, cy - k * 9);
   await page.waitForTimeout(900);
@@ -218,7 +218,7 @@ await run(4179, async (page, url) => {
   await page.keyboard.press("Escape");
   await atRest();
   await shot("released");
-  check((await page.locator("#prompt:not([hidden])").count()) === 0, "the part is released");
+  check((await page.locator(PROMPT).count()) === 0, "the part is released");
 
   const row = page.locator(`${BODY}.selected`);
   const name = (await row.locator(".name").textContent())!;
@@ -252,7 +252,7 @@ await run(4179, async (page, url) => {
   await page.keyboard.press("f");
   await page.waitForTimeout(100);
   await page.keyboard.down("Shift");
-  for (let k = 0; k < 60 && !(await page.isVisible("#prompt")); k++) {
+  for (let k = 0; k < 60 && !(await page.isVisible(PROMPT)); k++) {
     await page.mouse.click(area.x + area.width / 2 + 4 * k * Math.cos(k), area.y + area.height / 2 + 4 * k * Math.sin(k));
     await page.waitForTimeout(40);
   }
@@ -260,7 +260,7 @@ await run(4179, async (page, url) => {
   await page.keyboard.press("Delete");
   await page.waitForTimeout(100);
   check((await parts()) === files.length - 1, "the held part is removed");
-  check(!(await page.isVisible("#prompt")), "nothing remains in the hand");
+  check(!(await page.isVisible(PROMPT)), "nothing remains in the hand");
 
   // Several files at once.
   const before = await parts();
@@ -550,7 +550,6 @@ await run(4179, async (page, url) => {
     viewer.fit(viewer.boxes([...viewer.pieces.keys()][0]!));
   });
   await page.waitForTimeout(100);
-  const promptHidden = () => page.evaluate(() => document.querySelector<HTMLElement>("#prompt")!.hidden === true);
   const pickUpFirst = (toggles: number) =>
     page.evaluate((toggles) => {
       const { viewer } = (window as unknown as Exposed).gerasim;
@@ -562,10 +561,10 @@ await run(4179, async (page, url) => {
     }, toggles);
   await pickUpFirst(2);
   await page.waitForTimeout(300);
-  check(await promptHidden(), "a part that has been fixed is not held");
+  check((await page.locator(PROMPT).count()) === 0, "a part that has been fixed is not held");
   await pickUpFirst(0);
   await page.waitForTimeout(300);
-  check(!(await promptHidden()), "it can be picked up again");
+  check((await page.locator(PROMPT).count()) === 1, "it can be picked up again");
   await page.keyboard.press("Escape");
   await item(0).locator(".name").click();
   await page.keyboard.press("l"); // Fix.

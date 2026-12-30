@@ -48,11 +48,26 @@ export function iconButton(name: IconName, label: string, title: string, action:
   return node;
 }
 
-/** Text at the bottom of the view that tells the user what to do next. */
-export function prompt(message: string | null): void {
+let [asked, hinted] = ["", ""];
+
+/** Text at the bottom of the view that tells the user what to do next; nothing if it is empty. */
+export function prompt(message: string): void {
+  asked = message;
+  showPrompt();
+}
+
+/** The same about what is selected, which is only shown if nothing is going on. */
+export function hint(message: string): void {
+  hinted = message;
+  showPrompt();
+}
+
+function showPrompt(): void {
   const node = byId("prompt");
-  node.hidden = message === null;
-  node.textContent = message;
+  const text = asked || hinted;
+  if (node.textContent !== text) node.textContent = text;
+  node.hidden = !text;
+  node.classList.toggle("hint", !asked);
 }
 
 export function formatMass(grams: number): string {
@@ -88,7 +103,7 @@ const CONTROLS: Record<string, [keys: string, action: string][]> = {
     ["W A S D", "Move"],
   ],
   Parts: [
-    ["Click\u00a0again", "Select what is inside"],
+    ["Click\u00a0again", "Select one level deeper"],
     ["Ctrl + Click", "Select several"],
     ["Ctrl + A", "Select all"],
     ["Ctrl + I", "Invert the selection"],
@@ -96,7 +111,7 @@ const CONTROLS: Record<string, [keys: string, action: string][]> = {
     ["Shift + H", "Show all"],
     ["I T", "Isolate, translucent"],
     ["Shift + G", "Glue"],
-    ["P", "Split"],
+    ["P", "Split, split off a part"],
     ["L", "Fix"],
   ],
   Simulation: [
