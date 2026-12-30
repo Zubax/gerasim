@@ -6,10 +6,13 @@ const headers = {
   "Cross-Origin-Embedder-Policy": "require-corp",
 };
 
+/** Only the official builds have it. */
+const version = process.env["GITHUB_SHA"] ?? "";
+
 export default defineConfig({
   server: { headers },
   preview: { headers },
-  define: { VERSION: JSON.stringify(process.env["GITHUB_SHA"] ?? "") },
+  define: { VERSION: JSON.stringify(version), BUILD_TIME: version ? Date.now() : 0 },
   worker: { format: "es" },
   build: { target: "esnext", chunkSizeWarningLimit: 2000 },
   optimizeDeps: { exclude: ["occt-wasm"] },

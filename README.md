@@ -204,7 +204,8 @@ Units are millimeters, grams, and seconds; Z is up.
 
 Every commit to `master` goes live at <https://gerasim.zubax.com> if the tests pass, see `.github/workflows/ci.yml`.
 The build is installed by `deploy/gerasim-deploy` on the server, which checks that it is served properly and returns
-to the previous version otherwise. `deploy/setup.sh` sets up the server. The runners have no GPU, so neither WebGPU
+to the previous version otherwise. The page shows its commit and the time when it was built above the button *Bug
+report*. `deploy/setup.sh` sets up the server. The runners have no GPU, so neither WebGPU
 nor the speed is tested there; run `npm run e2e`, `npm run inspect`, and `npm run models` locally after changing
 something related.
 

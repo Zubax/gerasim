@@ -109,6 +109,10 @@ await run(4185, async (page, url) => {
 
   // A bug report contains what the user would hardly think of.
   await page.context().route("https://github.com/**", (r) => r.fulfill({ body: "GitHub" }));
+  // It is built by the server for a certain commit.
+  const commit = process.env["GITHUB_SHA"];
+  const version = await page.locator("#version").evaluate((a) => `${a.textContent} ${(a as HTMLAnchorElement).href}`);
+  check(commit ? version.endsWith(` · ${commit.slice(0, 7)} https://github.com/Zubax/gerasim/commit/${commit}`) : version === "Local build ", `the version: ${version}`);
   const [issue] = await Promise.all([page.context().waitForEvent("page", { timeout: 10000 }), page.click("#bug")]);
   const report = new URL(issue.url());
   const facts = report.searchParams.get("body") ?? "";

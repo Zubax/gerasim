@@ -116,22 +116,32 @@ dialog {
   gap: 2px;
 }
 
-#toolbar .group span {
+#toolbar .group > span,
+#version {
   color: var(--muted);
   font-size: 10px;
   line-height: 13px;
   text-align: center;
 }
 
-/** In line with the others, which have titles above. */
-#toolbar #bug,
-#toolbar #help {
-  flex: none;
-  margin: 13px 14px 0 0;
+#toolbar #about {
+  margin-left: auto;
+  padding-right: 14px;
+  border: none;
 }
 
-#toolbar #bug {
-  margin: 13px 0 0 auto;
+/** It must not make the toolbar wider. */
+#version {
+  width: 0;
+  min-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+#version:hover {
+  color: var(--accent);
 }
 
 #logo {
@@ -157,13 +167,13 @@ dialog {
   white-space: nowrap;
 }
 
-@media (width < 1600px) {
+@media (width < 1610px) {
   #logo {
     display: none;
   }
 }
 
-@media (width < 1440px) {
+@media (width < 1450px) {
   #toolbar button {
     min-width: 48px;
     padding: 0 3px;

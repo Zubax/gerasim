@@ -51,7 +51,7 @@ import { openScene, saveScene, sceneReady } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
 import { activeTool, useTool } from "./tools.ts";
 import { componentAt, drill, reveal, setUpDivider } from "./tree.ts";
-import { reportBug } from "./report.ts";
+import { reportBug, showVersion } from "./report.ts";
 import { byId, helpDialog, hint, toast } from "./ui.ts";
 
 const IS_MAC = /Mac/.test(navigator.platform);
@@ -440,6 +440,7 @@ export async function start(): Promise<void> {
   setUpFiles();
   setUpButtons();
   setUpDivider();
+  showVersion();
   byId("empty").firstElementChild!.textContent = "Drop STEP, STL, or 3MF files here";
   byId("toolbar").inert = false;
   document.body.dataset["ready"] = "true";
