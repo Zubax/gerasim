@@ -16,6 +16,8 @@ export interface Look {
   opacity: number;
   highlight: number;
   cuts: CutPlane[];
+  /** The outlines of what has been cut away: the planes that every piece of them is cut by. */
+  outlines: CutPlane[][];
 }
 
 const HIGHLIGHT = new Color(0x2f7dff);

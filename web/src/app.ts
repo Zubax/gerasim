@@ -260,16 +260,21 @@ export function setMateEnds(f: typeof mateEnds): void {
 /** A body that is going to be made of some of the present pieces, or of parts of them. */
 type Group = Pick<Body, "glue" | "fixed"> & { pieces: { piece: Piece; parts: number[] }[] };
 
+/** Which of the bodies remain fixed if this one is divided. If the user has fixed all of them together, they stay so. */
+function fixedIn(glue: Glue, fixed: boolean): boolean[] {
+  const isInherited = glue.some((g) => g.fixed);
+  return glue.map((g) => fixed && (g.fixed || !isInherited));
+}
+
 /** What the body consists of: the bodies that it has been glued of, or the components of its only piece. */
 function divisionOf({ pieces, glue, fixed }: Body): Group[] {
   if (glue) {
-    // If the user has fixed all of them together, they stay so.
-    const isInherited = glue.some((g) => g.fixed);
+    const own = fixedIn(glue, fixed);
     let end = 0;
-    return glue.map((g) => ({
+    return glue.map((g, i) => ({
       pieces: pieces.slice(end, (end += g.pieces)).map((piece) => ({ piece, parts: piece.parts })),
       glue: g.glue,
-      fixed: fixed && (g.fixed || !isInherited),
+      fixed: own[i]!,
     }));
   }
   const [piece] = pieces as [Piece];
@@ -280,15 +285,12 @@ function divisionOf({ pieces, glue, fixed }: Body): Group[] {
 
 /** Some of the parts of a body; what is left of the bodies that it has been glued of can still be divided. */
 function sectionOf(body: Body, isIn: (source: Source, part: number) => boolean): Group {
-  const pieces = body.pieces.map((piece) => {
-    const parts = piece.parts.filter((part) => isIn(piece.source, part));
-    return { piece, parts: parts.length === piece.parts.length ? piece.parts : parts };
-  });
+  const pieces = body.pieces.map((piece) => ({ piece, parts: piece.parts.filter((part) => isIn(piece.source, part)) }));
   let end = 0;
   const trim = (glue: Glue | null, fixed: boolean): Glue[number] => {
     if (!glue) return { pieces: pieces[end++]!.parts.length ? 1 : 0, fixed, glue: null };
-    const isInherited = glue.some((g) => g.fixed);
-    const left = glue.map((g) => trim(g.glue, fixed && (g.fixed || !isInherited))).filter((g) => g.pieces);
+    const own = fixedIn(glue, fixed);
+    const left = glue.map((g, i) => trim(g.glue, own[i]!)).filter((g) => g.pieces);
     if (left.length < 2) return left[0] ?? { pieces: 0, fixed, glue: null };
     return { pieces: left.reduce((sum, g) => sum + g.pieces, 0), fixed: left.some((g) => g.fixed), glue: left };
   };
@@ -296,23 +298,18 @@ function sectionOf(body: Body, isIn: (source: Source, part: number) => boolean):
   return { pieces: pieces.filter(({ parts }) => parts.length), glue, fixed };
 }
 
-/** Replaces a body with what it consists of, which continues its motion. */
-export function divide(body: Body): Promise<Body[]> {
-  return inOrder(async () => {
-    if (!bodies.has(body.id)) return [];
-    const groups = divisionOf(body);
-    return groups.length < 2 ? [body] : replace([body], groups);
-  });
-}
-
-/** Makes another body of some of the parts of this one, and returns it. */
-export function splitOff(body: Body, parts: PartSet): Promise<Body[]> {
+/**
+ * Replaces a body with what it consists of, which continues its motion. If only some of its parts are given, they become
+ * another body, which is returned.
+ */
+export function divide(body: Body, parts: PartSet): Promise<Body[]> {
   return inOrder(async () => {
     if (!bodies.has(body.id)) return [];
     const isIn = (source: Source, part: number) => parts.get(source)?.has(part) ?? false;
-    const [rest, own] = [sectionOf(body, (...at) => !isIn(...at)), sectionOf(body, isIn)];
-    if (!rest.pieces.length || !own.pieces.length) return [body];
-    return (await replace([body], [rest, own])).slice(1);
+    const rest = sectionOf(body, (...at) => !isIn(...at));
+    if (rest.pieces.length) return (await replace([body], [rest, sectionOf(body, isIn)])).slice(1);
+    const groups = divisionOf(body);
+    return groups.length < 2 ? [body] : replace([body], groups);
   });
 }
 
@@ -558,7 +555,11 @@ export function allParts(): PartSet {
 }
 
 /** The planes that cut the part; the bits are their indices in the list given to the simulation. */
-export let cutsOf: (source: Source, part: number) => { planes: CutPlane[]; mask: number } = () => ({ planes: [], mask: 0 });
+interface Cuts extends Pick<Look, "outlines"> {
+  planes: CutPlane[];
+  mask: number;
+}
+export let cutsOf: (source: Source, part: number) => Cuts = () => ({ planes: [], mask: 0, outlines: [] });
 export function setCutsOf(f: typeof cutsOf): void {
   cutsOf = f;
 }
@@ -581,7 +582,8 @@ function restyle(body: Body, selected = partSet(selection.values())): void {
     const own = selected.get(source);
     const look = (part: number): Look => {
       const highlight = body === heldBody ? 0.09 : own?.has(part) ? 0.05 : 0;
-      return { opacity: opacityAt(source, part), highlight, cuts: cutsOf(source, part).planes };
+      const { planes, outlines } = cutsOf(source, part);
+      return { opacity: opacityAt(source, part), highlight, cuts: planes, outlines };
     };
     viewer.setStyles(id, new Map(parts.map((part) => [part, look(part)])));
   }

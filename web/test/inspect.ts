@@ -1011,6 +1011,8 @@ await run(4183, async (page, url) => {
   await page.setInputFiles("#files", makeShaft());
   await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
   await page.waitForSelector(BODY, { timeout: 20000 });
+  // The plane does not follow the part, which has to fall first.
+  await page.waitForFunction(() => document.querySelector<HTMLElement>("#status")!.hidden, null, { timeout: 20000 });
   const aim = (direction: Point, at: Point) =>
     page.evaluate(([direction, at]) => {
       const { viewer } = (window as unknown as Exposed).gerasim;
@@ -1044,6 +1046,36 @@ await run(4183, async (page, url) => {
   await measureAt("⌀ 10 mm", "so is the outer surface", [-5 * c, -5 * c, 30]);
   await measureAt("6 mm", "the corners of the section", [4, -3, 30], [4, 3, 30]);
   await measureAt("10 mm", "from the section to the other end of the flat face", side, [4, 1, 20]);
+
+  // The outline of what is cut away, such as the end of the shaft.
+  const removed: Point = [-5, 0, 40];
+  const remains = () => page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.pieces.values().next().value!.remains.length);
+  const background = await color(removed);
+  const outline = page.locator("#cuts").getByTitle("Show the outline");
+  await outline.click();
+  await page.waitForTimeout(150);
+  await shot(page, "cut-outline");
+  check((await remains()) === 1 && differ(await color(removed), background) > 8, `the outline is displayed: ${(await color(removed)).map(Math.round)}, ${background.map(Math.round)}`);
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(300);
+  check((await remains()) === 0 && differ(await color(removed), background) < 2, "this can be undone");
+  await page.keyboard.press("Control+y");
+  await page.waitForTimeout(300);
+  check((await remains()) === 1 && (await outline.getAttribute("aria-pressed")) === "true", "and done again");
+  await page.keyboard.press("e");
+  await page.waitForTimeout(150);
+  check(differ(await color(removed), background) > 8, "it does not depend on the other edges");
+  await page.keyboard.press("e");
+  // Something else that removes it applies to the outline too.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("c");
+  await page.locator("#cuts li").nth(1).getByText("Z", { exact: true }).click();
+  await page.waitForTimeout(150);
+  check((await remains()) === 1 && differ(await color(removed), background) < 2, `another cut without an outline: ${await remains()}`);
+  await page.locator("#cuts").getByTitle("Remove").last().click();
+  await page.waitForTimeout(150);
+  await page.locator("#cuts li").first().click();
+
   await cutAt("Y", 5);
   await aim([20, -60, 20], [0, 0, 20]);
   await shot(page, "section-along");

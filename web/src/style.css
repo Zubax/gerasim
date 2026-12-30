@@ -382,12 +382,14 @@ dialog {
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-top: 8px;
 }
 
 .actions button {
   display: flex;
+  white-space: nowrap;
   align-items: center;
   gap: 4px;
   padding: 3px 9px 3px 6px;
@@ -601,6 +603,8 @@ dialog {
   bottom: 44px;
   left: calc(50% + var(--side) / 2);
   translate: -50%;
+  width: max-content;
+  max-width: calc(100vw - var(--side) - 24px);
   padding: 8px 14px;
 }
 

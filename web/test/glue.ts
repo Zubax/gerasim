@@ -351,8 +351,13 @@ await run(4186, async (page) => {
   check((await chosen()) === "leaf,bolt", `a component is added as a whole: ${await chosen()}`);
   await click(BOLT, "Control");
   check((await chosen()) === "leaf", `it is removed: ${await chosen()}`);
+  await click(PANEL, "Control");
+  await click(TABLE, "Control");
   await click(BASE, "Control");
-  check((await chosen()) === "leaf,base", `another one is added: ${await chosen()}`);
+  await click(BOLT, "Control");
+  check((await chosen()) === "panel,leaf,table,base,bolt" && !(await hint()).includes("deeper"), `all of them are chosen: ${await chosen()}; ${await hint()}`);
+  for (const part of [PANEL, TABLE, BOLT]) await click(part, "Control");
+  check((await chosen()) === "leaf,base", `some of them are removed again: ${await chosen()}`);
   await page.keyboard.press("p");
   await expectBodies(2, "split off together");
   const divided = "panel glued, leaf glued selected, table glued, base glued selected, bolt glued";
@@ -369,8 +374,12 @@ await run(4186, async (page) => {
   await page.keyboard.press("Control+z");
   await expectBodies(1, "undone");
   await expectRows("assembly", "it is in one piece again");
+  const actions = () => page.locator("#properties .actions button").allTextContents().then(String);
+  check((await actions()) === "Split off", `the buttons are for a part of it: ${await actions()}`);
   await page.keyboard.press("Control+y");
   await expectBodies(2, "done again");
+  await page.waitForTimeout(200);
+  check((await chosen()) === "table" && (await actions()) === "Split off", `the buttons after this: ${await actions()}`);
   const [copy] = await Promise.all([page.waitForEvent("download", { timeout: 20000 }), page.click("#save")]);
   await page.setInputFiles("#scene-file", saveText("divided.gerasim", readFileSync(await copy.path())));
   await page.click("dialog.confirm button.primary", { timeout: 10000 });

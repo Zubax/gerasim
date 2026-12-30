@@ -25,10 +25,10 @@ import {
   refresh,
   removeBodies,
   select,
+  selectedAncestors,
   selection,
   setOpacity,
   show,
-  splitOff,
   stateChanged,
   viewer,
 } from "./app.ts";
@@ -42,20 +42,22 @@ const BARELY_VISIBLE = 0.25;
 
 const current = (): PartSet => partSet(selection.values());
 
+const isWhole = (body: Body, parts: PartSet) => partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part));
+
 /** The selected bodies, except for those that are selected in part. */
-export function wholeBodies(parts = current()): Body[] {
-  return bodiesOf(parts).filter((body) => partsIn(body).every(({ piece, part }) => parts.get(piece.source)?.has(part)));
-}
+export const wholeBodies = (parts = current()) => bodiesOf(parts).filter((b) => isWhole(b, parts));
 
 /** Only some parts of these are selected. */
-export function partialBodies(parts = current()): Body[] {
-  const whole = new Set(wholeBodies(parts));
-  return bodiesOf(parts).filter((b) => !whole.has(b));
+const partialBodies = (parts: PartSet) => bodiesOf(parts).filter((b) => !isWhole(b, parts));
+
+/** The user is choosing the parts of these, even if all of them are selected already. */
+export function openBodies(parts = current()): Body[] {
+  return bodiesOf(parts).filter((b) => !itemsOf(b).every((item) => selectedAncestors(item).length));
 }
 
 /** The whole bodies that are selected, but tells the user if there are others. */
 function chosenBodies(): Body[] {
-  if (partialBodies().length) toast("Only for whole bodies: split the parts off first", "info");
+  if (partialBodies(current()).length) toast("Only for whole bodies: split the parts off first", "info");
   return wholeBodies();
 }
 
@@ -167,18 +169,21 @@ function divisible(parts: PartSet): Body[] {
   return partial.length ? partial : wholeBodies(parts).filter(canDivide);
 }
 
-export const canSplit = () => divisible(current()).length > 0;
+/** What can be done to the selection; nothing if there is nothing to split. */
+export function splitLabel(parts = current()): "Split" | "Split off" | null {
+  if (!divisible(parts).length) return null;
+  return partialBodies(parts).length ? "Split off" : "Split";
+}
 
 /** Replaces the selected bodies with what they consist of, or makes other bodies of the parts if only some of them are selected. */
 export async function splitSelected(): Promise<void> {
   const parts = current();
-  const partial = partialBodies(parts);
   const chosen = divisible(parts).filter((b) => !changing.has(b));
   if (!chosen.length) return;
   const cancel = checkpoint("world");
   let isChanged = false;
   await change("split", chosen, () => isChanged || cancel(), async () => {
-    const results = await Promise.allSettled(chosen.map((b) => (partial.includes(b) ? splitOff(b, parts) : divide(b))));
+    const results = await Promise.allSettled(chosen.map((b) => divide(b, parts)));
     isChanged = results.some((r) => r.status === "fulfilled");
     const failure = results.find((r) => r.status === "rejected");
     if (failure) throw failure.reason;

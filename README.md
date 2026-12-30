@@ -58,7 +58,8 @@ fixed and removed. *Show all* shows everything that is hidden or almost transpar
 *Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle, by the slider, or by
 entering its position; it stays in the world when the parts move. The handle sticks to the directions of the axes, and to
 the flat faces of the parts, unless Alt is held. The axes are those of the body that is cut, the heaviest one if there are
-several, or of the world if everything is cut. The button in the list applies it to another selection.
+several, or of the world if everything is cut. The buttons in the list apply it to another selection, display the
+outline of what is cut away, and turn the cut off.
 
 *Measure* displays the size of the feature that is clicked, such as the diameter of a circle, the length of an edge,
 or the area of a flat face. The next click turns this into the distance or the angle between the two features; click
@@ -117,7 +118,7 @@ changes along with the application, and files saved by incompatible versions are
 | `web/src/features.ts`, `measure.ts` | Edges and corners recovered from the meshes; distances and angles between them. |
 | `web/src/app.ts` | Sources, bodies, selection, and what everything looks like. The rest is built on top of it. |
 | `web/src/importing.ts`, `dialog.ts`, `saving.ts`, `playback.ts` | Files and the state of the simulation. |
-| `web/src/tree.ts`, `menu.ts`, `actions.ts`, `picker.ts`, `densities.ts` | The panel, the context menu, and what they do; the materials. |
+| `web/src/tree.ts`, `menu.ts`, `actions.ts`, `hints.ts`, `picker.ts`, `densities.ts` | The panel, the context menu, and what they do; the hints; the materials. |
 | `web/src/tools.ts`, `mating.ts`, `measuring.ts`, `snapping.ts`, `faces.ts` | The tools that take over the clicks. |
 | `web/src/cuts.ts`, `alignment.ts`, `holding.ts`, `marks.ts` | The planes and what they stick to, the hand, and the lines and points on top of the view. |
 | `web/src/history.ts`, `world.ts` | Undo and redo; the bodies and the mates at some moment, which can be brought back. |

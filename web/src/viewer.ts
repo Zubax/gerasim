@@ -45,9 +45,11 @@ import { slice } from "./section.ts";
 const INSET = 1e-3;
 /** If there are about this many translucent parts, those of the same piece are not sorted, because it would be slow. */
 const MAX_SORTED = 500;
-const DEFAULT_LOOK: Look = { opacity: 1, highlight: 0, cuts: [] };
+const DEFAULT_LOOK: Look = { opacity: 1, highlight: 0, cuts: [], outlines: [] };
 /** The edges of the parts that affect the simulation although they are hidden. */
-const GHOST_LOOK: Look = { opacity: 0.35, highlight: 1, cuts: [] };
+const GHOST_LOOK: Look = { ...DEFAULT_LOOK, opacity: 0.35, highlight: 1 };
+/** The edges of what has been cut away; they have to be told from the grid and from the other edges. */
+const REMAINS_LOOK: Look = { ...GHOST_LOOK, opacity: 0.8 };
 /** They are displayed if the body has moved by this distance, mm, during the last moments, ms. */
 const GHOST_MOTION = 0.05;
 const GHOST_TIME = 700;
@@ -90,6 +92,8 @@ export interface PieceView {
   /** The visible parts; the group also contains the marks that are shown on it. */
   meshes: Mesh<BufferGeometry, MeshStandardNodeMaterial>[];
   outlines: LineSegments<BufferGeometry, LineBasicNodeMaterial>[];
+  /** The edges of what has been cut away, which are displayed even if the others are not. */
+  remains: LineSegments<BufferGeometry, LineBasicNodeMaterial>[];
   /** What contains the above. */
   content: Object3D;
   /** What is cut is not in the group; the matrices are relative to it. */
@@ -265,7 +269,7 @@ export class Viewer {
     const [group, content] = [new Group(), new Group()];
     group.add(content);
     this.scene.add(group);
-    const lists = { layers: [], meshes: [], outlines: [], sections: [], cut: [], styles: new Map<number, Look>(), boxes: new Map<number, Box3>() };
+    const lists = { layers: [], meshes: [], outlines: [], remains: [], sections: [], cut: [], styles: new Map<number, Look>(), boxes: new Map<number, Box3>() };
     const motion = { time: -Infinity, position: new Vector3(NaN), rotation: new Quaternion() };
     const place = { position: new Vector3(), rotation: new Quaternion() };
     matrix.decompose(place.position, place.rotation, new Vector3());
@@ -303,11 +307,13 @@ export class Viewer {
     // Highlighting everything is frequent and does not need new geometry.
     const parts = [...piece.boxes.keys()];
     const rest = (map: ReadonlyMap<number, Look>, part: number) => {
-      const { opacity, cuts } = map.get(part) ?? DEFAULT_LOOK;
-      return { opacity, cuts };
+      const { opacity, cuts, outlines } = map.get(part) ?? DEFAULT_LOOK;
+      return { opacity, cuts: [cuts, ...outlines] };
     };
     const same = (a: ReturnType<typeof rest>, b: typeof a) =>
-      a.opacity === b.opacity && a.cuts.length === b.cuts.length && a.cuts.every((c, i) => c === b.cuts[i]);
+      a.opacity === b.opacity &&
+      a.cuts.length === b.cuts.length &&
+      a.cuts.every((list, i) => list.length === b.cuts[i]!.length && list.every((c, k) => c === b.cuts[i]![k]));
     const levels = new Set(parts.flatMap((p) => [piece.styles, styles].map((s, i) => `${i}:${s.get(p)?.highlight ?? 0}`)));
     const isUniform = levels.size === 2 && parts.every((p) => same(rest(piece.styles, p), rest(styles, p)));
     piece.styles = styles;
@@ -413,7 +419,7 @@ export class Viewer {
     for (const part of parts) {
       const look = piece.styles.get(part) ?? DEFAULT_LOOK;
       if (look.opacity <= 0) continue;
-      const key = [sorted && look.opacity < 1 ? part : "", look.opacity, look.highlight, ...look.cuts.map((c) => this.numberOf(c))].join();
+      const key = [sorted && look.opacity < 1 ? part : "", look.opacity, look.highlight, ...[look.cuts, ...look.outlines].map((list) => list.map((c) => this.numberOf(c)).join("+"))].join();
       const entry = looks.get(key);
       if (entry) entry.parts.add(part);
       else looks.set(key, { look, parts: new Set([part]) });
@@ -438,6 +444,15 @@ export class Viewer {
         piece.outlines.push(outline);
       }
       if (container.children.length) this.place(piece, container, look.cuts);
+      for (const layer of look.outlines.length ? layers.filter((l) => !l.detail) : []) {
+        const edges = this.subset(piece, layer, parts, "edges");
+        if (!edges) continue;
+        for (const cuts of look.outlines) {
+          const remains = new LineSegments(edges, edgeMaterial(REMAINS_LOOK));
+          this.place(piece, remains, cuts);
+          piece.remains.push(remains);
+        }
+      }
     }
     // The sections do not depend on the layers.
     for (const { look, parts } of layers === piece.layers ? looks.values() : []) {
@@ -470,7 +485,7 @@ export class Viewer {
   private clear(piece: PieceView): void {
     this.clearGhost(piece);
     const own = new Set(piece.layers.flatMap((l) => [l.geometry, l.edges]));
-    for (const { geometry, material } of [...piece.meshes, ...piece.outlines]) {
+    for (const { geometry, material } of [...piece.meshes, ...piece.outlines, ...piece.remains]) {
       material.dispose();
       if (!own.has(geometry)) disposeIndex(geometry);
     }
@@ -480,6 +495,7 @@ export class Viewer {
     }
     piece.meshes = [];
     piece.outlines = [];
+    piece.remains = [];
     piece.sections = [];
     piece.content.clear();
     piece.cut.forEach(({ object }) => object.removeFromParent());

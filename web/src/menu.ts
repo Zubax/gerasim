@@ -3,13 +3,12 @@
 import {
   areAllWhole,
   canJoin,
-  canSplit,
   fit,
   isolate,
   joinSelected,
-  partialBodies,
   removeSelected,
   showAll,
+  splitLabel,
   splitSelected,
   toggleFixed,
   toggleTranslucent,
@@ -81,7 +80,8 @@ export function openMenu(x: number, y: number): void {
   if (parts.size) {
     menu.append(line());
     if (canJoin()) menu.append(item("Glue", "Shift+G", () => void joinSelected()));
-    if (canSplit()) menu.append(item(partialBodies(parts).length ? "Split off" : "Split", "P", () => void splitSelected()));
+    const split = splitLabel(parts);
+    if (split) menu.append(item(split, "P", () => void splitSelected()));
   }
   if (whole.length) {
     if (areAllWhole(parts)) menu.append(item("Material…", "", () => document.querySelector<HTMLElement>("#properties .material input")?.focus()));

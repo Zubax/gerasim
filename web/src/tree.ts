@@ -3,13 +3,13 @@
 import {
   areAllWhole,
   canJoin,
-  canSplit,
   commonDensity,
   fit,
   joinSelected,
-  partialBodies,
+  openBodies,
   removeSelected,
   setMass,
+  splitLabel,
   splitSelected,
   toggleFixed,
   toggleVisible,
@@ -151,7 +151,7 @@ function wholeOf(item: Item, body: Body | undefined): Item[] {
 function click(key: string, e: MouseEvent): void {
   const { item, body } = rows.get(key)!;
   // If the user is choosing parts of a body, the others do not follow.
-  const extend = (items: Item[]) => complete(items, partialBodies());
+  const extend = (items: Item[]) => complete(items, openBodies());
   if (e.shiftKey && anchor !== null && rows.has(anchor)) {
     const keys = [...rows.keys()];
     const [from, to] = [keys.indexOf(anchor), keys.indexOf(key)].sort((a, b) => a - b) as [number, number];
@@ -240,7 +240,7 @@ function updateProperties(): void {
   const box = byId("properties");
   const parts = partSet(selection.values());
   const whole = wholeBodies(parts);
-  const key = [...selection.keys(), "", ...whole.map((b) => `${b.id} ${b.fixed}`)].join();
+  const key = [...selection.keys(), "", ...bodiesOf(parts).map((b) => `${b.id} ${b.fixed}`)].join();
   box.hidden = selection.size === 0;
   if (key !== shown) {
     shown = key;
@@ -258,10 +258,9 @@ function updateProperties(): void {
     const fix = whole.length > 0 && iconButton("pin", "Fix", "Fix (L)", toggleFixed);
     if (fix) fix.ariaPressed = String(whole.every((b) => b.fixed));
     const glue = canJoin() && iconButton("glue", "Glue", "Make one body of the selected ones (Shift+G)", () => void joinSelected());
-    const [label, about] = partialBodies(parts).length
-      ? (["Split off", "Make another body of the selected parts (P)"] as const)
-      : (["Split", "Split what is glued, or into components (P)"] as const);
-    const split = canSplit() && iconButton("split", label, about, () => void splitSelected());
+    const label = splitLabel(parts);
+    const about = { Split: "Split what is glued, or into components (P)", "Split off": "Make another body of the selected parts (P)" };
+    const split = label !== null && iconButton("split", label, about[label], () => void splitSelected());
     const remove = whole.length > 0 && iconButton("remove", "Remove", "Remove (Del)", removeSelected);
     content.push(el("div", { className: "actions" }, fix, glue, split, remove));
     box.replaceChildren(...content);

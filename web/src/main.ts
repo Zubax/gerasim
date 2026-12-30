@@ -2,15 +2,15 @@
 
 import {
   canJoin,
-  canSplit,
   fit,
   invertSelection,
   isolate,
   joinSelected,
-  partialBodies,
+  openBodies,
   removeSelected,
   selectAll,
   showAll,
+  splitLabel,
   splitSelected,
   toggleFixed,
   toggleTranslucent,
@@ -201,7 +201,7 @@ function setUpPointer(): void {
       const picked = await pickPart(ray, others);
       if (picked === undefined) return;
       if (!add) return choose(select, picked ? drill(picked) : [], picked);
-      if (picked) choose(toggle, partialBodies().includes(picked.piece.body) ? [componentAt(picked)] : itemsOf(picked.piece.body), picked);
+      if (picked) choose(toggle, openBodies().includes(picked.piece.body) ? [componentAt(picked)] : itemsOf(picked.piece.body), picked);
     });
   };
   navigation.onMenu = (x, y) => {
@@ -426,7 +426,7 @@ window.addEventListener("beforeunload", (e) => bodies.size > 0 && e.preventDefau
 
 stateChanged.connect(() => {
   byId<HTMLButtonElement>("glue").disabled = !canJoin();
-  byId<HTMLButtonElement>("split").disabled = !canSplit();
+  byId<HTMLButtonElement>("split").disabled = !splitLabel();
   hint(describeSelection(lastPicked === numSelections));
 });
 

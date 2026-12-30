@@ -14,9 +14,13 @@ import { byId, el, iconButton, toast } from "./ui.ts";
 interface Cut {
   name: string;
   cut: CutPlane;
+  /** The same plane, but it leaves what the other one removes. */
+  back: CutPlane;
   /** All of the parts, including the ones that are going to be added later, if not given. */
   parts: PartSet | null;
   enabled: boolean;
+  /** Whether the edges of what is removed are still displayed. */
+  outlined: boolean;
   row: HTMLLIElement;
   /** Where the handle is; its Z axis is the normal. */
   handle: Object3D;
@@ -56,13 +60,20 @@ function direct({ handle, parts }: Pick<Cut, "handle" | "parts">, normal: Vector
 
 setCutsOf((source, part) => {
   const planes: CutPlane[] = [];
+  const outlined: Cut[] = [];
   let mask = 0;
-  cuts.forEach(({ enabled, parts, cut }, i) => {
-    if (!enabled || (parts && !parts.get(source)?.has(part))) return;
-    planes.push(cut);
+  cuts.forEach((c, i) => {
+    if (!c.enabled || (c.parts && !c.parts.get(source)?.has(part))) return;
+    planes.push(c.cut);
+    if (c.outlined) outlined.push(c);
     mask += 2 ** i;
   });
-  return { planes, mask };
+  // What several planes remove belongs to the first one of them.
+  const outlines = outlined.map(({ back }, i) => {
+    const others = outlined.slice(i).map((c) => c.cut);
+    return [back, ...planes.filter((p) => !others.includes(p))];
+  });
+  return { planes, mask, outlines };
 });
 
 // ---------------------------------------------------------------------------------------------- handle
@@ -190,9 +201,10 @@ function sizeOf(boxes: ReturnType<typeof boxesOf>): number {
   return all.isEmpty() ? 100 : all.getSize(new Vector3()).length();
 }
 
-function setPlane({ cut: { plane }, handle }: Pick<Cut, "cut" | "handle">): void {
+function setPlane({ cut: { plane }, back, handle }: Cut): void {
   plane.setFromNormalAndCoplanarPoint(Z.clone().applyQuaternion(handle.quaternion), handle.position);
   plane.constant -= DEPTH;
+  back.plane.copy(plane).negate();
 }
 
 /** Applies the position of the handle to the plane. */
@@ -237,12 +249,13 @@ export function addCut(): void {
   activate(create(`Cut ${++numCuts}`, normal, center, parts));
 }
 
-function create(name: string, normal: Vector3, point: Vector3, parts: PartSet | null, enabled = true): Cut {
+function create(name: string, normal: Vector3, point: Vector3, parts: PartSet | null, enabled = true, outlined = false): Cut {
   const handle = new Object3D();
   handle.position.copy(point);
   direct({ handle, parts }, normal.clone().normalize());
   const row = el("li");
-  const cut: Cut = { name, cut: { plane: new Plane(), version: 0 }, parts, enabled, row, handle };
+  const make = (): CutPlane => ({ plane: new Plane(), version: 0 });
+  const cut: Cut = { name, cut: make(), back: make(), parts, enabled, outlined, row, handle };
   setPlane(cut);
   cuts.push(cut);
   byId("cuts").append(row);
@@ -310,6 +323,13 @@ function buildRow(cut: Cut): void {
     activate(cut.enabled && !activeTool() ? cut : null);
   });
   toggle.ariaPressed = String(cut.enabled);
+  const outline = iconButton("outline", "", "Show the outline of what is cut away", () => {
+    checkpoint("look");
+    cut.outlined = !cut.outlined;
+    outline.ariaPressed = String(cut.outlined);
+    changed();
+  });
+  outline.ariaPressed = String(cut.outlined);
   const target = el("button", { type: "button", className: "target" });
   target.onclick = (e) => {
     e.stopPropagation();
@@ -351,7 +371,7 @@ function buildRow(cut: Cut): void {
   const edit = el("div", { className: "edit" }, ...axes, iconButton("flip", "", "Flip", flip), position, " mm", slider);
   // Clicks here must not hide the handle.
   edit.onclick = (e) => e.stopPropagation();
-  row.append(el("span", { className: "name" }, name), target, toggle, iconButton("remove", "", "Remove", () => removeByUser(cut)), edit);
+  row.append(el("span", { className: "name" }, name), target, outline, toggle, iconButton("remove", "", "Remove", () => removeByUser(cut)), edit);
   updateRow(cut);
 }
 
@@ -399,12 +419,13 @@ structureChanged.connect(() => {
 });
 
 export function saveCuts(indexOf: (source: Source) => number) {
-  return cuts.map(({ name, cut: { plane }, handle, parts, enabled }) => ({
+  return cuts.map(({ name, cut: { plane }, handle, parts, enabled, outlined }) => ({
     name,
     normal: plane.normal.toArray() as Vec3,
     point: handle.position.toArray() as Vec3,
     parts: parts && [...parts].map(([source, set]): [number, number[]] => [indexOf(source), [...set]]),
     enabled,
+    outlined,
   }));
 }
 
@@ -419,9 +440,9 @@ export function replaceCuts(saved: SavedCuts, sources: Source[]): void {
 }
 
 export function restoreCuts(saved: SavedCuts, sources: Source[]): void {
-  for (const { name, normal, point, parts, enabled } of saved) {
+  for (const { name, normal, point, parts, enabled, outlined } of saved) {
     const set = parts && new Map(parts.map(([i, list]) => [sources[i]!, new Set(list)]));
-    create(name, new Vector3(...normal), new Vector3(...point), set, enabled);
+    create(name, new Vector3(...normal), new Vector3(...point), set, enabled, outlined);
     numCuts = Math.max(numCuts, Number(name.split(" ").at(-1)));
   }
 }
