@@ -11,7 +11,7 @@
 //! there although they were separate initially. This doubles as continuous collision detection, and it lets
 //! the parts that are modeled overlapping pass through each other instead of exploding.
 
-use crate::geom::{CORNER, CollisionMesh, Edge, EdgeKind, NONE, Node, Tri, V3};
+use crate::geom::{CORNER, CollisionMesh, Edge, NONE, Node, Tri, V3};
 use glam::{Mat3, Quat};
 
 /// Sine of the angle by which a feature may fail to support a contact direction. It keeps nearly
@@ -532,7 +532,7 @@ impl Query<'_> {
             if !range.contains(&dist) {
                 continue;
             }
-            let is_inside = |q: V3| Some((inside(q, &t2.v, t2.n, &t2.edge_kind, dist, reach)?, q));
+            let is_inside = |q: V3| Some((inside(q, &t2.v, t2.n, &t2.is_corner, dist, reach)?, q));
             let here = is_inside(q - t2.n * dist);
             let shift = crossing(dist, moves.map(|m| (m, m.dot(t2.n))));
             let meeting = || is_inside(q + shift?);
@@ -574,7 +574,7 @@ impl Query<'_> {
             if !range.contains(&dist) {
                 continue;
             }
-            let is_inside = |p: V3| Some((inside(p, &t1.v, t1.n, &t1.edge_kind, dist, reach)?, p));
+            let is_inside = |p: V3| Some((inside(p, &t1.v, t1.n, &t1.is_corner, dist, reach)?, p));
             let here = is_inside(p - t1.n * dist);
             let shift = crossing(dist, moves.map(|m| (m, m.dot(t1.n))));
             let meeting = || is_inside(p + shift?);
@@ -835,7 +835,7 @@ fn extended_reach(reach: f32, dist: f32) -> f32 {
 /// behind a concave edge, because a vertex in a corner is supported by all of its faces even though it sinks
 /// a little into them. The result tells whether the triangle had to be extended, see `Candidate::extended`.
 #[inline]
-fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32, reach: f32) -> Option<bool> {
+fn inside(p: V3, tri: &[V3; 3], n: V3, is_corner: &[bool; 3], dist: f32, reach: f32) -> Option<bool> {
     let limit = extended_reach(reach, dist);
     // Distance to the nearest of the edges that the point is beyond.
     let mut nearest = f32::INFINITY;
@@ -848,7 +848,7 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, kind: &[EdgeKind; 3], dist: f32, reach: f
             continue;
         }
         let d = d / out.length();
-        if kind[i] == EdgeKind::Concave && d < CORNER {
+        if is_corner[i] && d < CORNER {
             continue;
         }
         if d > limit {

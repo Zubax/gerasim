@@ -19,14 +19,6 @@ const SMOOTH_ANGLE: f32 = 0.6;
 
 pub const NONE: u32 = u32::MAX;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum EdgeKind {
-    Flat,
-    Convex,
-    Concave,
-}
-
 /// A convex edge, the only kind that can take part in an edge-edge contact. If it ends in a corner, it is extended
 /// behind the other face, such that whatever lies in the corner is always supported by both of the faces.
 #[derive(Copy, Clone, Debug, Default)]
@@ -59,8 +51,8 @@ pub struct Tri {
     /// Bounding box.
     pub lo: V3,
     pub hi: V3,
-    /// Kind of the edge that goes from vertex `i` to vertex `i + 1`.
-    pub edge_kind: [EdgeKind; 3],
+    /// Whether another wall begins at the edge that goes from vertex `i` to vertex `i + 1`, so there is a concave corner.
+    pub is_corner: [bool; 3],
     /// Identifier of the planar patch the triangle belongs to.
     pub patch: u32,
     /// Half of the width of the facet if this is a part of a curved surface, otherwise zero, mm.
@@ -80,7 +72,7 @@ impl Tri {
             n,
             lo: v[0].min(v[1]).min(v[2]),
             hi: v[0].max(v[1]).max(v[2]),
-            edge_kind: [EdgeKind::Flat; 3],
+            is_corner: [false; 3],
             patch: 0,
             half_width: 0.0,
             own_v: [NONE; 3],
@@ -356,9 +348,6 @@ impl CollisionMesh {
 
         // Find which facets approximate concave surfaces.
         let mut facets = vec![Facet::default(); idx.len()];
-        let mut bends: Vec<([u32; 2], f32, bool)> = vec![];
-        // The mesh of a curved face may have a few edges that are bent in the opposite way. These are the sums of the angles.
-        let mut totals: HashMap<u32, [f32; 2]> = HashMap::new();
         let face = |s: u32| part.faces.get(sources[s as usize / 3] as usize);
         for &(ends, [s0, s1]) in &edges {
             if s1 == NONE || patch[s0 as usize / 3] == patch[s1 as usize / 3] || face(s0) != face(s1) {
@@ -370,24 +359,16 @@ impl CollisionMesh {
             }
             let (a, b) = (verts[ends.0 as usize], verts[ends.1 as usize]);
             let convex = is_convex(&verts, &normals, s0, s1);
-            if let Some(face) = face(s0) {
-                totals.entry(*face).or_default()[convex as usize] += angle * a.distance(b);
-            }
             for s in [s0, s1] {
                 let far = verts[idx[s as usize / 3][(s as usize + 2) % 3] as usize];
                 let width = (far - a).cross((b - a).normalize_or_zero()).length();
                 let facet = &mut facets[patch[s as usize / 3] as usize];
                 facet.width = facet.width.max(width);
                 facet.angle = facet.angle.max(angle);
-                bends.push(([patch[s as usize / 3], s], width * angle / 8.0, convex));
-            }
-        }
-        for ([patch, s], height, convex) in bends {
-            let [concave, opposite] = face(s).map_or([0.0; 2], |f| totals[f]);
-            let convex = convex && concave <= 4.0 * opposite;
-            if !convex {
-                let facet = &mut facets[patch as usize];
-                facet.relief = facet.relief.max(height.min(part.deviation) + CLEARANCE.min(part.deviation));
+                if !convex {
+                    let clearance = CLEARANCE.min(part.deviation);
+                    facet.relief = facet.relief.max((width * angle / 8.0).min(part.deviation) + clearance);
+                }
             }
         }
         if facets.iter().any(|f| f.relief > THIN) {
@@ -456,14 +437,9 @@ impl CollisionMesh {
             }
             let convex = is_convex(&verts, &normals, s0, s1);
             // The facets of a hole do not continue beyond its rim, unlike the walls that meet at a corner.
-            let is_corner = normals[t0].angle_between(normals[t1]) > SMOOTH_ANGLE;
-            let kind = match (convex, is_corner) {
-                (true, _) => EdgeKind::Convex,
-                (false, true) => EdgeKind::Concave,
-                (false, false) => EdgeKind::Flat,
-            };
-            self.tris[first_tri + t0].edge_kind[s0 as usize % 3] = kind;
-            self.tris[first_tri + t1].edge_kind[s1 as usize % 3] = kind;
+            let is_corner = !convex && normals[t0].angle_between(normals[t1]) > SMOOTH_ANGLE;
+            self.tris[first_tri + t0].is_corner[s0 as usize % 3] = is_corner;
+            self.tris[first_tri + t1].is_corner[s1 as usize % 3] = is_corner;
             if convex {
                 active[va as usize] = true;
                 active[vb as usize] = true;

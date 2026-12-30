@@ -108,26 +108,8 @@ impl Stl {
             solid.verts.iter_mut().for_each(|v| *v *= scale);
             solid.noise *= scale;
         }
-        // Some programs write every side of a solid separately, and then most of the open edges meet others.
-        let is_single = scaled.len() == 1;
-        let counts: Vec<usize> =
-            scaled.iter().map(|(_, t)| if is_single { 0 } else { t.count_open() }).collect();
-        let open = || scaled.iter().zip(&counts).filter(|(_, n)| **n > 0).map(|((_, t), _)| t);
-        if open().count() > 1 {
-            let mut all = Triangles::default();
-            for solid in open() {
-                let first = all.verts.len() as u32;
-                all.verts.extend(&solid.verts);
-                all.tris.extend(solid.tris.iter().map(|t| t.map(|v| first + v)));
-                all.noise = all.noise.max(solid.noise);
-            }
-            // It must not lose anything that is separate on purpose.
-            let area: f64 = divide(&all).iter().map(|(t, _)| t.area()).sum();
-            if all.count_open() < counts.iter().sum::<usize>() / 2 && area > 0.9999 * all.area() {
-                let mut counts = counts.into_iter();
-                scaled.retain(|_| counts.next() == Some(0));
-                scaled.push((String::new(), all));
-            }
+        if scaled.len() > 1 {
+            Self::join_open(&mut scaled);
         }
         let mut model = Model::new(vec![]);
         for (k, (name, solid)) in scaled.iter().enumerate() {
@@ -140,6 +122,28 @@ impl Stl {
             model.add_node(name, None, DMat4::IDENTITY, items);
         }
         model
+    }
+
+    /// Some programs write every side of a solid separately, and then most of the open edges meet others.
+    fn join_open(solids: &mut Vec<(String, Triangles)>) {
+        let counts: Vec<usize> = solids.iter().map(|(_, t)| t.count_open()).collect();
+        let mut all = Triangles::default();
+        for ((_, solid), _) in solids.iter().zip(&counts).filter(|(_, count)| **count > 0) {
+            let first = all.verts.len() as u32;
+            all.verts.extend(&solid.verts);
+            all.tris.extend(solid.tris.iter().map(|t| t.map(|v| first + v)));
+            all.noise = all.noise.max(solid.noise);
+        }
+        if all.count_open() >= counts.iter().sum::<usize>() / 2 {
+            return;
+        }
+        // It must not lose anything that is separate on purpose.
+        let area: f64 = divide(&all).iter().map(|(t, _)| t.area()).sum();
+        if area > 0.9999 * all.area() {
+            let mut counts = counts.into_iter();
+            solids.retain(|_| counts.next() == Some(0));
+            solids.push((String::new(), all));
+        }
     }
 }
 
