@@ -16,9 +16,10 @@ export interface Section {
 
 /**
  * Cuts a solid with the plane `normal . p + offset = 0`, and leaves what is on its positive side. Everything is in the
- * coordinates of the mesh.
+ * coordinates of the mesh. If the plane is deeper than it is supposed to be, such that it does not go along a face, the
+ * points are still where the sides of the triangles meet the right one.
  */
-export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
+export function slice(mesh: ItemMesh, normal: Vec3, offset: number, depth = 0): Section {
   const { positions, indices } = mesh;
   const ids = weld(mesh);
   const heights = new Float64Array(ids.length);
@@ -52,7 +53,7 @@ export function slice(mesh: ItemMesh, normal: Vec3, offset: number): Section {
   const v = cross(normal, u);
   const place = (key: number): Vec3 => {
     const [a, b] = [Math.floor(key / 2 ** 26), key % 2 ** 26];
-    const t = heights[a]! / (heights[a]! - heights[b]!);
+    const t = Math.min(Math.max((heights[a]! + depth) / (heights[a]! - heights[b]!), 0), 1);
     return [0, 1, 2].map((k) => positions[a * 3 + k]! + (positions[b * 3 + k]! - positions[a * 3 + k]!) * t) as Vec3;
   };
   interface Loop {

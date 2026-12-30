@@ -157,7 +157,7 @@ export async function snap(x: number, y: number): Promise<Anchor | null> {
   for (const f of [...found, ...recent]) if (f && f.source.owners[f.part]) parts.set(`${f.source.id}/${f.part}`, f);
 
   const isCutAway = (source: Source, part: number, p: Vec3): boolean =>
-    cutsOf(source, part).planes.some(({ plane }) => plane.distanceToPoint(new Vector3(...p)) < -2 * DEPTH);
+    cutsOf(source, part).planes.some((plane) => plane.distanceToPoint(new Vector3(...p)) < -2 * DEPTH);
   /** Whether nothing is in front of the point, judging by the nearest of the rays. */
   const isVisible = (source: Source, part: number, p: Vec3): boolean => {
     if (opacityAt(source, part) === 0) return false;
@@ -255,7 +255,7 @@ function isRemoved(source: Source, part: number): boolean {
   const { planes } = cutsOf(source, part);
   const [box] = planes.length ? viewer.boxes(source.owners[part]!.id, new Set([part])) : [];
   if (!box) return false;
-  return planes.some(({ plane }) => {
+  return planes.some((plane) => {
     const { x, y, z } = plane.normal;
     return plane.distanceToPoint(new Vector3(x > 0 ? box.max.x : box.min.x, y > 0 ? box.max.y : box.min.y, z > 0 ? box.max.z : box.min.z)) < 0;
   });
@@ -266,7 +266,7 @@ function outlineAt(source: Source, part: number, mesh: ItemMesh, matrix: Matrix4
   const { planes } = cutsOf(source, part);
   if (!planes.length || source.parts[part]!.surface) return null;
   const inverse = matrix.clone().invert();
-  const cuts = planes.map(({ plane }): Cut => {
+  const cuts = planes.map((plane): Cut => {
     const { normal, constant } = plane.clone().applyMatrix4(inverse);
     return { normal: normal.toArray(), offset: constant };
   });

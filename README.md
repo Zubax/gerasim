@@ -171,7 +171,9 @@ Units are millimeters, grams, and seconds; Z is up.
   falls or while a part is being pulled out of it. The more round surfaces there are, the slower it is.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
 - There are no screw or gear mates, no limits on mates, and no static interference report yet.
-- Thin layers and surfaces are open where they are cut. The surfaces made by a cut cannot be measured or mated.
+- Thin layers and surfaces are open where they are cut. The surfaces made by a cut cannot be measured or mated, only their
+  edges can be measured. The edges that a cut makes on balls, fillets of curved edges, and other surfaces that are neither
+  flat nor cylindrical nor conical are only as accurate as the mesh.
 - What is hidden or cut away still collides. The edges of hidden parts are displayed faintly while they are moving.
 - Translucent parts are not transparent to the mouse; hide or cut them to reach what is inside.
 - Thin layers, which do not collide, are not listed; they look the same as the part that they are on. Their edges are

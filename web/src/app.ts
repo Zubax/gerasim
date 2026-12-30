@@ -1,7 +1,7 @@
 // What the application is working with: the view, the simulation, and the imported files that are divided into bodies.
 // The tools and the panels are built on top of this and get notified about the changes.
 
-import type { CutPlane, Look } from "./materials.ts";
+import type { Look } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { PhysicsClient } from "./physics.ts";
 import { HIDDEN, OPEN, type PickHit, type RenderMesh, type SourceData } from "./protocol.ts";
@@ -9,7 +9,7 @@ import { extractParts, rangesOf } from "./render.ts";
 import type { Glue } from "./scene.ts";
 import { byId } from "./ui.ts";
 import { type Solid, Viewer } from "./viewer.ts";
-import { Matrix4 } from "three/webgpu";
+import { Matrix4, type Plane } from "three/webgpu";
 
 /** An imported file. */
 export interface Source extends SourceData {
@@ -352,9 +352,9 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
     const glue = isJoint ? parents!.map((g, k) => ({ ...g, fixed: replaced[k]!.fixed })) : parents;
     const isFixed = isSwitched ? replaced.some((b) => b.fixed) : wanted;
     if (isFixed !== wanted) void physics.call.setFixed(id, isFixed);
-    const own = pieces.map(({ piece: { source, density, render, parts: all }, parts }, k): NewPiece => {
+    const own = pieces.map(({ piece: { source, density, render }, parts }, k): NewPiece => {
       const set = new Set(parts);
-      const meshes = parts === all ? render : render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));
+      const meshes = render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));
       const shown = meshes.filter((r) => r.mesh !== null) as Piece["render"];
       return { source, parts, density, place: places[k]!, render: [...shown] };
     });
@@ -576,7 +576,7 @@ export function allParts(): PartSet {
 
 /** The planes that cut the part; the bits are their indices in the list given to the simulation. */
 interface Cuts extends Pick<Look, "outlines"> {
-  planes: CutPlane[];
+  planes: Plane[];
   mask: number;
 }
 export let cutsOf: (source: Source, part: number) => Cuts = () => ({ planes: [], mask: 0, outlines: [] });

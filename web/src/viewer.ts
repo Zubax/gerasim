@@ -34,7 +34,7 @@ import {
   WebGPURenderer,
 } from "three/webgpu";
 import { instancedBufferAttribute, shapeCircle } from "three/tsl";
-import { type CutPlane, type Look, edgeMaterial, hatchOf, partMaterial, sectionMaterial, setHighlight } from "./materials.ts";
+import { type Look, edgeMaterial, hatchOf, partMaterial, sectionMaterial, setHighlight } from "./materials.ts";
 import type { ItemMesh, Vec3 } from "./model.ts";
 import { Navigation } from "./navigation.ts";
 import { POSE_SIZE, type RenderMesh } from "./protocol.ts";
@@ -65,9 +65,9 @@ interface Layer {
 
 /** Where several parts are cut by a plane. */
 interface SectionView {
-  cut: CutPlane;
+  cut: Plane;
   /** The other planes that cut the same parts. */
-  others: CutPlane[];
+  others: Plane[];
   parts: Set<number>;
   surface: Mesh<BufferGeometry, MeshStandardNodeMaterial>;
   outline: LineSegments<BufferGeometry, LineBasicNodeMaterial>;
@@ -334,13 +334,13 @@ export class Viewer {
    * Adds an object to a body and cuts it. Every clipping group has its own shaders, and it takes a while to make them,
    * so the bodies share these groups, and the objects have to be moved separately.
    */
-  private place(piece: PieceView, object: Object3D, cuts: CutPlane[]): void {
+  private place(piece: PieceView, object: Object3D, cuts: Plane[]): void {
     if (!cuts.length) return void piece.content.add(object);
     const key = cuts.map((c) => this.numberOf(c)).join();
     let group = this.cutGroups.get(key);
     if (!group) {
       group = new ClippingGroup();
-      group.clippingPlanes = cuts.map((c) => c.plane);
+      group.clippingPlanes = cuts;
       group.clipShadows = true;
       this.cutGroups.set(key, group);
       this.scene.add(group);
@@ -351,9 +351,9 @@ export class Viewer {
     piece.cut.push({ object, matrix: object.matrix.clone() });
   }
 
-  private readonly cutNumbers = new Map<CutPlane, number>();
+  private readonly cutNumbers = new Map<Plane, number>();
 
-  private numberOf(cut: CutPlane): number {
+  private numberOf(cut: Plane): number {
     let number = this.cutNumbers.get(cut);
     if (number === undefined) this.cutNumbers.set(cut, (number = this.cutNumbers.size));
     return number;
@@ -391,7 +391,7 @@ export class Viewer {
     const ghost = new Group();
     const hidden = new Set([...piece.styles].filter(([, look]) => look.opacity <= 0).map(([part]) => part));
     const material = edgeMaterial(GHOST_LOOK);
-    for (const layer of hidden.size ? piece.layers.filter((l) => !l.detail) : []) {
+    for (const layer of hidden.size ? piece.layers : []) {
       const edges = this.subset(piece, layer, hidden, "edges");
       if (edges) ghost.add(new LineSegments(edges, material));
     }
@@ -442,17 +442,13 @@ export class Viewer {
         outline.renderOrder = 1;
         container.add(outline);
         piece.outlines.push(outline);
-      }
-      if (container.children.length) this.place(piece, container, look.cuts);
-      for (const layer of look.outlines.length ? layers.filter((l) => !l.detail) : []) {
-        const edges = this.subset(piece, layer, parts, "edges");
-        if (!edges) continue;
         for (const cuts of look.outlines) {
           const remains = new LineSegments(edges, edgeMaterial(REMAINS_LOOK));
           this.place(piece, remains, cuts);
           piece.remains.push(remains);
         }
       }
+      if (container.children.length) this.place(piece, container, look.cuts);
     }
     // The sections do not depend on the layers.
     for (const { look, parts } of layers === piece.layers ? looks.values() : []) {
@@ -727,10 +723,10 @@ function disposeIndex(geometry: BufferGeometry): void {
 function updateSection(piece: PieceView, section: SectionView): void {
   const { cut, others, parts, surface, outline } = section;
   piece.group.updateWorldMatrix(true, false);
-  const state = `${[cut, ...others].map((c) => c.version)} ${piece.group.matrixWorld.elements.join()}`;
+  const state = `${[cut, ...others].flatMap(({ normal, constant }) => [...normal, constant])} ${piece.group.matrixWorld.elements.join()}`;
   if (state === section.state) return;
   section.state = state;
-  const local = cut.plane.clone().applyMatrix4(piece.group.matrixWorld.clone().invert());
+  const local = cut.clone().applyMatrix4(piece.group.matrixWorld.clone().invert());
   // Another plane at the same place must not cut the surface away.
   local.constant -= INSET;
   const lists = { positions: [] as number[], colors: [] as number[], hatches: [] as number[], indices: [] as number[], edges: [] as number[] };
@@ -766,8 +762,8 @@ function updateSection(piece: PieceView, section: SectionView): void {
     geometry.setIndex(lists.indices);
     // The sections meet there. The lines are slightly inside, otherwise the other planes would cut them away.
     const toLocal = piece.group.matrixWorld.clone().invert();
-    for (const { plane } of others) {
-      const across = plane.clone().applyMatrix4(toLocal);
+    for (const other of others) {
+      const across = other.clone().applyMatrix4(toLocal);
       if (Math.abs(across.normal.dot(local.normal)) > 1 - 1e-6) continue;
       across.constant -= INSET;
       addRidge(lists, across);

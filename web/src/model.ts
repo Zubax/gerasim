@@ -58,6 +58,8 @@ export interface Surface {
   direction: Vec3;
   /** This is a cylinder rather than a cone. */
   radius?: number;
+  /** The radius of a cone at the point, and how much larger it becomes per millimeter along the direction. */
+  cone?: { radius: number; growth: number };
 }
 
 export interface ItemMesh {
@@ -120,7 +122,11 @@ export function fitSurface(mesh: ItemMesh, face: number): Surface {
     const radius = radii.reduce((most, r) => Math.max(most, r), 0);
     // If the mesh has not been made by the CAD kernel, then some of the vertices may be in the middle of a chord.
     const isCylinder = Math.abs(slope) < 1e-5 || (Math.abs(slope) < 1e-3 && radii.every((r) => radius - r < 2e-3 + 2e-5 * radius));
-    return { kind: "axis", point: origin, direction, ...(isCylinder && { radius }) };
+    if (isCylinder) return { kind: "axis", point: origin, direction, radius };
+    const heights = vertices.map((i) => dot(subtract(point(i), origin), direction));
+    const [low, high] = [heights.indexOf(Math.min(...heights)), heights.indexOf(Math.max(...heights))] as [number, number];
+    const growth = (radii[high]! - radii[low]!) / (heights[high]! - heights[low]!);
+    return { kind: "axis", point: origin, direction, cone: { radius: radii[low]! - growth * heights[low]!, growth } };
   }
   return other;
 }

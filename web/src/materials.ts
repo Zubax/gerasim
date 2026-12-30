@@ -3,21 +3,15 @@
 import { Color, DoubleSide, LineBasicNodeMaterial, MeshStandardNodeMaterial, OrthographicCamera, type Plane } from "three/webgpu";
 import { Fn, attribute, cameraProjectionMatrix, float, positionView, screenCoordinate, select, vec3, vec4, vertexColor } from "three/tsl";
 
-/** A plane that cuts the parts; what is left is on its positive side. */
-export interface CutPlane {
-  plane: Plane;
-  /** Incremented when the plane is moved. */
-  version: number;
-}
-
 /** How a part is displayed. */
 export interface Look {
   /** The part is not displayed at all if this is zero. */
   opacity: number;
   highlight: number;
-  cuts: CutPlane[];
+  /** What is left is on their positive sides. */
+  cuts: Plane[];
   /** The outlines of what has been cut away: the planes that every piece of them is cut by. */
-  outlines: CutPlane[][];
+  outlines: Plane[][];
 }
 
 const HIGHLIGHT = new Color(0x2f7dff);

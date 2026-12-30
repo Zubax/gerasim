@@ -301,6 +301,11 @@ const DEPTH = 1e-3;
 const at = (normal: Vec3, position: number): Cut => ({ normal, offset: -position - DEPTH });
 const tilt = (degrees: number): Vec3 => [Math.sin((degrees * Math.PI) / 180), 0, Math.cos((degrees * Math.PI) / 180)];
 const wedge = () => cad.cut(cad.makeBox(100, 20, 10), cad.rotate(cad.translate(cad.makeBox(200, 40, 20), 0, 0, 1), { point: { x: 0, y: 0, z: 1 }, direction: { x: 0, y: 1, z: 0 } }, -Math.atan(0.02)));
+/** With fillets along the top. */
+const softened = (block: ShapeHandle, radius: number) => {
+  const top = cad.getSubShapes(block, "edge").filter((e) => cad.getBoundingBox(e).zmin > cad.getBoundingBox(block).zmax - 0.1);
+  return cad.fillet(block, top, radius);
+};
 const pipe = cad.cut(cad.makeCylinder(5, 40), cad.makeCylinder(3, 40));
 for (const [name, shape, cuts, expected] of [
   ["a box", cad.makeBox(20, 30, 40), [at([1, 0, 0], 10)], "line 30, line 30, line 40, line 40; 4 corners"],
@@ -309,7 +314,12 @@ for (const [name, shape, cuts, expected] of [
   ["a pipe", pipe, [at([0, 0, 1], 30)], "⌀6 18.85, ⌀10 31.416; 0 corners"],
   ["a pipe with two cuts", pipe, [at([0, 0, 1], 30), at([1, 0, 0], 0)], "⌀6 9.425, ⌀10 15.708, line 2, line 2, line 2, line 2, line 10, line 10, line 10, line 10; 8 corners"],
   ["a pipe aside from its axis", pipe, [at([1, 0, 0], 1)], "line 2.071, line 2.071, line 2.071, line 2.071, line 40, line 40, line 40, line 40; 8 corners"],
-  ["a cone", cad.makeCone(10, 5, 20), [at([0, 0, 1], 8)], "⌀16 50.264; 0 corners"],
+  ["a cone", cad.makeCone(10, 5, 20), [at([0, 0, 1], 8)], "⌀16 50.265; 0 corners"],
+  ["a cone along its axis", cad.makeCone(10, 5, 20), [at([1, 0, 0], 0)], "line 10, line 20, line 20.616, line 20.616; 4 corners"],
+  ["a countersink", cad.cut(cad.makeBox(30, 30, 10), cad.translate(cad.makeCone(3, 6, 3), 15, 15, 7)), [at([0, 0, 1], 7.6)], "⌀7.2 22.619, line 30, line 30, line 30, line 30; 4 corners"],
+  ["the same, flush with its face", cad.cut(cad.makeBox(30, 30, 10), cad.translate(cad.makeCone(3, 6, 3), 15, 15, 7)), [at([0, 0, -1], -10)], "⌀12 37.699, line 30, line 30, line 30, line 30; 4 corners"],
+  ["a fillet, flush with its face", softened(cad.makeBox(20, 20, 20), 2), [at([0, 0, -1], -20)], "line 16, line 16, line 16, line 16; 4 corners"],
+  ["a rod aside from its axis", cad.makeCylinder(5, 20), [at([1, 0, 0], 3)], "line 8, line 8, line 20, line 20; 4 corners"],
   ["a disk at an angle", cad.translate(cad.makeCylinder(10, 3), 0, 0, -1.5), [at(tilt(60), 0)], "curve 3.465, curve 3.465, line 19.925, line 19.925; 4 corners"],
 ] as const) {
   const { mesh } = await load(shape);

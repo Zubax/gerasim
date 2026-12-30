@@ -100,13 +100,15 @@ function findOutline(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
   /** Where the plane crosses the line between the points, which are on its different sides. */
   const crossing = (cut: Cut, a: Vec3, b: Vec3): Vec3 => {
     const [u, v] = [height(cut, a), height(cut, b)];
-    return a.map((x, k) => x + (b[k]! - x) * (u / (u - v))) as Vec3;
+    // Where it is supposed to be, see `slice`.
+    const t = Math.min(Math.max((u + depth) / (u - v), 0), 1);
+    return a.map((x, k) => x + (b[k]! - x) * t) as Vec3;
   };
   const isCrossed = (cut: Cut, a: Vec3, b: Vec3) => height(cut, a) < 0 !== height(cut, b) < 0;
   // The planes are numbered after the faces.
   const pieces: { ends: [Vec3, Vec3]; faces: number[] }[] = [];
   for (const [i, cut] of cuts.entries()) {
-    const { positions, edges, sources } = slice(mesh, cut.normal, cut.offset);
+    const { positions, edges, sources } = slice(mesh, cut.normal, cut.offset, depth);
     const at = (v: number) => positions.slice(v * 3, v * 3 + 3) as Vec3;
     const own = sources.map((triangle, k): [Vec3, Vec3, number] => [at(edges[2 * k]!), at(edges[2 * k + 1]!), faceOfTriangle(mesh, triangle)]);
     for (const [a, b, face] of own) pieces.push({ ends: [a, b], faces: [face, count + i] });
@@ -142,12 +144,12 @@ function findOutline(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
   // The planes go first.
   const points = all.map((p, i) => refine(p, [...around[i]!].sort((a, b) => b - a).map(surface)));
   return connect(points, segments, (path, [face, plane]) => {
-    const { kind, point, direction, radius } = surface(face!);
+    const { kind, point, direction, radius, cone } = surface(face!);
     const { normal } = cuts[plane! - count]!;
     if (kind === "axis" && Math.abs(dot(direction, normal)) > 1 - 1e-6) {
-      const center = subtract(point, scale(direction, dot(subtract(point, path[0]!), direction)));
-      // The points on the facets of a cone are closer to the axis.
-      return makeArc(path, center, direction, radius ?? path.reduce((most, p) => Math.max(most, distance(p, center)), 0));
+      const along = dot(subtract(path[0]!, point), direction);
+      const center = subtract(point, scale(direction, -along));
+      return makeArc(path, center, direction, radius ?? cone!.radius + cone!.growth * along);
     }
     // A short piece of an ellipse looks like that of a circle.
     const edge = classify(path);
@@ -155,27 +157,35 @@ function findOutline(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
   });
 }
 
-/** Moves a point from the facets, and from the planes that are slightly too deep, to where the surfaces meet. */
+/** Moves a point from the facets to where the surfaces that they stand for meet. */
 function refine(point: Vec3, surfaces: Surface[]): Vec3 {
-  // It gets there at once unless there are cylinders.
+  // It gets there at once if all of them are flat.
   for (let k = 0; k < 8; k++) {
     const used: Vec3[] = [];
-    for (const { kind, direction, point: center, radius } of surfaces) {
-      if (kind === "other" || (kind === "axis" && radius === undefined)) continue;
-      const arm = subtract(point, center);
-      const along = dot(arm, direction);
-      const outward = radius === undefined ? arm : subtract(arm, scale(direction, along));
-      const [normal, off] = radius === undefined ? [direction, along] : [normalize(outward), Math.hypot(...outward) - radius];
+    for (const surface of surfaces) {
+      if (surface.kind === "other") continue;
+      const { off, normal } = distanceTo(surface, point);
       // Stay on the other ones.
       const way = used.reduce((d, u) => subtract(d, scale(u, dot(d, u))), normal);
       const slope = dot(way, normal);
       // They touch each other, or it is the same one again.
-      if (slope < (radius === undefined ? 1e-5 : 1e-2)) continue;
+      if (slope < (surface.kind === "plane" ? 1e-5 : 1e-2)) continue;
       point = subtract(point, scale(way, off / slope));
       used.push(normalize(way));
     }
   }
   return point;
+}
+
+/** How far the point is from the surface, which may be on either side of it, and the direction that this grows in. */
+function distanceTo({ kind, point, direction, radius, cone }: Surface, p: Vec3): { off: number; normal: Vec3 } {
+  const arm = subtract(p, point);
+  const along = dot(arm, direction);
+  if (kind === "plane") return { off: along, normal: direction };
+  const across = subtract(arm, scale(direction, along));
+  const growth = cone?.growth ?? 0;
+  const excess = Math.hypot(...across) - (radius ?? cone!.radius + growth * along);
+  return { off: excess / Math.hypot(1, growth), normal: normalize(subtract(normalize(across), scale(direction, growth))) };
 }
 
 /** The path goes between two faces, which are given in the ascending order. */

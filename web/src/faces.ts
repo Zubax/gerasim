@@ -81,7 +81,7 @@ interface Mark {
 }
 
 function updatePlanes({ source, part, planes }: Mark): void {
-  planes.splice(0, planes.length, ...cutsOf(source, part).planes.map((c) => c.plane));
+  planes.splice(0, planes.length, ...cutsOf(source, part).planes);
 }
 
 stateChanged.connect(() => marks.forEach(updatePlanes));

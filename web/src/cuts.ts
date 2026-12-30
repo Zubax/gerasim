@@ -5,7 +5,6 @@ import { Box3, BufferGeometry, Group, LineBasicMaterial, LineSegments, Matrix4, 
 import { alignDirection, alignPosition, findFaces } from "./alignment.ts";
 import { type PartSet, type Piece, type Source, allParts, massOf, hideActive, partSet, physics, piecesOf, refresh, selection, setActive, setCutsOf, structureChanged, viewer } from "./app.ts";
 import { checkpoint } from "./history.ts";
-import type { CutPlane } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { MAX_CUTS } from "./protocol.ts";
 import { activeTool, useTool } from "./tools.ts";
@@ -13,9 +12,10 @@ import { byId, el, iconButton, toast } from "./ui.ts";
 
 interface Cut {
   name: string;
-  cut: CutPlane;
+  /** What is left is on its positive side. */
+  plane: Plane;
   /** The same plane, but it leaves what the other one removes. */
-  back: CutPlane;
+  back: Plane;
   /** All of the parts, including the ones that are going to be added later, if not given. */
   parts: PartSet | null;
   enabled: boolean;
@@ -59,18 +59,18 @@ function direct({ handle, parts }: Pick<Cut, "handle" | "parts">, normal: Vector
 }
 
 setCutsOf((source, part) => {
-  const planes: CutPlane[] = [];
+  const planes: Plane[] = [];
   const outlined: Cut[] = [];
   let mask = 0;
   cuts.forEach((c, i) => {
     if (!c.enabled || (c.parts && !c.parts.get(source)?.has(part))) return;
-    planes.push(c.cut);
+    planes.push(c.plane);
     if (c.outlined) outlined.push(c);
     mask += 2 ** i;
   });
   // What several planes remove belongs to the first one of them.
   const outlines = outlined.map(({ back }, i) => {
-    const others = outlined.slice(i).map((c) => c.cut);
+    const others = outlined.slice(i).map((c) => c.plane);
     return [back, ...planes.filter((p) => !others.includes(p))];
   });
   return { planes, mask, outlines };
@@ -94,13 +94,13 @@ const controls = (["translate", "rotate"] as const).map((mode) => {
   c.addEventListener("change", () => viewer.invalidate());
   c.addEventListener("mouseDown", () => {
     faces = active ? findFaces(active.parts ?? allParts()) : [];
-    const [cancel, cut, before] = [checkpoint("look", { lasting: true }), active, active?.cut.plane.clone()];
+    const [cancel, cut, before] = [checkpoint("look", { lasting: true }), active, active?.plane.clone()];
     const finish = () => {
       c.removeEventListener("mouseUp", finish);
       if (!cut || !before) return cancel();
       updateRange(cut);
       // It may have returned to where it was.
-      const { normal, constant } = cut.cut.plane;
+      const { normal, constant } = cut.plane;
       if (normal.distanceTo(before.normal) < 1e-9 && Math.abs(constant - before.constant) < 1e-9) cancel();
     };
     c.addEventListener("mouseUp", finish);
@@ -201,16 +201,15 @@ function sizeOf(boxes: ReturnType<typeof boxesOf>): number {
   return all.isEmpty() ? 100 : all.getSize(new Vector3()).length();
 }
 
-function setPlane({ cut: { plane }, back, handle }: Cut): void {
+function setPlane({ plane, back, handle }: Cut): void {
   plane.setFromNormalAndCoplanarPoint(Z.clone().applyQuaternion(handle.quaternion), handle.position);
   plane.constant -= DEPTH;
-  back.plane.copy(plane).negate();
+  back.copy(plane).negate();
 }
 
 /** Applies the position of the handle to the plane. */
 function moved(cut: Cut): void {
   setPlane(cut);
-  cut.cut.version++;
   updateRow(cut);
   sendCuts();
   viewer.cutsMoved();
@@ -223,7 +222,7 @@ function sendCuts(): void {
   sending = true;
   requestAnimationFrame(() => {
     sending = false;
-    const planes = cuts.flatMap(({ cut: { plane } }) => [...plane.normal.toArray(), plane.constant]);
+    const planes = cuts.flatMap(({ plane }) => [...plane.normal.toArray(), plane.constant]);
     void physics.call.setCuts(new Float64Array(planes));
   });
 }
@@ -254,8 +253,7 @@ function create(name: string, normal: Vector3, point: Vector3, parts: PartSet | 
   handle.position.copy(point);
   direct({ handle, parts }, normal.clone().normalize());
   const row = el("li");
-  const make = (): CutPlane => ({ plane: new Plane(), version: 0 });
-  const cut: Cut = { name, cut: make(), back: make(), parts, enabled, outlined, row, handle };
+  const cut: Cut = { name, plane: new Plane(), back: new Plane(), parts, enabled, outlined, row, handle };
   setPlane(cut);
   cuts.push(cut);
   byId("cuts").append(row);
@@ -304,7 +302,7 @@ function buildRow(cut: Cut): void {
   const turnTo = (axis: Vector3) => {
     checkpoint("look");
     // Keep the same side; if there is no such one, remove what is in front.
-    const along = cut.cut.plane.normal.dot(axis);
+    const along = cut.plane.normal.dot(axis);
     const view = viewer.camera.getWorldDirection(new Vector3());
     const sign = (Math.abs(along) > 0.1 ? along : axis.dot(view)) < 0 ? -1 : 1;
     direct(cut, axis.clone().multiplyScalar(sign));
@@ -312,7 +310,7 @@ function buildRow(cut: Cut): void {
   };
   const flip = () => {
     checkpoint("look");
-    direct(cut, cut.cut.plane.normal.clone().negate());
+    direct(cut, cut.plane.normal.clone().negate());
     edited();
   };
   const toggle = iconButton("hide", "", "Turn on or off", () => {
@@ -336,13 +334,13 @@ function buildRow(cut: Cut): void {
     checkpoint("look");
     cut.parts = selection.size ? partSet(selection.values()) : null;
     // The axes may be different.
-    direct(cut, cut.cut.plane.normal.clone());
+    direct(cut, cut.plane.normal.clone());
     updateRow(cut);
     updateRange(cut);
     changed();
   };
   const moveTo = (value: number) => {
-    const direction = signless(cut.cut.plane.normal);
+    const direction = signless(cut.plane.normal);
     cut.handle.position.addScaledVector(direction, value - cut.handle.position.dot(direction));
     moved(cut);
     if (!activeTool() && active !== cut) activate(cut);
@@ -391,7 +389,7 @@ function updateTarget({ row, parts }: Cut): void {
 
 function updateRow(cut: Cut): void {
   updateTarget(cut);
-  const direction = signless(cut.cut.plane.normal);
+  const direction = signless(cut.plane.normal);
   const value = cut.handle.position.dot(direction);
   cut.row.querySelector<HTMLInputElement>("input[type=number]")!.valueAsNumber = Number(value.toFixed(3));
   cut.row.querySelector<HTMLInputElement>("input[type=range]")!.valueAsNumber = value;
@@ -399,7 +397,7 @@ function updateRow(cut: Cut): void {
 
 /** Lets the slider move the plane from one side of the parts to the other. */
 function updateRange(cut: Cut): void {
-  const direction = signless(cut.cut.plane.normal);
+  const direction = signless(cut.plane.normal);
   const ends = targetsOf(cut).flatMap(([id, parts]) => viewer.extents(id, direction, parts)).flat();
   if (!ends.length) return;
   const slider = cut.row.querySelector<HTMLInputElement>("input[type=range]")!;
@@ -419,7 +417,7 @@ structureChanged.connect(() => {
 });
 
 export function saveCuts(indexOf: (source: Source) => number) {
-  return cuts.map(({ name, cut: { plane }, handle, parts, enabled, outlined }) => ({
+  return cuts.map(({ name, plane, handle, parts, enabled, outlined }) => ({
     name,
     normal: plane.normal.toArray() as Vec3,
     point: handle.position.toArray() as Vec3,
