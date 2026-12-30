@@ -1,7 +1,7 @@
 //! STL files, both binary and text.
 
 use crate::geom::D3;
-use crate::mesh::{Model, Precision, Triangles};
+use crate::mesh::{Model, Precision, Triangles, stored_error};
 use glam::DMat4;
 
 /// Size of the header and of the number of triangles.
@@ -45,7 +45,7 @@ impl Stl {
             // The first three numbers are the normal, which is redundant.
             solid.add([3, 6, 9].map(|i| D3::new(number(i), number(i + 1), number(i + 2))));
         }
-        solid.noise = solid.largest() * f32::EPSILON as f64 / 2.0;
+        solid.noise = stored_error(solid.largest());
         Ok(Self { solids: vec![(String::new(), solid)], is_truncated })
     }
 
@@ -61,7 +61,7 @@ impl Stl {
             match keyword.to_ascii_lowercase().as_str() {
                 "solid" => {
                     solids.push((rest.trim().into(), Triangles::default()));
-                    precisions.push(Precision::default());
+                    precisions.push(Precision::new());
                     is_ended = false;
                 }
                 "endsolid" => is_ended = true,
@@ -69,7 +69,7 @@ impl Stl {
                 "vertex" => {
                     if solids.is_empty() {
                         solids.push(Default::default());
-                        precisions.push(Precision::default());
+                        precisions.push(Precision::new());
                     }
                     let precision = precisions.last_mut().unwrap();
                     let mut numbers = rest.split_whitespace().map(|x| precision.parse(x));
@@ -122,7 +122,10 @@ impl Stl {
             all.noise = all.noise.max(solid.noise);
         }
         let joined = Self::make_model(&[(String::new(), all)]);
-        if count_open(&joined) < count_open(&model) { joined } else { model }
+        // It must not lose anything that is separate on purpose.
+        let area = |m: &Model| m.items.iter().map(|i| i.triangles.area()).sum::<f64>();
+        let is_better = count_open(&joined) < count_open(&model) && area(&joined) > 0.9999 * area(&model);
+        if is_better { joined } else { model }
     }
 
     fn make_model(solids: &[(String, Triangles)]) -> Model {

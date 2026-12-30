@@ -650,7 +650,9 @@ struct Facet {
     relief: f32,
 }
 
-/// The facets of a thin wall must not be moved to its other side.
+/// The facets of a thin wall must not be moved to its other side. This much of its thickness may be lost.
+const MAX_RELIEF: f32 = 0.75;
+
 fn limit_relief(verts: &[V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], facets: &mut [Facet]) {
     let corners = |t: &[u32; 3]| t.map(|i| verts[i as usize]);
     let mut mesh = CollisionMesh::default();
@@ -662,14 +664,14 @@ fn limit_relief(verts: &[V3], idx: &[[u32; 3]], normals: &[V3], patch: &[u32], f
             let [a, b, c] = corners(tri);
             let direction = -normals[t];
             // The nearest surface that the ray leaves the solid through.
-            let mut thickness = 4.0 * facet.relief;
+            let mut thickness = facet.relief / MAX_RELIEF;
             mesh.cast((a + b + c) / 3.0, direction, thickness, |distance, other| {
                 if mesh.tris[other as usize].n.dot(direction) > 0.0 {
                     thickness = thickness.min(distance);
                 }
                 thickness
             });
-            facet.relief = thickness / 4.0;
+            facet.relief = thickness * MAX_RELIEF;
         }
     }
 }

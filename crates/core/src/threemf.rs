@@ -377,7 +377,7 @@ impl Reader3mf {
         let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut group = 0;
         let mut object: Option<(u32, Object, Option<u32>)> = None;
-        let mut precision = Precision::default();
+        let mut precision = Precision::new();
         let coordinate = |a: &Attributes, name: &str, precision: &mut Precision| -> Result<f64, String> {
             let value = a.get(name).and_then(|x| precision.parse(x.trim()));
             value.filter(|x| x.is_finite()).ok_or_else(|| "some of the coordinates are not valid".into())
@@ -416,7 +416,7 @@ impl Reader3mf {
                             ..Default::default()
                         };
                         object = Some((id, found, a.number("pid")));
-                        precision = Precision::default();
+                        precision = Precision::new();
                     }
                     "vertex" => {
                         if let Some((_, object, _)) = &mut object {

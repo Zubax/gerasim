@@ -42,6 +42,10 @@ impl Triangles {
         self.verts.iter().map(|v| v.abs().max_element()).fold(0.0, f64::max)
     }
 
+    pub(crate) fn area(&self) -> f64 {
+        self.tris.iter().map(|t| cross(&self.verts, *t).length() / 2.0).sum()
+    }
+
     /// Takes some of the triangles, which are given along with their colors, and the vertices that they need.
     pub(crate) fn select(verts: &[D3], noise: f64, tris: impl IntoIterator<Item = ([u32; 3], u32)>) -> Self {
         let mut out = Self { noise, ..Default::default() };
@@ -60,37 +64,49 @@ impl Triangles {
 }
 
 /// How exact the numbers in a text are.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug)]
 pub(crate) struct Precision {
     /// Most digits after the leading zeros.
     digits: usize,
     /// The largest weight of the last digit among the numbers that have this many digits. The other ones may be exact.
     unit: f64,
+    /// Digits after the point if they are the same everywhere.
+    fraction: Option<usize>,
+    count: usize,
 }
 
 impl Precision {
+    pub fn new() -> Self {
+        Self { digits: 0, unit: 0.0, fraction: None, count: 0 }
+    }
+
     pub fn parse(&mut self, text: &str) -> Option<f64> {
         let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
-        let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len() as i32);
+        let fraction = mantissa.split_once('.').map_or(0, |(_, f)| f.len());
         let digits = mantissa.bytes().filter(u8::is_ascii_digit).skip_while(|c| *c == b'0').count();
         // The whole numbers are exact.
         if digits >= self.digits && fraction > 0 {
-            let unit = 10.0_f64.powi(exponent.parse::<i32>().unwrap_or(0) - fraction);
+            let unit = 10.0_f64.powi(exponent.parse::<i32>().unwrap_or(0) - fraction as i32);
             self.unit = if digits > self.digits { unit } else { self.unit.max(unit) };
             self.digits = digits;
         }
+        self.fraction = Some(fraction).filter(|f| self.count == 0 || self.fraction == Some(*f));
+        self.count += 1;
         text.parse().ok()
     }
 
     /// Rounding error of the numbers up to the given one.
     pub fn error(&self, largest: f64) -> f64 {
-        // They have probably been stored with a single precision before.
-        let stored = largest * f32::EPSILON as f64 / 2.0;
-        // Nobody rounds the numbers more than this, so shorter ones must be exact.
-        let is_rounded = self.digits >= 6 || self.digits >= 4 && self.unit < 2.0e-3;
+        // If there are few digits, the numbers are probably exact, unless there are extra zeros in the other ones.
+        let is_rounded = self.digits >= 6 || self.fraction.is_some_and(|f| f >= 3);
         let shown = if is_rounded { self.unit / 2.0 } else { 0.0 };
-        shown.max(stored)
+        shown.max(stored_error(largest))
     }
+}
+
+/// Rounding error of the numbers up to the given one if they have been stored with a single precision.
+pub(crate) fn stored_error(largest: f64) -> f64 {
+    largest * f32::EPSILON as f64 / 2.0
 }
 
 /// The vertices are not shared between the faces.
@@ -222,13 +238,7 @@ type Side = ([u32; 2], u32, bool);
 /// solids that touch each other, and every pair has the inside of one of them in between.
 fn pair(verts: &[D3], tris: &[[u32; 3]], sides: &[Side]) -> Vec<[Side; 2]> {
     if let &[a, b] = sides {
-        // The same triangle may be there twice, and then nothing is known about the other side.
-        let sorted = |s: Side| {
-            let mut t = tris[s.1 as usize];
-            t.sort_unstable();
-            t
-        };
-        return if a.2 == b.2 && sorted(a) == sorted(b) { vec![] } else { vec![[a, b]] };
+        return vec![[a, b]];
     }
     let ([a, b], ..) = sides[0];
     let (origin, axis) = (verts[a as usize], (verts[b as usize] - verts[a as usize]).normalize_or(D3::Z));
@@ -282,29 +292,25 @@ struct Shell {
 
 /// Divides the triangles into solids; the second value tells whether it is closed.
 fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
-    let (verts, remap) = weld(all.verts.iter().copied(), WELD.max(3.0 * all.noise));
-    let mut known: HashSet<[u32; 3]> = HashSet::with_capacity(all.tris.len());
-    let mut colors = vec![];
-    let mut tris: Vec<[u32; 3]> = vec![];
+    // The numbers may be rounded much more, but then the same ones are rounded in the same way.
+    let tolerance = WELD.max(3.0 * stored_error(all.largest()));
+    let (verts, remap) = weld(all.verts.iter().copied(), tolerance);
+    let mut tris: Vec<([u32; 3], u32)> = vec![];
     for (i, t) in all.tris.iter().enumerate() {
         let mut t = t.map(|v| remap[v as usize]);
-        let [a, b, c] = t;
-        if a != b && b != c && c != a {
+        if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
             let first = (0..3).min_by_key(|&k| t[k]).unwrap();
             t.rotate_left(first);
-            known.insert(t);
-            tris.push(t);
-            colors.push(all.colors.get(i).copied().unwrap_or(0));
+            tris.push((t, all.colors.get(i).copied().unwrap_or(0)));
         }
     }
-    // Some files have everything twice. If only a few triangles are like that, there would be holes without them.
-    if known.len() * 2 == tris.len() {
-        let is_first: Vec<bool> = tris.iter().map(|t| known.remove(t)).collect();
-        let mut keep = is_first.iter();
-        tris.retain(|_| *keep.next().unwrap());
-        let mut keep = is_first.into_iter();
-        colors.retain(|_| keep.next().unwrap());
+    // Some files have everything or some of the faces twice, but some have no holes only because of this.
+    let mut known = HashSet::with_capacity(tris.len());
+    let unique: Vec<_> = tris.iter().copied().filter(|(t, _)| known.insert(*t)).collect();
+    if unique.len() < tris.len() && count_open(&unique) <= count_open(&tris) {
+        tris = unique;
     }
+    let (tris, colors): (Vec<[u32; 3]>, Vec<u32>) = tris.into_iter().unzip();
     let mut shells = find_shells(&verts, &tris, &colors, all.noise);
     let area = |s: &Shell| s.tris.iter().map(|t| cross(&verts, *t).length() / 2.0).sum::<f64>();
     let total: f64 = shells.iter().map(area).sum();
@@ -332,6 +338,17 @@ fn divide(all: &Triangles) -> Vec<(Triangles, bool)> {
         solids.push((Triangles::select(&verts, all.noise, tris), shell.closed));
     }
     solids
+}
+
+/// Number of edges that are not passed the same number of times in both directions.
+fn count_open(tris: &[([u32; 3], u32)]) -> usize {
+    let mut balance: HashMap<[u32; 2], i32> = HashMap::with_capacity(tris.len() * 2);
+    for ([a, b, c], _) in tris {
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            *balance.entry([*p.min(q), *p.max(q)]).or_default() += if p < q { 1 } else { -1 };
+        }
+    }
+    balance.values().filter(|n| **n != 0).count()
 }
 
 /// The solids that the cavities are in. They are oriented differently, but it is not known which way is right.

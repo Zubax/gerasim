@@ -201,6 +201,7 @@ const facet = (t: Vec3[]) => `facet normal 0 0 0\nouter loop\n${t.map((p) => `ve
 for (const [name, outline, height, scale, expected] of [
   ["inches", [[0, 0], [12, 0], [12, 0.125], [0.125, 0.125], [0.125, 12], [0, 12]], 4, 25.4, 195619],
   ["meters", [[0, 0], [0.1, 0], [0.1, 0.002], [0, 0.002]], 0.05, 1000, 10000],
+  ["meters far away", [[1, 0], [1.125, 0], [1.125, 0.05], [1, 0.05]], 0.0005, 1000, 3125],
 ] as [string, [number, number][], number, number, number][]) {
   const { file } = read(new TextEncoder().encode(`solid\n${prism(outline, height).map(facet).join("")}endsolid\n`));
   file.rescale(scale);
@@ -231,6 +232,13 @@ check(Math.abs(far.volumes[0]! - 201) < 0.1, `a shim far from the origin: ${far.
   for (let i = 0; i < 100 && !world.idle; i++) world.step();
   const height = world.state(cubes)[2]! + world.origin(cubes)[2]!;
   check(height > 19.9, `a cube rests on a thin wall: ${height.toFixed(3)}`);
+  const plug = add(cad.exportStl(cad.makeCylinder(59.58, 20), 0.05), 25);
+  const upright = (id: number) => new Float32Array([...world.origin(id), 0, 0, 1]);
+  world.remove_body(cubes);
+  world.add_mate("coaxial", wall, upright(wall), false, plug, upright(plug), false);
+  for (let i = 0; i < 1200 && !world.idle; i++) world.step();
+  const depth = world.state(plug)[2]! + world.origin(plug)[2]!;
+  check(depth < 0.01, `but a pin of almost the same size enters: ${depth.toFixed(3)}`);
 }
 
 /** A bar along X whose ridge is divided on one side only, so there is a triangle without an area. The other one is turned over. */
@@ -262,6 +270,9 @@ const pleated = read(stl([...box, fold, inverted([fold])[0]!, fold, inverted([fo
 check(pleated.info.items[0]!.solid && Math.abs(pleated.volumes[0]! - 1000) < 1, `a box with pleats: ${summary(pleated)}`);
 const damaged = read(stl([...prism(circle, 10).slice(1), prism(circle, 10)[1]!]));
 check(damaged.info.items[0]!.solid && Math.abs(damaged.volumes[0]! - 783) < 1, `a triangle is repeated instead of another one: ${summary(damaged)}`);
+const bottom = box.filter((t) => t.every((p) => p[2] === 0));
+const lined = read(stl([...box, ...bottom]));
+check(summary(lined) === "solid 6 plane, 1000 mm³", `a side is there twice: ${summary(lined)}`);
 // Something that is flat remains so even if it is divided into many pieces.
 const bevel = (shape: ShapeHandle, sign: number) =>
   cad.cut(shape, cad.translate(turned(cad.translate(cad.makeBox(80, 40, 10), -10, sign > 0 ? 0 : -40, 0), 1, 0, 0, (-sign * Math.PI) / 6), 0, sign > 0 ? 14 : 6, 5));
@@ -320,6 +331,8 @@ check(Math.abs(JSON.parse(tiny.file.info()).hi[0] - 0.254) < 1e-6, "the unit can
 const patches = Array.from({ length: 6 }, (_, i) => `solid side${i}\n${box.filter((t) => sideOf(t) === i).map(facet).join("")}endsolid\n`);
 const whole = read(encode(patches.join("")));
 check(summary(whole) === "solid 6 plane, 1000 mm³", `a box whose sides are separate: ${summary(whole)}`);
+const joined = read(encode([...patches, `solid sheet\n${facet([[50, 0, 0], [51, 0, 0], [50, 1, 0]])}endsolid\n`].join("")));
+check(joined.meshes.length === 7, `nothing is lost if there is a separate sheet: ${joined.meshes.length} parts`);
 const errorOf = (data: Uint8Array, isStl = true) => {
   try {
     return read(data, isStl) && "";
