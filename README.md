@@ -56,10 +56,11 @@ are split. The context menu changes the opacity of what is selected, hides or is
 fixed and removed. *Show all* shows everything that is hidden or almost transparent.
 
 *Export* saves what is selected for 3D printing: every selected body is a 3MF file, and so is everything that is
-selected inside of a body; if there are several of them, they are in a ZIP archive. The parts are oriented the way they
-are in their file rather than how they lie in the scene. Their round surfaces are made much more precise than the ones in
-the simulation, but this needs the original STEP file, so it does not work after a saved scene is opened, in which case
-the accuracy is the one that was chosen when the file was imported. Surfaces that do not enclose any volume are left out.
+selected inside of a body; if there are several of them, they are in a ZIP archive. The parts are oriented the way
+they are in their file rather than how they lie in the scene; if they come from several files, this applies to the
+first one. Their round surfaces are made much more precise than the ones in the simulation, but this needs the
+original STEP file, so it does not work after a saved scene is opened, in which case the accuracy is the one that was
+chosen when the file was imported. Surfaces that do not enclose any volume are left out.
 
 *Cut* cuts either what is selected or everything if nothing is. The plane is moved by its handle, by the slider, or by
 entering its position; it stays in the world when the parts move. The handle sticks to the directions of the axes, and to

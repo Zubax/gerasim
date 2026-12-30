@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
 import type { ItemMesh, ModelInfo } from "../src/model.ts";
 import { MeshFile, initSync } from "../src/wasm/gerasim_wasm.js";
-import { BODY, box, check, kernel, run, saveText, shot } from "./browser.ts";
+import { BODY, type Exposed, PROMPT, box, check, kernel, run, save, saveText, shot } from "./browser.ts";
 
 initSync({ module: readFileSync("src/wasm/gerasim_wasm_bg.wasm") });
 
@@ -130,5 +130,48 @@ await run(4188, async (page) => {
   const coarse = read((await download()).data);
   const notice = await page.locator(".toast", { hasText: "accurate to" }).textContent();
   check(coarse.solids[0]!.isClosed && coarse.solids[0]!.triangles < one.solids[0]!.triangles, `less accurate: ${describe(coarse)}; ${notice}`);
+
+  // Every file has the orientation of its original, even if the part has been turned before it was glued to something else.
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  for (const [k, file] of save({ slab: box([60, 60, 5], [0, 0, 0]), bar: box([30, 10, 2], [0, 0, 0]) }).entries()) {
+    await page.setInputFiles("#files", file);
+    await page.click("dialog.import button.primary:enabled", { timeout: 20000 });
+    await page.waitForFunction((n) => document.querySelectorAll("#parts li.body").length === n, k + 1, { timeout: 20000 });
+  }
+  await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 20000 });
+  await page.keyboard.press("Space");
+  const spot = await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    viewer.fit();
+    const { min, max } = viewer.boxes([...viewer.pieces.keys()].at(-1)!)[0]!;
+    const at = min.clone().lerp(max, 0.5).setZ(max.z).project(viewer.camera);
+    const area = viewer.canvas.getBoundingClientRect();
+    return [area.x + ((at.x + 1) / 2) * area.width, area.y + ((1 - at.y) / 2) * area.height] as const;
+  });
+  await page.keyboard.down("Shift");
+  await page.mouse.click(...spot);
+  await page.keyboard.up("Shift");
+  await page.waitForSelector(PROMPT, { timeout: 5000 });
+  await page.keyboard.press("Shift+KeyR");
+  await page.mouse.move(spot[0], spot[1] - 200, { steps: 10 });
+  await page.waitForTimeout(1200);
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Escape");
+  const height = await page.evaluate(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    const { min, max } = viewer.boxes([...viewer.pieces.keys()].at(-1)!)[0]!;
+    return max.z - min.z;
+  });
+  check(height > 5, `the bar has been turned: its height is ${height.toFixed(1)} mm`);
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Shift+G");
+  await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "1", null, { timeout: 5000 });
+  const glued = await download();
+  check(glued.name === "slab and 1 more.3mf" && read(glued.data).solids.length === 2, `both of them: ${glued.name}`);
+  await page.keyboard.press("Escape");
+  for (let k = 0; k < 2; k++) await row("bar").click();
+  const bar = read((await download()).data);
+  check(bar.solids[0]!.size === "30.0×10.0×2.0", `its original orientation: ${describe(bar)}`);
   check((await page.locator(".toast.error, .toast.fatal").count()) === 0, "no error messages");
 });

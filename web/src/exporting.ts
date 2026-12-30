@@ -6,6 +6,7 @@ import { type Body, type Item, type Source, bodiesOf, itemsOf, nameOf, partSet, 
 import { type Target, chooseTarget, store } from "./files.ts";
 import { getKernel } from "./importing.ts";
 import { workerError } from "./loading.ts";
+import { IDENTITY } from "./model.ts";
 import { progressToast, toast } from "./ui.ts";
 import type { ExportReply, ExportRequest, Model } from "./workers/export.ts";
 
@@ -47,15 +48,15 @@ function listModels(sources: Source[]): Model[] {
 
 function makeModel(body: Body, items: Item[], sources: Source[]): Model {
   const parts = partSet(items);
-  // The parts are oriented the same way as in their file, no matter how they lie now.
-  const origin = new Matrix4().fromArray(body.pieces[0]!.place).invert();
-  const own = partsIn(body).flatMap(({ piece: { source, place }, part }) => {
-    const { item, matrix, surface } = source.parts[part]!;
-    if (surface || !parts.get(source)?.has(part)) return [];
+  const chosen = partsIn(body).filter(({ piece: { source }, part }) => parts.get(source)?.has(part) && !source.parts[part]!.surface);
+  // The first one is oriented the same way as in its file, no matter how it lies now.
+  const origin = new Matrix4().fromArray(chosen[0]?.piece.place ?? IDENTITY).invert();
+  const own = chosen.map(({ piece: { source, place }, part }) => {
+    const { item, matrix } = source.parts[part]!;
     if (!sources.includes(source)) sources.push(source);
     const name = source.tree.find((n) => n.part === part)!.name;
     const placed = origin.clone().multiply(new Matrix4().fromArray(place)).multiply(new Matrix4().fromArray(matrix));
-    return [{ name, source: sources.indexOf(source), item, matrix: placed.toArray() }];
+    return { name, source: sources.indexOf(source), item, matrix: placed.toArray() };
   });
   const [first, ...others] = items as [Item, ...Item[]];
   const name = others.length ? `${nameOf(first)} and ${others.length} more` : nameOf(first);

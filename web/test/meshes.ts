@@ -3,7 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { OcctKernel, type ShapeHandle } from "occt-wasm";
-import { featuresOf } from "../src/features.ts";
+import { featuresOf, outlineOf } from "../src/features.ts";
 import { type ItemMesh, type ModelInfo, type Surface, type Vec3, fitSurface } from "../src/model.ts";
 import { MeshFile, World, initSync } from "../src/wasm/gerasim_wasm.js";
 import { meshOf, polygon, prism, stl, zip } from "./triangles.ts";
@@ -290,6 +290,10 @@ check(/^\d+ plane$/.test(divided), `a bar with bevels and slots: ${divided}`);
 const { edges: lines, corners } = featuresOf(read(cad.exportStl(cad.cut(cube(), hole(4)), 0.1)).meshes[0]!);
 const kinds = ["line", "arc", "curve"].map((kind) => lines.filter((e) => e.kind === kind).length);
 check(corners.length === 8 && kinds.join() === "12,2,0", `a drilled box has ${corners.length} corners, and ${kinds} edges`);
+
+// The vertices of a pointed cone are all at its base except for the apex.
+const [halfway] = outlineOf(read(cad.exportStl(cad.makeCone(5, 0, 20), 0.03)).meshes[0]!, [{ normal: [0, 0, 1], offset: -10 }], 0).edges;
+check(halfway?.kind === "arc" && Math.abs(halfway.radius - 2.5) < 1e-3, `a section of a pointed cone: ${halfway?.kind}, ⌀${2 * (halfway?.radius ?? 0)}`);
 
 const oval = (rx: number, ry: number, n: number) => polygon(n, 1).map(([x, y]): [number, number] => [x * rx, y * ry]);
 {

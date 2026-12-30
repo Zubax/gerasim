@@ -143,7 +143,7 @@ function findOutline(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
   for (const { ends, faces } of segments) for (const p of ends) for (const f of faces) around[p]!.add(f);
   // The planes go first.
   const points = all.map((p, i) => refine(p, [...around[i]!].sort((a, b) => b - a).map(surface)));
-  return connect(points, segments, (path, [face, plane]) => {
+  const describe: Classifier = (path, [face, plane]) => {
     const { kind, point, direction, radius, cone } = surface(face!);
     const { normal } = cuts[plane! - count]!;
     if (kind === "axis" && Math.abs(dot(direction, normal)) > 1 - 1e-6) {
@@ -154,7 +154,9 @@ function findOutline(mesh: ItemMesh, cuts: Cut[], depth: number): Features {
     // A short piece of an ellipse looks like that of a circle.
     const edge = classify(path);
     return edge.kind === "arc" ? { ...edge, kind: "curve" } : edge;
-  });
+  };
+  // The faces are smooth, and an ellipse may turn sharply.
+  return connect(points, segments, describe, Infinity);
 }
 
 /** Moves a point from the facets to where the surfaces that they stand for meet. */
@@ -191,7 +193,7 @@ function distanceTo({ kind, point, direction, radius, cone }: Surface, p: Vec3):
 /** The path goes between two faces, which are given in the ascending order. */
 type Classifier = (path: Vec3[], faces: number[]) => Edge;
 
-function connect(points: Vec3[], segments: Segment[], describe: Classifier = classify): Features {
+function connect(points: Vec3[], segments: Segment[], describe: Classifier = classify, cornerAngle = CORNER_ANGLE): Features {
   const around: { to: number; faces: string; segment: Segment; used: boolean[] }[][] = points.map(() => []);
   for (const segment of segments) {
     const { ends: [a, b], faces } = segment;
@@ -204,7 +206,7 @@ function connect(points: Vec3[], segments: Segment[], describe: Classifier = cla
     if (!first) return false;
     if (!second || rest.length || first.faces !== second.faces) return true;
     const [u, v] = [subtract(p, points[first.to]!), subtract(points[second.to]!, p)];
-    return angleBetween(u, v) > CORNER_ANGLE;
+    return angleBetween(u, v) > cornerAngle;
   });
   const edges: Edge[] = [];
   const follow = (start: number, next: (typeof around)[0][0]) => {

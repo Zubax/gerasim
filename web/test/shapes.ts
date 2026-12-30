@@ -316,6 +316,8 @@ for (const [name, shape, cuts, expected] of [
   ["a pipe aside from its axis", pipe, [at([1, 0, 0], 1)], "line 2.071, line 2.071, line 2.071, line 2.071, line 40, line 40, line 40, line 40; 8 corners"],
   ["a cone", cad.makeCone(10, 5, 20), [at([0, 0, 1], 8)], "⌀16 50.265; 0 corners"],
   ["a cone along its axis", cad.makeCone(10, 5, 20), [at([1, 0, 0], 0)], "line 10, line 20, line 20.616, line 20.616; 4 corners"],
+  ["a pointed cone", cad.makeCone(5, 0, 20), [at([0, 0, 1], 10)], "⌀5 15.708; 0 corners"],
+  ["a thin rod at a sharp angle", cad.translate(cad.makeCylinder(3, 40), 0, 0, -20), [at(tilt(80), 0)], "curve 71.862; 0 corners"],
   ["a countersink", cad.cut(cad.makeBox(30, 30, 10), cad.translate(cad.makeCone(3, 6, 3), 15, 15, 7)), [at([0, 0, 1], 7.6)], "⌀7.2 22.619, line 30, line 30, line 30, line 30; 4 corners"],
   ["the same, flush with its face", cad.cut(cad.makeBox(30, 30, 10), cad.translate(cad.makeCone(3, 6, 3), 15, 15, 7)), [at([0, 0, -1], -10)], "⌀12 37.699, line 30, line 30, line 30, line 30; 4 corners"],
   ["a fillet, flush with its face", softened(cad.makeBox(20, 20, 20), 2), [at([0, 0, -1], -20)], "line 16, line 16, line 16, line 16; 4 corners"],

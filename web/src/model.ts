@@ -123,10 +123,11 @@ export function fitSurface(mesh: ItemMesh, face: number): Surface {
     // If the mesh has not been made by the CAD kernel, then some of the vertices may be in the middle of a chord.
     const isCylinder = Math.abs(slope) < 1e-5 || (Math.abs(slope) < 1e-3 && radii.every((r) => radius - r < 2e-3 + 2e-5 * radius));
     if (isCylinder) return { kind: "axis", point: origin, direction, radius };
-    const heights = vertices.map((i) => dot(subtract(point(i), origin), direction));
-    const [low, high] = [heights.indexOf(Math.min(...heights)), heights.indexOf(Math.max(...heights))] as [number, number];
-    const growth = (radii[high]! - radii[low]!) / (heights[high]! - heights[low]!);
-    return { kind: "axis", point: origin, direction, cone: { radius: radii[low]! - growth * heights[low]!, growth } };
+    // The vertices may all be at the same height if there is an apex, but the normals are the same everywhere.
+    const isInside = dot(subtract(point(vertices[0]!), origin), subtract(n0, scale(direction, slope))) < 0;
+    const growth = ((isInside ? 1 : -1) * slope) / Math.sqrt(1 - slope ** 2);
+    const own = vertices.map((i, k) => radii[k]! - growth * dot(subtract(point(i), origin), direction));
+    return { kind: "axis", point: origin, direction, cone: { radius: own.reduce((most, r) => Math.max(most, r)), growth } };
   }
   return other;
 }
