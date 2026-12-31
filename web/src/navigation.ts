@@ -19,6 +19,8 @@ const UP = new Vector3(0, 0, 1);
 /** Vertical field of view, degrees, and the height of the view at the unit distance. */
 const FIELD = 40;
 const HEIGHT = 2 * Math.tan(((FIELD / 2) * Math.PI) / 180);
+/** How long it takes to turn the view, ms. */
+const TURN_TIME = 250;
 const NEAR = 0.1;
 const FAR = 20_000;
 
@@ -78,6 +80,8 @@ export class Navigation {
   /** How many times the camera has been moved. */
   moves = 0;
   private focus: { x: number; y: number; time: number; point: Vector3 } | null = null;
+  /** When the view began to turn, and the rotation from where the camera is now to where it was displayed then. */
+  private turning: { start: number; from: Quaternion } | null = null;
 
   constructor(
     private readonly canvas: HTMLElement,
@@ -177,8 +181,44 @@ export class Navigation {
     camera.updateMatrixWorld();
   }
 
+  /** What is displayed has not caught up with the camera yet. */
+  get isTurning(): boolean {
+    return this.turning !== null && performance.now() - this.turning.start < TURN_TIME;
+  }
+
+  /** The rotation from where the camera is to where it is displayed. */
+  private get lag(): Quaternion {
+    if (!this.turning || !this.isTurning) return new Quaternion();
+    const t = (performance.now() - this.turning.start) / TURN_TIME;
+    return this.turning.from.clone().slerp(new Quaternion(), t * t * (3 - 2 * t));
+  }
+
+  /**
+   * Draws a frame. If the view is turning, the camera is only on its way around the center while this is being done, so
+   * everything else can rely on it being in its final position already.
+   */
+  display(draw: () => void): void {
+    if (!this.isTurning) {
+      this.turning = null;
+      this.update();
+      return draw();
+    }
+    const { lag, center } = this;
+    const { position, quaternion } = this.camera;
+    const [p, q] = [position.clone(), quaternion.clone()];
+    position.sub(center).applyQuaternion(lag).add(center);
+    quaternion.premultiply(lag);
+    this.update();
+    draw();
+    position.copy(p);
+    quaternion.copy(q);
+    this.update();
+    this.onChange();
+  }
+
   /** Places the camera and the center of rotation, which gets to the middle of the view. */
   look(position: Vector3, center: Vector3): void {
+    this.turning = null;
     this.camera.position.copy(position);
     this.camera.lookAt(center);
     this.retreat(center, position.distanceTo(center));
@@ -194,7 +234,7 @@ export class Navigation {
 
   /**
    * Shows the right side, the front, or the top, or the opposite side, same as KiCad does. The center stays where it is in
-   * the window.
+   * the window. The view turns smoothly, see `display`.
    */
   align(axis: "x" | "y" | "z", opposite: boolean): void {
     // What is on the right, and what is at the top.
@@ -207,6 +247,8 @@ export class Navigation {
     if (opposite) right.negate();
     const { position, quaternion } = this.camera;
     const target = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(right, up, right.clone().cross(up)));
+    // The previous turn may not be complete.
+    this.turning = { from: this.lag.multiply(quaternion).multiply(target.clone().invert()), start: performance.now() };
     if (this.drag) this.drag.point = null;
     position.sub(this.center).applyQuaternion(quaternion.clone().invert()).applyQuaternion(target).add(this.center);
     quaternion.copy(target);
@@ -220,6 +262,7 @@ export class Navigation {
   }
 
   set state({ position, rotation, center, orthographic, distance }: View) {
+    this.turning = null;
     if (this.drag) this.drag.point = null;
     this.orthographic = orthographic;
     this.distance = distance;

@@ -223,19 +223,22 @@ export class Viewer {
       this.updateGhosts();
       if (!this.needsRender) return;
       this.needsRender = false;
-      if (this.needsShadows) this.updateShadows();
-      this.centerMark.position.copy(this.navigation.center);
-      this.centerMark.scale.setScalar(this.pixelSize(this.navigation.center));
-      this.navigation.update();
-      this.headlight.position.set(-0.35, 0.45, 1).applyQuaternion(this.camera.quaternion);
-      for (const piece of this.pieces.values()) {
-        piece.sections.forEach((s) => updateSection(piece, s));
-        piece.group.updateMatrix();
-        for (const { object, matrix } of piece.cut) object.matrix.multiplyMatrices(piece.group.matrix, matrix);
-      }
-      this.beforeRender.forEach((f) => f());
-      this.renderer.render(this.scene, this.camera);
+      this.navigation.display(() => this.draw());
     });
+  }
+
+  private draw(): void {
+    if (this.needsShadows) this.updateShadows();
+    this.centerMark.position.copy(this.navigation.center);
+    this.centerMark.scale.setScalar(this.pixelSize(this.navigation.center));
+    this.headlight.position.set(-0.35, 0.45, 1).applyQuaternion(this.camera.quaternion);
+    for (const piece of this.pieces.values()) {
+      piece.sections.forEach((s) => updateSection(piece, s));
+      piece.group.updateMatrix();
+      for (const { object, matrix } of piece.cut) object.matrix.multiplyMatrices(piece.group.matrix, matrix);
+    }
+    this.beforeRender.forEach((f) => f());
+    this.renderer.render(this.scene, this.camera);
   }
 
   get showGrid(): boolean {

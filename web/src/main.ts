@@ -158,8 +158,8 @@ let seenMoves = 0;
 
 /** If the camera has moved, there may be something else under the pointer. */
 function updateHover(): void {
-  const { moves } = viewer.navigation;
-  if (moves === seenMoves || !pointer || pointer.isPressed) return;
+  const { moves, isTurning } = viewer.navigation;
+  if (moves === seenMoves || isTurning || !pointer || pointer.isPressed) return;
   seenMoves = moves;
   hover(pointer.x, pointer.y);
 }

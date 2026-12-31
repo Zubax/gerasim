@@ -358,6 +358,43 @@ await run(4183, async (page, url) => {
     const shift = Math.hypot(moved[0]! - center[0]!, moved[1]! - center[1]!);
     check(axes === expected && shift < 1e-6, `the view ${key}: ${axes}, ${shift}`);
   }
+  // It turns smoothly around the center, also if another key is pressed on the way.
+  for (const keys of [["x"], ["z", "y"]]) {
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      const { camera, navigation, beforeRender } = viewer;
+      const frames: { rotation: typeof camera.quaternion; distance: number; time: number }[] = [];
+      Object.assign(window, { frames });
+      beforeRender.push(() => frames.push({ rotation: camera.quaternion.clone(), distance: camera.position.distanceTo(navigation.center), time: performance.now() }));
+    });
+    const start = await page.evaluate(() => (window as unknown as Exposed).gerasim.viewer.camera.quaternion.toArray());
+    for (const key of keys) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(keys.length > 1 ? 80 : 0);
+    }
+    await page.waitForTimeout(800);
+    const turn = await page.evaluate((start) => {
+      const { beforeRender, camera } = (window as unknown as Exposed).gerasim.viewer;
+      beforeRender.pop();
+      const { frames } = window as unknown as { frames: { rotation: typeof camera.quaternion; distance: number; time: number }[] };
+      const all = [camera.quaternion.clone().fromArray(start), ...frames.map((f) => f.rotation)];
+      const steps = all.slice(1).map((q, i) => q.angleTo(all[i]!));
+      const onTheWay = frames.filter((f) => f.rotation.angleTo(camera.quaternion) > 1e-3);
+      const distances = frames.map((f) => f.distance);
+      return {
+        largest: Math.max(...steps),
+        count: onTheWay.length,
+        time: onTheWay.length ? onTheWay.at(-1)!.time - onTheWay[0]!.time : 0,
+        rest: all.at(-1)!.angleTo(camera.quaternion),
+        spread: Math.max(...distances) - Math.min(...distances),
+      };
+    }, start);
+    // There are few frames without a graphics card.
+    const isSmooth = process.env["SOFTWARE"] ? turn.count > 0 : turn.count > 5 && turn.largest < 0.5;
+    const isRight = isSmooth && turn.time < 400 && turn.rest < 1e-6 && turn.spread < 1e-3;
+    check(isRight, `the view turns smoothly, ${keys}: ${turn.count} frames, ${Math.round(turn.time)} ms, steps up to ${turn.largest.toFixed(2)} rad, ${turn.rest}, ${turn.spread}`);
+  }
   // The keys move the view up even if it is vertical.
   for (const key of ["z", "Shift+Z"]) {
     await page.keyboard.press(key);
@@ -592,7 +629,8 @@ await run(4183, async (page, url) => {
   await page.locator("#cuts li").getByText("Z", { exact: true }).click();
   for (const key of ["x", "Shift+X", "y", "Shift+Y"]) {
     await page.keyboard.press(key);
-    await page.waitForTimeout(150);
+    // The handle is where it is displayed, and the view is still turning at first.
+    await page.waitForTimeout(400);
     const { x, y, normal } = await ring();
     const at = (radius: number, angle: number) => [x + radius * Math.cos(angle), y - radius * Math.sin(angle)] as const;
     let turnedBy = NaN;
