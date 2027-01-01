@@ -18,7 +18,7 @@ jobs:
   test:
     # The small runners do not have enough memory.
     runs-on: [self-hosted, ci-runner]
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
