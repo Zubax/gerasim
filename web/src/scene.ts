@@ -11,8 +11,10 @@ import type { View } from "./navigation.ts";
 import type { MateKind, PieceSpec, RenderMesh, SourceData } from "./protocol.ts";
 
 export const EXTENSION = ".gerasim";
-/** To be incremented with every change of the format; the older files are not supported. */
-const VERSION = 6;
+/** To be incremented with every change of the format. */
+const VERSION = 7;
+/** The oldest version that can still be opened; what is missing in it is optional. */
+const OLDEST = 6;
 
 export interface Scene {
   sources: SavedSource[];
@@ -37,12 +39,15 @@ export interface SavedSource extends Omit<SourceData, "items"> {
 }
 
 export interface SavedPiece extends PieceSpec {
+  /** See `Piece`; they are missing in older files. */
+  node?: number;
+  isGuest?: boolean;
   render: { mesh: RenderMesh; detail: boolean }[];
 }
 
 /**
  * How a body has been made of several ones: how many of its pieces, which are in the same order, come from each of them,
- * whether it was fixed, and how it had been made itself.
+ * whether it was fixed, and how it had been made itself. There may be other pieces after these.
  */
 export type Glue = { pieces: number; fixed: boolean; glue: Glue | null }[];
 
@@ -118,6 +123,6 @@ export async function decode(file: Blob): Promise<Scene> {
   };
   const { format, version, scene } = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length)), restore);
   if (format !== "gerasim") throw new Error("not a valid scene");
-  if (version !== VERSION) throw new Error("saved by an incompatible version");
+  if (version < OLDEST || version > VERSION) throw new Error("saved by an incompatible version");
   return scene;
 }

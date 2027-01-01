@@ -1,6 +1,6 @@
 // Saves scenes and opens them again.
 
-import { addBody, addSource, bodies, forgetBody, hideActive, inOrder, newTints, physics, structureChanged, viewer } from "./app.ts";
+import { addBody, addSource, bodies, findNodes, forgetBody, hideActive, inOrder, newTints, physics, structureChanged, viewer } from "./app.ts";
 import { removeCuts, restoreCuts } from "./cuts.ts";
 import { chooseTarget, store } from "./files.ts";
 import { release } from "./holding.ts";
@@ -154,9 +154,19 @@ async function restoreScene(scene: Scene): Promise<void> {
     addSource({ ...data, items: new Map(items) }, { opacity, hidden }),
   );
   const tints = newTints(ids.bodies.map((b) => b.volumes));
+  // Older files do not tell what the pieces stand for.
+  const all = scene.bodies.flatMap((b) => b.pieces);
+  const nodes = new Map(
+    files.flatMap((file, i) => {
+      const own = all.filter((p) => p.source === i && p.node === undefined);
+      const found = findNodes(file, own.map((p) => p.parts));
+      return own.map((p, k) => [p, found[k]!] as const);
+    }),
+  );
   scene.bodies.forEach(({ pieces, glue, fixed }, i) => {
     const { id, origin, volumes } = ids.bodies[i]!;
-    addBody({ id, origin, volumes, glue, fixed, tint: tints[i]!, pieces: pieces.map((p) => ({ ...p, source: files[p.source]! })) });
+    const own = pieces.map((p) => ({ ...p, source: files[p.source]!, node: p.node ?? nodes.get(p)! }));
+    addBody({ id, origin, volumes, glue, fixed, tint: tints[i]!, pieces: own });
   });
   structureChanged.emit();
   listMates(scene, ids.mates, files);

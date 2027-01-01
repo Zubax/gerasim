@@ -362,6 +362,18 @@ impl World {
         self.sim.volumes(id)
     }
 
+    /// Divides some parts of a body into groups of those that touch each other; returns the number of the group of each.
+    pub fn clusters(&self, id: u32, parts: &[u32]) -> Vec<u32> {
+        let clusters = self.sim.clusters(id, parts);
+        let index = |part: &u32| clusters.iter().position(|c| c.contains(part)).unwrap_or(0) as u32;
+        parts.iter().map(index).collect()
+    }
+
+    /// The parts of a body that are the closest to any of the given ones, except for the excluded ones.
+    pub fn closest_parts(&self, id: u32, own: &[u32], excluded: &[u32]) -> Vec<u32> {
+        self.sim.closest_parts(id, own, excluded).into_iter().map(|(part, _)| part).collect()
+    }
+
     pub fn mass(&self, id: u32) -> f64 {
         self.sim.body(id).map_or(0.0, |b| b.mass)
     }

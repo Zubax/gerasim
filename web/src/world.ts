@@ -49,7 +49,7 @@ export async function describe({ bodies: all, mates: kept, snapshot }: Moment, i
   }
   return {
     bodies: all.map(({ body, id, pieces: own, fixed }) => {
-      const pieces = body.pieces.map(({ source, parts, place }, i) => ({ source: indexOf(source), parts, place, ...own[i]! }));
+      const pieces = body.pieces.map(({ source, parts, place, node, isGuest }, i) => ({ source: indexOf(source), parts, place, node, isGuest, ...own[i]! }));
       return { pieces, glue: body.glue, fixed, state: states.get(id)! };
     }),
     mates: [...savedMates].flatMap(([id, m]) => {

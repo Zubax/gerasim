@@ -82,7 +82,7 @@ impl Tri {
     }
 
     /// The point of the triangle that is the closest to the given one.
-    fn closest(&self, p: V3) -> V3 {
+    pub(crate) fn closest(&self, p: V3) -> V3 {
         let inside =
             (0..3).all(|i| (self.v[(i + 1) % 3] - self.v[i]).cross(p - self.v[i]).dot(self.n) >= 0.0);
         if inside {

@@ -111,7 +111,7 @@ const CONTROLS: Record<string, [keys: string, action: string][]> = {
     ["H", "Hide or show"],
     ["Shift + H", "Show all"],
     ["I T", "Isolate, translucent"],
-    ["Shift + G", "Glue"],
+    ["Shift + G", "Glue, move to another body"],
     ["P", "Split, split off a part"],
     ["L", "Fix"],
   ],

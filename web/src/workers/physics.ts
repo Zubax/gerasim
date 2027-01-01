@@ -125,6 +125,25 @@ const shiftBy = ([x, y, z]: Vec3) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 
 
 const originOf = (id: number) => [...world.origin(id)] as Vec3;
 
+type NewGroup = Parameters<PhysicsApi["regroup"]>[1][number];
+
+/** Every new body is made either of several bodies as a whole or of a part of one of them. */
+function replace(sources: SolidData[], groups: NewGroup[], mates: number[][]): { id: number; places: number[][] }[] {
+  if (!groups.length) return [];
+  const places = groups.map(({ pieces, fixed }) => {
+    const from = new Set(pieces.map((p) => p.from));
+    const [first] = from;
+    // They are given in the frame of the first body, whose origin is near them, unlike that of its model.
+    const moved = pieces.map((p) => multiply(world.relation(first!, p.from), multiply(shiftBy(originOf(p.from)), p.place)));
+    pieces.forEach(({ source, parts }, i) => parts.forEach((part) => addPart(sources[source]!, part, moved[i])));
+    world.end_group(new Uint32Array(from), densitiesOf(pieces), fixed);
+    return moved;
+  });
+  const ids = [...world.regroup(new Uint32Array(mates.flat()))];
+  numBodies = Math.max(...ids) + 1;
+  return ids.map((id, i) => ({ id, places: places[i]! }));
+}
+
 const api: PhysicsApi = {
   addBodies(items, bodies, extent, tolerance, at) {
     reserve(bodies.length);
@@ -141,22 +160,43 @@ const api: PhysicsApi = {
   },
   removeBody: (id) => world.remove_body(id),
   regroup(sources, groups, mates, masks) {
-    reserve(groups.length);
-    const places = groups.map(({ pieces, fixed }) => {
-      const from = new Set(pieces.map((p) => p.from));
-      const [first] = from;
-      // They are given in the frame of the first body, whose origin is near them, unlike that of its model.
-      const moved = pieces.map((p) => multiply(world.relation(first!, p.from), multiply(shiftBy(originOf(p.from)), p.place)));
-      pieces.forEach(({ source, parts }, i) => parts.forEach((part) => addPart(sources[source]!, part, moved[i])));
-      world.end_group(new Uint32Array(from), densitiesOf(pieces), fixed);
-      return moved;
-    });
-    const ids = [...world.regroup(new Uint32Array(mates.flat()))];
-    ids.forEach((id, i) => world.set_masks(id, masks[i]!));
+    const bodiesIn = ({ pieces }: NewGroup) => [...new Set(pieces.map((p) => p.from))];
+    const isUsed = (id: number) => groups.filter((g) => bodiesIn(g).includes(id)).length > 1;
+    // If only a part of a body goes to one that is made of several ones, it is divided before that. Nothing moves in between.
+    const mixed = groups.filter((g) => bodiesIn(g).length > 1);
+    const divided = new Set(mixed.flatMap(bodiesIn).filter(isUsed));
+    const shares = groups.flatMap((g, group) => bodiesIn(g).filter((id) => divided.has(id)).map((from) => ({ g, group, from })));
+    reserve(shares.length + groups.length);
+    const made: ReturnType<typeof replace> = [];
+    // One after another, because contacts between bodies that are replaced at the same time are forgotten.
+    for (const id of divided) {
+      const own = shares.filter((s) => s.from === id);
+      const ends = mates.filter((m) => m[3] === id).map(([mate, end, group]) => [mate, end, own.findIndex((s) => s.group === group)]);
+      const isWhole = (g: NewGroup) => !mixed.includes(g);
+      const parts = own.map(({ g }) => ({ pieces: g.pieces.filter((p) => p.from === id), fixed: g.fixed && isWhole(g) }));
+      replace(sources, parts, ends).forEach((m, i) => (made[shares.indexOf(own[i]!)] = m));
+    }
+    const places = new Map(shares.flatMap(({ g, from }, i) => g.pieces.filter((p) => p.from === from).map((p, k) => [p, { from: made[i]!.id, place: made[i]!.places[k]! }])));
+    const isDone = (g: NewGroup) => !mixed.includes(g) && divided.has(g.pieces[0]!.from);
+    const left = groups.filter((g) => !isDone(g));
+    const joined = replace(
+      sources,
+      left.map((g) => ({ ...g, pieces: g.pieces.map((p) => ({ ...p, ...places.get(p) })) })),
+      mates.flatMap(([mate, end, group]) => (isDone(groups[group]!) ? [] : [[mate, end, left.indexOf(groups[group]!)]])),
+    );
+    const all = groups.map((g) => (isDone(g) ? made[shares.findIndex((s) => s.g === g)]! : joined[left.indexOf(g)]!));
+    all.forEach(({ id }, i) => world.set_masks(id, masks[i]!));
     // The contacts are displayed even if nothing moves.
     if (paused) world.refresh();
-    numBodies = Math.max(...ids) + 1;
-    return ids.map((id, i) => ({ id, origin: originOf(id), places: places[i]!, volumes: world.volumes(id) }));
+    return all.map(({ id, places }) => ({ id, origin: originOf(id), places, volumes: world.volumes(id) }));
+  },
+  closestParts(id, all) {
+    const list = new Uint32Array(all);
+    const clusters = [...world.clusters(id, list)];
+    return [...new Set(clusters)].map((cluster) => {
+      const parts = all.filter((_, i) => clusters[i] === cluster);
+      return { parts, closest: [...world.closest_parts(id, new Uint32Array(parts), list)] };
+    });
   },
   snapshot() {
     const bodies = new Map([...world.bodies()].map((id) => [id, [...world.state(id)]]));

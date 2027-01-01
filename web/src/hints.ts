@@ -1,6 +1,6 @@
 // Tells what can be done with the selection.
 
-import { openBodies, splitLabel } from "./actions.ts";
+import { isMove, openBodies, splitLabel } from "./actions.ts";
 import { bodiesOf, canDivide, partSet, selection } from "./app.ts";
 
 /** Nothing if nothing is selected; `isPicked` tells that this has been done by a click in the view, and not in the panel. */
@@ -17,7 +17,7 @@ export function describeSelection(isPicked: boolean): string {
   const hints = [
     isPicked && isOne && isGroup && "Click again: one level deeper",
     `Ctrl+click: select more ${isPart ? "parts" : "bodies"}`,
-    !isOne && "Shift+G: glue the bodies",
+    !isOne && (isMove(parts) ? "Shift+G: move the parts to the other body" : `Shift+G: glue the ${isPart ? "parts" : "bodies"}`),
     split && `P: ${split.toLowerCase()}`,
     isOne && !isPart && (body.fixed ? "L: unfix" : "Shift+click: pick up"),
   ];

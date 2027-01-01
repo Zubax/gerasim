@@ -155,6 +155,9 @@ export interface PieceSpec {
   density: number;
 }
 
+/** An end of a mate that goes to one of the new bodies. */
+export type MovedEnd = [mate: number, end: number, group: number, from: number];
+
 /** State of the world that changes with time. */
 export interface Snapshot {
   /** See `World.state`. */
@@ -204,16 +207,18 @@ export interface PhysicsApi {
   ): (BodyInfo | null)[];
   removeBody(id: number): void;
   /**
-   * Replaces bodies with others that are made of the same pieces, which stay where they are and keep moving. Every new body
-   * is made either of several bodies as a whole or of a part of one of them; `from` is their identifier. The ends of the
-   * mates are given along with the group that they go to; the others are removed. The masks are the same as in `setMasks`.
+   * Replaces bodies with others that are made of the same pieces, which stay where they are and keep moving; `from` is the
+   * body that a piece is from. The ends of the mates are given along with the group that they go to; the others are removed.
+   * The masks are the same as in `setMasks`.
    */
   regroup(
     sources: SolidData[],
     groups: { pieces: (PieceSpec & { from: number })[]; fixed: boolean }[],
-    mates: [mate: number, end: number, group: number][],
+    mates: MovedEnd[],
     masks: Uint32Array[],
   ): { id: number; origin: Vec3; places: number[][]; volumes: Float64Array }[];
+  /** Divides some parts of a body into groups that touch each other, and finds the other parts that are the closest to each. */
+  closestParts(id: number, parts: number[]): { parts: number[]; closest: number[] }[];
   snapshot(): Snapshot;
   /**
    * Puts everything that was saved in place of the given bodies and of all the mates; returns the identifiers. If it

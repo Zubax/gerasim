@@ -3,6 +3,7 @@
 pub mod contact;
 pub mod geom;
 pub mod mesh;
+mod nearest;
 pub mod pool;
 pub mod shapes;
 pub mod sim;

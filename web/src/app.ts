@@ -4,7 +4,7 @@
 import { type Look, tintOf } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { PhysicsClient } from "./physics.ts";
-import { HIDDEN, OPEN, type PickHit, type RenderMesh, type SourceData } from "./protocol.ts";
+import { HIDDEN, type MovedEnd, OPEN, type PickHit, type RenderMesh, type SourceData } from "./protocol.ts";
 import { extractParts, rangesOf } from "./render.ts";
 import type { Glue } from "./scene.ts";
 import { byId } from "./ui.ts";
@@ -33,8 +33,12 @@ export interface Piece {
   id: number;
   body: Body;
   source: Source;
-  /** The lowest node of the tree that contains all of it; the rest of this node may belong to others, see `itemsOf`. */
+  /** The node of the tree that it stands for, even if some of the parts of this node belong to others, see `homeOf`. */
   node: number;
+  /** The lowest node that contains this one and all of the parts. */
+  top: number;
+  /** It has been moved to its body from another one that the component around it belongs to. */
+  isGuest: boolean;
   parts: number[];
   render: { mesh: RenderMesh; detail: boolean }[];
   /** Column-major matrix from the model of the file to that of the body. */
@@ -47,7 +51,10 @@ export interface Piece {
 export interface Body {
   id: number;
   pieces: Piece[];
-  /** How it can be divided again; nothing if it is a single piece. */
+  /**
+   * How it can be divided again; nothing if it has not been glued of several ones. The pieces that come after these, or after
+   * the first one, have been moved here from other bodies; the guests among them stay with their neighbors if it is divided.
+   */
   glue: Glue | null;
   /** Position of the origin of the model in the frame of the body. */
   origin: Vec3;
@@ -56,7 +63,7 @@ export interface Body {
   tint: number;
 }
 
-/** A node of the tree of an imported file. */
+/** A node of the tree of an imported file. What it stands for depends on the bodies, see `ownParts`. */
 export interface Item {
   source: Source;
   node: number;
@@ -124,11 +131,99 @@ export function addSource(data: SourceData, rest: Partial<Pick<Source, "opacity"
   return source;
 }
 
+/** The parts of every node, as far as they have been needed. */
+const partsBelow = new WeakMap<Source, number[][]>();
+
 /** The parts of a node, including the removed ones. */
-export function partsOf({ source, node }: Item): number[] {
+export function partsOf({ source, node }: Item): readonly number[] {
+  const known = partsBelow.get(source) ?? [];
+  partsBelow.set(source, known);
   const { part } = source.tree[node]!;
-  if (part !== null) return [part];
-  return source.children[node]!.flatMap((child) => partsOf({ source, node: child }));
+  return (known[node] ??= part !== null ? [part] : source.children[node]!.flatMap((child) => partsOf({ source, node: child })));
+}
+
+/** What is known about the nodes until the parts get other owners. */
+interface Known {
+  owners: ReadonlySet<Piece>[];
+  /** See `homeOf`. */
+  homes: Map<number, Piece | null>;
+  /** See `piecesAt`. */
+  pieces: ReadonlySet<Piece>[];
+}
+const knownAbout = new WeakMap<Source, Known>();
+
+function knownOf(source: Source): Known {
+  const known = knownAbout.get(source) ?? { owners: [], homes: new Map(), pieces: [] };
+  knownAbout.set(source, known);
+  return known;
+}
+
+/** The pieces that the parts of a node belong to. */
+function ownersOf(item: Item): ReadonlySet<Piece> {
+  const { source, node } = item;
+  return (knownOf(source).owners[node] ??= new Set(partsOf(item).flatMap((p) => source.owners[p] ?? [])));
+}
+
+/**
+ * The piece that a node stands for: the only one that there is, or the one that stands for it or for the closest node above
+ * it, although some of the parts belong to others. Nothing if the node is a group of them.
+ */
+export function homeOf(item: Item): Piece | null {
+  const { homes } = knownOf(item.source);
+  const find = () => {
+    const all = [...ownersOf(item)];
+    if (all.length < 2) return all[0] ?? null;
+    for (const node of pathTo(item).reverse()) {
+      const own = all.filter((piece) => piece.node === node);
+      if (own.length) return own.reduce((a, b) => (b.parts.length > a.parts.length ? b : a));
+    }
+    return null;
+  };
+  const known = homes.get(item.node);
+  if (known !== undefined) return known;
+  const home = find();
+  homes.set(item.node, home);
+  return home;
+}
+
+/** Whether the piece has been moved to a body that is not there where it is from: nothing of it is below the node. */
+function isGone(piece: Piece, { source, node }: Item): boolean {
+  const [first] = piece.body.pieces as [Piece];
+  return piece.isGuest && !(first.source === source && pathTo({ source, node: first.top }).includes(node));
+}
+
+/**
+ * The pieces that a node stands for: only its own one, see `homeOf`, or all of them except for the guests of bodies that are
+ * elsewhere, unless there is nothing else.
+ */
+function piecesAt(item: Item): ReadonlySet<Piece> {
+  const find = () => {
+    const [home, all] = [homeOf(item), ownersOf(item)];
+    if (home) return new Set([home]);
+    const present = new Set([...all].filter((piece) => !isGone(piece, item)));
+    return present.size ? present : all;
+  };
+  return (knownOf(item.source).pieces[item.node] ??= find());
+}
+
+/** What a node stands for, see above. The removed parts are left out. */
+export function ownParts(item: Item): number[] {
+  const { owners } = item.source;
+  const pieces = piecesAt(item);
+  return partsOf(item).filter((p) => owners[p] && pieces.has(owners[p]));
+}
+
+/** The highest nodes that stand for the parts below the given one that satisfy the condition, and for nothing else. */
+function itemsFor(item: Item, isWanted: (part: number) => boolean): Item[] {
+  const { source, node } = item;
+  const wanted = partsOf(item).filter((p) => source.owners[p] && isWanted(p));
+  if (!wanted.length) return [];
+  const own = ownParts(item);
+  const isOwn = own.every(isWanted);
+  if (isOwn && own.length === wanted.length) return [item];
+  const rest = new Set(wanted);
+  if (isOwn) own.forEach((p) => rest.delete(p));
+  return [...(isOwn ? [item] : []), ...source.children[node]!.flatMap((child) => itemsFor({ source, node: child }, (p) => rest.has(p)))];
 }
 
 /** The nodes from the root to the given one. */
@@ -144,12 +239,13 @@ export function pathToPart(source: Source, part: number): number[] {
 }
 
 /** The lowest node that contains all of the parts. */
-function commonNode(source: Source, parts: number[]): number {
+function commonNode(source: Source, parts: readonly number[]): number {
   const paths = [parts[0]!, parts.at(-1)!].map((part) => pathToPart(source, part));
   return paths[0]!.filter((node, i) => paths[1]![i] === node).at(-1)!;
 }
 
-type NewPiece = Omit<Piece, "id" | "body" | "node">;
+/** By default, it stands for the lowest node that contains all of it. */
+type NewPiece = Omit<Piece, "id" | "body" | "node" | "top" | "isGuest"> & Partial<Pick<Piece, "node" | "isGuest">>;
 
 /** The mask is what the simulation knows about the body, see `PhysicsApi.setMasks`. */
 export function addBody(
@@ -157,10 +253,28 @@ export function addBody(
   mask?: Uint32Array<ArrayBuffer>,
 ): Body {
   const body: Body = { ...data, pieces: [] };
-  body.pieces = pieces.map((piece) => ({ ...piece, id: numPieces++, body, node: commonNode(piece.source, piece.parts) }));
+  body.pieces = pieces.map((piece) => {
+    const { source, parts } = piece;
+    const common = commonNode(source, parts);
+    const { node = common, isGuest = false } = piece;
+    return { ...piece, id: numPieces++, body, isGuest, node, top: pathTo({ source, node: common }).includes(node) ? node : common };
+  });
   partsIn(body).forEach(({ piece, part }, i) => (piece.source.volumes[part] = volumes[i]!));
   registerBody(body, mask);
   return body;
+}
+
+/** What the pieces of older scenes stand for, which do not tell. None of them has anything below a node of another one. */
+export function findNodes(source: Source, pieces: number[][]): number[] {
+  const found = pieces.map((parts, i) => ({ i, parts, node: commonNode(source, parts) }));
+  const depth = (node: number) => pathTo({ source, node }).length;
+  found.sort((a, b) => depth(a.node) - depth(b.node) || b.parts.length - a.parts.length);
+  found.forEach((piece, k) => {
+    const below = new Set(partsOf({ source, node: piece.node }));
+    const isTaken = found.slice(0, k).some((other) => other.parts.some((p) => below.has(p)));
+    if (isTaken) piece.node = commonNode(source, [piece.parts[0]!]);
+  });
+  return found.sort((a, b) => a.i - b.i).map(({ node }) => node);
 }
 
 let numPieces = 0;
@@ -168,16 +282,16 @@ let numPieces = 0;
 const sum = (numbers: Iterable<number>) => [...numbers].reduce((a, b) => a + b, 0);
 
 /**
- * Colors for new bodies consisting of parts with these volumes. The largest ones come first, because only the first colors
- * are not repeated.
+ * Colors for new bodies consisting of parts with these volumes, except for those that inherit one. The largest ones come
+ * first, because only the first colors are not repeated.
  */
-export function newTints(volumes: Iterable<number>[], inherited?: number): number[] {
+export function newTints(volumes: Iterable<number>[], inherited: (number | undefined)[] = []): number[] {
   const used = new Set([...bodies.values()].map((b) => b.tint));
   const sizes = volumes.map(sum);
-  const order = [...sizes.keys()].sort((a, b) => sizes[b]! - sizes[a]!);
-  const free = inherited === undefined ? [] : [inherited];
-  for (let tint = 0; free.length < sizes.length; tint++) if (!used.has(tint)) free.push(tint);
-  return sizes.map((_, i) => free[order.indexOf(i)]!);
+  const order = [...sizes.keys()].filter((i) => inherited[i] === undefined).sort((a, b) => sizes[b]! - sizes[a]!);
+  const free: number[] = [];
+  for (let tint = 0; free.length < order.length; tint++) if (!used.has(tint)) free.push(tint);
+  return sizes.map((_, i) => inherited[i] ?? free[order.indexOf(i)]!);
 }
 
 /** g; the parts that have been removed do not count. */
@@ -213,6 +327,7 @@ export function registerBody(body: Body, mask = new Uint32Array(partsIn(body).le
   for (const piece of body.pieces) {
     const { id, source, parts, render } = piece;
     for (const part of parts) source.owners[part] = piece;
+    knownAbout.delete(source);
     const solids = parts.flatMap((part): [number, Solid][] => {
       const { item, matrix, surface } = source.parts[part]!;
       return surface ? [] : [[part, { mesh: source.items.get(item)!, matrix: new Matrix4().fromArray(matrix) }]];
@@ -246,6 +361,10 @@ export function removeBodies(removed: Body[], prepare: () => void): Promise<void
     const present = removed.filter((b) => bodies.get(b.id) === b);
     if (!present.length) return;
     prepare();
+    // The nodes may stand for something else after this.
+    for (const [key, item] of [...selection]) {
+      if (bodiesOf(partSet([item])).every((b) => present.includes(b))) selection.delete(key);
+    }
     for (const body of present) {
       bodyDisturbed.emit(body);
       void physics.call.removeBody(body.id);
@@ -262,13 +381,13 @@ export function forgetBody(body: Body): void {
     const { id, source, parts } = piece;
     viewer.removePiece(id);
     for (const part of parts) if (source.owners[part] === piece) source.owners[part] = undefined;
+    knownAbout.delete(source);
     if (!source.owners.some(Boolean)) sources.delete(source);
   }
 }
 
 export function canDivide({ pieces, glue }: Body): boolean {
-  const [{ source, node }] = pieces as [Piece];
-  return glue !== null || source.children[node]!.length > 1;
+  return glue !== null || pieces.length > 1 || pieces[0]!.parts.length > 1;
 }
 
 /** The mates have to stay with the parts that they are attached to. */
@@ -277,8 +396,29 @@ export function setMateEnds(f: typeof mateEnds): void {
   mateEnds = f;
 }
 
+/** Some of the parts of a piece that is going to be replaced. */
+type Share = Pick<Piece, "parts" | "node" | "isGuest"> & { piece: Piece };
+
+const allOf = (piece: Piece): Share => ({ piece, parts: piece.parts, node: piece.node, isGuest: piece.isGuest });
+
+/** Whether the component around it belongs to something else than this piece. */
+function isStranger({ piece: { source }, node }: Share, main: Piece): boolean {
+  for (const above of pathTo({ source, node }).slice(0, -1).reverse()) {
+    const owner = [...ownersOf({ source, node: above })].find((piece) => piece.node === above);
+    if (owner) return owner !== main;
+  }
+  return true;
+}
+
+/** What is smaller than this may have no volume at all after it has been moved, because of the rounding, mm³. */
+const TINY = 1e-6;
+
 /** A body that is going to be made of some of the present pieces, or of parts of them. */
-type Group = Pick<Body, "glue" | "fixed"> & { pieces: { piece: Piece; parts: number[] }[] };
+interface Group extends Pick<Body, "glue" | "fixed"> {
+  pieces: Share[];
+  /** The bodies that it is fixed along with, if these are not all of those that the pieces are from. */
+  hosts?: Body[];
+}
 
 /** Which of the bodies remain fixed if this one is divided. If the user has fixed all of them together, they stay so. */
 function fixedIn(glue: Glue, fixed: boolean): boolean[] {
@@ -286,36 +426,109 @@ function fixedIn(glue: Glue, fixed: boolean): boolean[] {
   return glue.map((g) => fixed && (g.fixed || !isInherited));
 }
 
-/** What the body consists of: the bodies that it has been glued of, or the components of its only piece. */
-function divisionOf({ pieces, glue, fixed }: Body): Group[] {
-  if (glue) {
-    const own = fixedIn(glue, fixed);
-    let end = 0;
-    return glue.map((g, i) => ({
-      pieces: pieces.slice(end, (end += g.pieces)).map((piece) => ({ piece, parts: piece.parts })),
-      glue: g.glue,
-      fixed: own[i]!,
-    }));
-  }
-  const [piece] = pieces as [Piece];
-  const { source, node } = piece;
-  const components = source.children[node]!.map((child) => partsOf({ source, node: child }).filter((p) => source.owners[p] === piece));
-  return components.filter((parts) => parts.length).map((parts) => ({ pieces: [{ piece, parts }], glue: null, fixed }));
+/** The components that some pieces of the same file consist of. The first one stands for more than it has. */
+function componentsOf(pieces: [Piece, ...Piece[]]): Share[][] {
+  const [{ source }] = pieces;
+  const all = pieces.flatMap((piece) => piece.parts).sort((a, b) => a - b);
+  if (all.length < 2) return [[{ ...allOf(pieces[0]), node: commonNode(source, all) }]];
+  const components = source.children[commonNode(source, all)]!.map((child) => partsOf({ source, node: child }));
+  return components.flatMap((component) => {
+    const shares = pieces.flatMap((piece, i): Share[] => {
+      const parts = component.filter((p) => source.owners[p] === piece);
+      if (!parts.length) return [];
+      const node = commonNode(source, component);
+      // The first one stands for all of the component, even if it does not have all of it.
+      const isMain = i === 0 && pathTo({ source, node }).includes(piece.node);
+      return isMain ? [{ ...allOf(piece), parts, node }] : takeOut(piece, (p) => parts.includes(p));
+    });
+    return shares.length ? [shares] : [];
+  });
 }
 
-/** Some of the parts of a body; what is left of the bodies that it has been glued of can still be divided. */
-function sectionOf(body: Body, isIn: (source: Source, part: number) => boolean): Group {
-  const pieces = body.pieces.map((piece) => ({ piece, parts: piece.parts.filter((part) => isIn(piece.source, part)) }));
+/** Some of the parts of a piece, such that each share stands for something that there is nothing else of in the piece. */
+function takeOut(piece: Piece, isWanted: (part: number) => boolean): Share[] {
+  const { source } = piece;
+  if (piece.parts.every(isWanted)) return [allOf(piece)];
+  const items = itemsFor({ source, node: piece.top }, (p) => source.owners[p] === piece && isWanted(p));
+  return items.map(ownParts).map((parts) => ({ piece, parts, node: commonNode(source, parts), isGuest: piece.isGuest }));
+}
+
+/**
+ * What the body consists of: the bodies that it has been glued of, or the components of its first piece. What has been moved
+ * to it stays with what it is next to.
+ */
+async function divisionOf(body: Body): Promise<Group[]> {
+  const { pieces, glue } = body;
+  const [first] = pieces as [Piece];
+  const count = glue ? sum(glue.map((g) => g.pieces)) : 1;
+  const moved = pieces.slice(count);
+  const guests = glue ? moved : moved.filter((piece) => piece.isGuest);
+  const division: [Share[], Glue | null][] = [];
   let end = 0;
-  const trim = (glue: Glue | null, fixed: boolean): Glue[number] => {
-    if (!glue) return { pieces: pieces[end++]!.parts.length ? 1 : 0, fixed, glue: null };
-    const own = fixedIn(glue, fixed);
-    const left = glue.map((g, i) => trim(g.glue, own[i]!)).filter((g) => g.pieces);
-    if (left.length < 2) return left[0] ?? { pieces: 0, fixed, glue: null };
-    return { pieces: left.reduce((sum, g) => sum + g.pieces, 0), fixed: left.some((g) => g.fixed), glue: left };
+  if (glue) for (const g of glue) division.push([pieces.slice(end, (end += g.pieces)).map(allOf), g.glue]);
+  // What has been moved away and back again is a component like the others.
+  else for (const shares of componentsOf([first, ...moved.filter((piece) => !piece.isGuest)])) division.push([shares, null]);
+  // There is nothing that they could stay with.
+  if (division.length < 2) for (const piece of guests.splice(0)) division.push([[allOf(piece)], null]);
+  const parts = partsIn(body);
+  const indices = parts.flatMap(({ piece }, i) => (guests.includes(piece) ? [i] : []));
+  const clusters = indices.length ? await physics.call.closestParts(body.id, indices) : [];
+  // It might have been switched in the meantime.
+  const { fixed } = body;
+  const own = fixedIn(glue ?? [], fixed);
+  const groups = division.map(([pieces, glue], i): Group => ({ pieces, glue, fixed: own[i] ?? fixed }));
+  const owners = new Map(groups.flatMap((group) => group.pieces.flatMap((share) => share.parts.map((part) => [`${share.piece.id} ${part}`, group]))));
+  const placeOf = new Map<number, Group>();
+  for (const cluster of clusters) {
+    const size = ({ piece, part }: PickedPart) => piece.source.volumes[part]!;
+    // If there are several of them, the smallest one is the most specific.
+    const [closest] = cluster.closest.map((k) => parts[k]!).sort((a, b) => size(a) - size(b));
+    const group = (closest && owners.get(`${closest.piece.id} ${closest.part}`)) ?? groups[0]!;
+    cluster.parts.forEach((k) => placeOf.set(k, group));
+  }
+  const indexOf = new Map(parts.map(({ piece, part }, i) => [`${piece.id} ${part}`, i]));
+  for (const guest of guests) {
+    for (const group of groups) {
+      const shares = takeOut(guest, (p) => placeOf.get(indexOf.get(`${guest.id} ${p}`)!) === group);
+      const { piece } = group.pieces[0]!;
+      group.pieces.push(...shares.map((share) => ({ ...share, isGuest: isStranger(share, piece) })));
+    }
+  }
+  return groups;
+}
+
+/**
+ * Some of the parts of a body: the ones that are taken out of it, or the rest. The rest still stands for its components, and
+ * what is taken out of them is as if it had been glued together. What is left of the bodies that this one has been glued of
+ * can still be divided.
+ */
+function sectionOf(body: Body, isIn: (source: Source, part: number) => boolean, isRest: boolean): Group {
+  const shares = body.pieces.map((piece): Share[] => {
+    const { source } = piece;
+    const isWanted = (part: number) => isIn(source, part) !== isRest;
+    const parts = piece.parts.filter(isWanted);
+    if (!parts.length) return [];
+    return isRest ? [{ ...allOf(piece), parts }] : takeOut(piece, isWanted);
+  });
+  let end = 0;
+  const separate = (pieces: number, fixed: boolean): Glue[number] => {
+    const glue = Array.from({ length: pieces }, () => ({ pieces: 1, fixed, glue: null }));
+    return { pieces, fixed, glue: pieces > 1 ? glue : null };
   };
-  const { fixed, glue } = trim(body.glue, body.fixed);
-  return { pieces: pieces.filter(({ parts }) => parts.length), glue, fixed };
+  const trim = ({ pieces: count, glue, fixed }: Glue[number]): Glue[number] => {
+    const last = end + count;
+    const own = fixedIn(glue ?? [], fixed);
+    const left = (glue ?? []).map((g, i) => trim({ ...g, fixed: own[i]! })).filter((g) => g.pieces);
+    const isSame = !glue && shares[end]!.length === 1;
+    const others = shares.slice(end, last).flat().length;
+    end = last;
+    if (isSame) return { pieces: others, fixed, glue: null };
+    if (!left.length) return separate(others, fixed);
+    if (left.length === 1) return { ...left[0]!, pieces: left[0]!.pieces + others };
+    return { pieces: left.reduce((sum, g) => sum + g.pieces, others), fixed: left.some((g) => g.fixed), glue: left };
+  };
+  const { fixed, glue } = trim({ pieces: shares.length, glue: body.glue, fixed: body.fixed });
+  return { pieces: shares.flat(), glue, fixed };
 }
 
 /**
@@ -326,22 +539,45 @@ export function divide(body: Body, parts: PartSet): Promise<Body[]> {
   return inOrder(async () => {
     if (!bodies.has(body.id)) return [];
     const isIn = (source: Source, part: number) => parts.get(source)?.has(part) ?? false;
-    const rest = sectionOf(body, (...at) => !isIn(...at));
-    if (rest.pieces.length) return (await replace([body], [rest, sectionOf(body, isIn)])).slice(1);
-    const groups = divisionOf(body);
+    const rest = sectionOf(body, isIn, true);
+    if (rest.pieces.length) return (await replace([body], [rest, sectionOf(body, isIn, false)])).slice(1);
+    const groups = await divisionOf(body);
     return groups.length < 2 ? [body] : replace([body], groups);
   });
 }
 
-/** Makes one body of several ones, which stay where they are. `prepare` is called right before that. */
-export function join(parts: Body[], prepare: () => void): Promise<Body[]> {
+/**
+ * Makes one body of several ones, which stay where they are. If there are only some of the parts of a body, the rest of it is
+ * left alone. If there is only one whole body, the parts become guests in it. `prepare` is called right before that.
+ */
+export function join(parts: PartSet, prepare: () => void): Promise<Body[]> {
   return inOrder(async () => {
-    const present = parts.filter((b) => bodies.get(b.id) === b);
-    if (present.length < 2) return present;
+    const all = bodiesOf(parts);
+    if (all.length < 2) return all;
+    const isIn = (source: Source, part: number) => parts.get(source)?.has(part) ?? false;
+    const whole = all.filter((b) => isWhole(b, parts));
+    const divided = all.filter((b) => !whole.includes(b));
+    const taken = divided.map((body) => sectionOf(body, isIn, false));
+    const left = divided.map((body) => sectionOf(body, isIn, true));
+    // The simulation cannot go back after one of the bodies has been divided.
+    const volumeOf = ({ pieces }: Group) => sum(pieces.flatMap(({ piece, parts }) => parts.map((p) => piece.source.volumes[p]!)));
+    if ([...taken, ...left].some((group) => volumeOf(group) < TINY)) throw new Error("some of the parts have no volume");
     prepare();
-    const pieces = present.flatMap((b) => b.pieces).map((piece) => ({ piece, parts: piece.parts }));
-    const glue = present.map((b) => ({ pieces: b.pieces.length, fixed: b.fixed, glue: b.glue }));
-    return replace(present, [{ pieces, glue, fixed: present.some((b) => b.fixed) }]);
+    // What is moved to another body does not fix it.
+    if (whole.length) for (const group of taken) group.fixed = false;
+    if (whole.length === 1) for (const share of taken.flatMap((group) => group.pieces)) share.isGuest = isStranger(share, whole[0]!.pieces[0]!);
+    const members = [...whole.map(({ pieces, glue, fixed }): Group => ({ pieces: pieces.map(allOf), glue, fixed })), ...taken];
+    const glue = members.map((m) => ({ pieces: m.pieces.length, fixed: m.fixed, glue: m.glue }));
+    const joint: Group = {
+      pieces: members.flatMap((m) => m.pieces),
+      glue: whole.length === 1 ? whole[0]!.glue : glue,
+      fixed: members.some((m) => m.fixed),
+      ...(whole.length && { hosts: whole }),
+    };
+    const [made] = (await replace(all, [joint, ...left])) as [Body];
+    // They might have been switched in the meantime.
+    whole.forEach((body, i) => (glue[i]!.fixed = body.fixed));
+    return [made];
   });
 }
 
@@ -353,31 +589,44 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
     return { items: new Map([...items].filter(([item]) => needed.has(item))), parts, tolerance };
   });
   const isIn = (source: Source, part: number) => (g: Group) => g.pieces.some((p) => p.piece.source === source && p.parts.includes(part));
-  const mates = replaced.flatMap(mateEnds).map(({ mate, end, source, part }): [number, number, number] => [mate, end, groups.findIndex(isIn(source, part))]);
+  const mates = replaced.flatMap((body) =>
+    mateEnds(body).map(({ mate, end, source, part }): MovedEnd => [mate, end, groups.findIndex(isIn(source, part)), body.id]),
+  );
   const known = groups.map((g) => maskOf(g.pieces.flatMap(({ piece, parts }) => parts.map((part) => ({ source: piece.source, part })))));
   const specs = groups.map(({ pieces, fixed }) => ({
     pieces: pieces.map(({ piece: { body, source, place, density }, parts }) => ({ from: body.id, source: used.indexOf(source), parts, place, density })),
     fixed,
   }));
-  const fixed = replaced.map((b) => b.fixed);
+  const wasFixed = new Map(replaced.map((b) => [b, b.fixed]));
   const made = await physics.call.regroup(solids, specs, mates, known);
-  // They might have been switched in the meantime.
-  const isSwitched = replaced.some((b, i) => b.fixed !== fixed[i]);
-  // The largest one keeps its color.
-  const size = (body: Body) => sum(partsIn(body).map(({ piece, part }) => piece.source.volumes[part]!));
-  const { tint } = replaced.reduce((a, b) => (size(b) > size(a) ? b : a));
-  const tints = newTints(made.map((m) => m.volumes), tint);
+  // The largest part of every body keeps its color.
+  const sizeIn = (body: Body, { pieces }: Group) =>
+    sum(pieces.filter(({ piece }) => piece.body === body).flatMap(({ piece, parts }) => parts.map((p) => piece.source.volumes[p]!)));
+  const heirs = replaced.map((body) => {
+    const sizes = groups.map((group) => sizeIn(body, group));
+    const size = Math.max(...sizes);
+    return { group: sizes.indexOf(size), size, tint: body.tint };
+  });
+  const inherited: (number | undefined)[] = groups.map(() => undefined);
+  for (const { group, tint } of heirs.sort((a, b) => b.size - a.size)) inherited[group] ??= tint;
+  const tints = newTints(made.map((m) => m.volumes), inherited);
   const added = made.map(({ id, origin, places, volumes }, i) => {
-    const { pieces, glue: parents, fixed: wanted } = groups[i]!;
-    const isJoint = replaced.length > 1;
-    const glue = isJoint ? parents!.map((g, k) => ({ ...g, fixed: replaced[k]!.fixed })) : parents;
-    const isFixed = isSwitched ? replaced.some((b) => b.fixed) : wanted;
+    const { pieces, glue, fixed: wanted, hosts = [...new Set(pieces.map(({ piece }) => piece.body))] } = groups[i]!;
+    // They might have been switched in the meantime.
+    const isSwitched = hosts.some((b) => b.fixed !== wasFixed.get(b));
+    const isFixed = isSwitched ? hosts.some((b) => b.fixed) : wanted;
     if (isFixed !== wanted) void physics.call.setFixed(id, isFixed);
-    const own = pieces.map(({ piece: { source, density, render }, parts }, k): NewPiece => {
+    const count = glue ? sum(glue.map((g) => g.pieces)) : 1;
+    const main = pieces[0]!;
+    const own = pieces.map(({ piece: { source, density, render }, ...rest }, k): NewPiece => {
+      const { parts, node } = rest;
+      // It may have been at home in a component that is not in this body anymore.
+      const isAtHome = source === main.piece.source && pathTo({ source, node }).includes(main.node);
+      const isGuest = k >= count && (rest.isGuest || !isAtHome);
       const set = new Set(parts);
       const meshes = render.map(({ mesh, detail }) => ({ mesh: extractParts(mesh, set), detail }));
       const shown = meshes.filter((r) => r.mesh !== null) as Piece["render"];
-      return { source, parts, density, place: places[k]!, render: [...shown] };
+      return { ...rest, isGuest, source, density, place: places[k]!, render: [...shown] };
     });
     return addBody({ id, origin, volumes, glue, fixed: isFixed, tint: tints[i]!, pieces: own }, known[i]);
   });
@@ -397,23 +646,14 @@ export function keyOf({ source, node }: Item): string {
   return `${source.id}/${node}`;
 }
 
-/** What the body consists of: the highest nodes of the trees that do not contain anything else. */
+/** What the body consists of: the highest nodes of the trees that do not stand for anything else. */
 export function itemsOf({ pieces }: Body): Item[] {
-  return pieces.flatMap((piece) => {
-    const { source } = piece;
-    const find = (node: number): Item[] => {
-      const owners = new Set(partsOf({ source, node }).flatMap((p) => source.owners[p] ?? []));
-      if (!owners.has(piece)) return [];
-      return owners.size === 1 ? [{ source, node }] : source.children[node]!.flatMap(find);
-    };
-    return find(piece.node);
-  });
+  return pieces.flatMap((piece) => itemsFor({ source: piece.source, node: piece.top }, (p) => piece.source.owners[p] === piece));
 }
 
 /** The one of the above that contains the part, which has not been removed. */
 export function itemAt(source: Source, part: number): Item {
-  const path = pathToPart(source, part);
-  return itemsOf(source.owners[part]!.body).find((item) => item.source === source && path.includes(item.node))!;
+  return itemsOf(source.owners[part]!.body).find((item) => item.source === source && ownParts(item).includes(part))!;
 }
 
 export const nameOf = ({ source, node }: Item) => source.tree[node]!.name;
@@ -423,12 +663,15 @@ export function descendants({ source, node }: Item): number[] {
   return source.children[node]!.flatMap((child) => [child, ...descendants({ source, node: child })]);
 }
 
-/** The nodes from the selected one down to the given one; nothing if it is not selected on its own or within a group. */
-export function selectedAncestors({ source, node }: Item): number[] {
-  const path = pathTo({ source, node });
-  const first = path.findIndex((i) => selection.has(keyOf({ source, node: i })));
-  return first < 0 ? [] : path.slice(first);
+/** Whether all that a node stands for is also what one of those with these keys stands for. */
+export function isWithin(item: Item, keys: { has(key: string): boolean }): boolean {
+  const { source } = item;
+  const isCommon = (node: number) => node === item.node || piecesAt(item).isSubsetOf(piecesAt({ source, node }));
+  return pathTo(item).some((node) => keys.has(keyOf({ source, node })) && isCommon(node));
 }
+
+/** Whether the node is selected on its own or within a group. */
+export const isSelected = (item: Item) => isWithin(item, selection);
 
 /** A cut or a dimension that the keys apply to instead of the selected parts. */
 interface Active {
@@ -482,15 +725,18 @@ export function select(items: Item[], add = false): void {
     opened.clear();
   }
   const keys = new Set(items.map(keyOf));
-  const isGiven = ({ source, node }: Item) => pathTo({ source, node }).some((i) => keys.has(keyOf({ source, node: i })));
   for (const body of bodiesOf(partSet(items))) {
-    if (itemsOf(body).every(isGiven)) opened.delete(body);
+    if (itemsOf(body).every((item) => isWithin(item, keys))) opened.delete(body);
     else opened.add(body);
   }
   for (const item of items) {
-    if (selectedAncestors(item).length) continue;
-    for (const node of descendants(item)) selection.delete(keyOf({ source: item.source, node }));
-    selection.set(keyOf(item), item);
+    if (isSelected(item)) continue;
+    const key = keyOf(item);
+    for (const node of descendants(item)) {
+      const inner = { source: item.source, node };
+      if (selection.has(keyOf(inner)) && isWithin(inner, new Set([key]))) selection.delete(keyOf(inner));
+    }
+    selection.set(key, item);
   }
   refresh();
 }
@@ -500,28 +746,25 @@ export function select(items: Item[], add = false): void {
  * selected stay so.
  */
 export function toggle(items: Item[]): void {
-  const selected = partSet(selection.values());
+  const [selected, removed] = [partSet(selection.values()), partSet(items)];
   // Everything that is inside of it may be selected instead.
-  const isSelected = (item: Item) => partsOf(item).every((p) => !item.source.owners[p] || selected.get(item.source)?.has(p));
-  if (!items.every(isSelected)) return select(items, true);
-  for (const item of items) {
-    const { source } = item;
-    for (const node of descendants(item)) selection.delete(keyOf({ source, node }));
-    for (const node of selectedAncestors(item)) {
-      selection.delete(keyOf({ source, node }));
-      if (node !== item.node) for (const child of source.children[node]!) selection.set(keyOf({ source, node: child }), { source, node: child });
-    }
+  if (![...removed].every(([source, set]) => selected.get(source)?.isSupersetOf(set))) return select(items, true);
+  for (const [key, item] of [...selection]) {
+    const [own, others] = [new Set(ownParts(item)), removed.get(item.source) ?? new Set()];
+    if (own.isDisjointFrom(others)) continue;
+    selection.delete(key);
+    for (const left of itemsFor(item, (p) => own.has(p) && !others.has(p))) selection.set(keyOf(left), left);
   }
   select([], true);
 }
 
-/** The parts of the items that have not been removed. */
+/** What the items stand for. */
 export function partSet(items: Iterable<Item>): PartSet {
   const out = new Map<Source, Set<number>>();
   for (const item of items) {
     const { source } = item;
     const set = out.get(source) ?? new Set();
-    for (const part of partsOf(item)) if (source.owners[part]) set.add(part);
+    for (const part of ownParts(item)) set.add(part);
     if (set.size) out.set(source, set);
   }
   return out;

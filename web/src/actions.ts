@@ -189,17 +189,22 @@ export async function splitSelected(): Promise<void> {
   });
 }
 
-/** It does not matter if only something inside of the bodies is selected. */
-export const canJoin = () => bodiesOf(current()).length > 1;
+export const canJoin = (parts = current()) => bodiesOf(parts).length > 1;
 
-/** Makes one body of the selected ones. */
+/** Whether the selected parts go to the only body that is selected as a whole, and the rest of their bodies stays. */
+export const isMove = (parts = current()) => canJoin(parts) && wholeBodies(parts).length === 1;
+
+/** Makes one body of the selected ones, or of the selected parts of them. */
 export async function joinSelected(): Promise<void> {
-  const chosen = bodiesOf(current());
+  const parts = current();
+  const chosen = bodiesOf(parts);
   if (chosen.some((b) => changing.has(b))) return;
   if (!canJoin()) return void (selection.size && toast("Select several bodies to glue: Ctrl+click", "info"));
   let cancel = () => {};
   const prepare = () => (cancel = checkpoint("world", { inTask: true }));
-  await change("glue", chosen, () => cancel(), async () => [await join(chosen, prepare)]);
+  // Some of the parts may have been taken out already.
+  const isSame = () => chosen.every((b) => bodies.get(b.id) === b);
+  await change("glue", chosen, () => isSame() && cancel(), async () => [await join(parts, prepare)]);
 }
 
 /** Replaces the bodies in the selection too. */
@@ -208,11 +213,11 @@ async function change(name: string, chosen: Body[], cancel: () => void, replace:
   try {
     // What is selected in these bodies.
     const isIn = (item: Item) => bodiesOf(partSet([item])).every((b) => chosen.includes(b));
-    const keys = [...selection].filter(([, item]) => isIn(item)).map(([key]) => key);
+    const own = [...selection].filter(([, item]) => isIn(item));
     const added = (await replace()).flat();
-    // The user may have selected something else in the meantime.
-    if (keys.every((key) => selection.has(key))) {
-      keys.forEach((key) => selection.delete(key));
+    // The user may have selected something else in the meantime. Some of the nodes may not stand for anything anymore.
+    if (own.every(([key, item]) => selection.has(key) || !partSet([item]).size)) {
+      own.forEach(([key]) => selection.delete(key));
       for (const item of added.flatMap(itemsOf)) selection.set(keyOf(item), item);
     }
     refresh();

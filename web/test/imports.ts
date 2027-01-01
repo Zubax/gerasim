@@ -94,6 +94,7 @@ await run(4187, async (page, url) => {
   await shot(page, "import-meshes");
   await page.keyboard.press("m");
   await click(0, [0, 8, 10]);
+  await page.waitForSelector("#measurements li", { timeout: 5000 }).catch(() => {});
   const measured = await page.locator("#measurements li .name").allTextContents();
   check(measured.join() === "⌀ 16 mm", `the hole is measured: ${measured}`);
   await page.keyboard.press("Escape");

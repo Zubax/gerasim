@@ -78,3 +78,36 @@ export async function run(port: number, test: (page: Page, url: string) => Promi
 export async function shot(page: Page, name: string): Promise<void> {
   if (process.env["SHOTS"]) await page.screenshot({ path: `${process.env["SHOTS"]}/${name}.png` });
 }
+
+/** What the tests do with the files and the tree. */
+export function panelOf(page: Page) {
+  const bodies = () => page.locator("#part-count").textContent().then(Number);
+  const expectBodies = async (count: number, what: string) => {
+    for (let k = 0; k < 200 && (await bodies()) !== count; k++) await page.waitForTimeout(50);
+    check((await bodies()) === count, `${what}: ${await bodies()}`);
+  };
+  const load = async (file: string, split: string, count: number) => {
+    await page.setInputFiles("#files", file);
+    await page.locator("dialog.import button.primary:enabled").waitFor({ timeout: 20000 });
+    await page.locator("dialog.import").getByText(split).click();
+    await page.click("dialog.import button.primary");
+    await expectBodies(count, "imported");
+    await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 20000 });
+  };
+  /** The marks of the rows that stand for bodies or for something that they have been made of. */
+  const rows = () =>
+    page.locator(BODY).evaluateAll((all) =>
+      all
+        .map((row) => {
+          const marks = ["guest", "selected", "fixed"].filter((c) => row.classList.contains(c));
+          return [row.querySelector(".name")!.textContent, row.querySelector(".glue") ? "glued" : "", ...marks].filter(Boolean).join(" ");
+        })
+        .join(", "),
+    );
+  const expectRows = async (expected: string, what: string) => {
+    for (let k = 0; k < 40 && (await rows()) !== expected; k++) await page.waitForTimeout(50);
+    check((await rows()) === expected, `${what}: ${await rows()}`);
+  };
+  const row = (name: string) => page.locator(BODY, { has: page.locator(".name", { hasText: name }) });
+  return { load, expectBodies, expectRows, row };
+}

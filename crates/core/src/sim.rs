@@ -459,6 +459,16 @@ impl Sim {
         self.body(id).map_or(vec![], |b| b.parts.iter().map(|m| m.volume).collect())
     }
 
+    /// Divides some parts of a body into groups of those that touch each other.
+    pub fn clusters(&self, id: BodyId, parts: &[u32]) -> Vec<Vec<u32>> {
+        self.body(id).map_or(vec![], |b| b.mesh.clusters(parts))
+    }
+
+    /// The parts of a body that are the closest to any of the given ones, and the distances, mm, see `closest_parts`.
+    pub fn closest_parts(&self, id: BodyId, own: &[u32], excluded: &[u32]) -> Vec<(u32, f32)> {
+        self.body(id).map_or(vec![], |b| b.mesh.closest_parts(own, excluded))
+    }
+
     /// Density of every part, kg/m^3.
     pub fn densities(&self, id: BodyId) -> Vec<f64> {
         self.body(id).map_or(vec![], |b| b.densities.iter().map(|d| d * 1.0e6).collect())

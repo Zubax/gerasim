@@ -49,13 +49,19 @@ click again to select the component inside of it, one level deeper each time. Ct
 several parts of the body if only something inside of it is selected; a hint at the bottom tells what can be done
 next. *Glue* makes one body of the selected ones, even if they are from different files; they stay where they are,
 keep their materials, and are fixed if any of them has been. *Split* is the opposite: it takes apart what has been
-glued last, or otherwise divides a body into the components of the next level, which can be divided further. If only
-some parts of a body are selected, they become another body, and the rest of it stays in one piece. The bodies keep
-their motion, mates, and measurements in either case; a mate between parts of the same body has no effect until they
-are split. *Bodies* colors everything by the body that it belongs to, in the view and in the tree, so that it is
-obvious what is glued together and what is not. The context menu changes the opacity of what is selected, hides or
-isolates it; whole bodies can also be fixed and removed. *Show all* shows everything that is hidden or almost
-transparent.
+glued last, or otherwise divides a body into the components of the next level, which can be divided further. The
+bodies keep their motion, mates, and measurements in either case; a mate between parts of the same body has no effect
+until they are split.
+
+Files are seldom structured the way a machine moves: the screws that hold a hinge may belong to the wrong side of it.
+If only some parts of a body are selected, *Split* makes another body of them, and *Glue* moves them to the other body
+that is selected. The component that they have been taken out of stays in one piece, and its row in the tree stands
+for what is left of it; the parts are listed under the body that they have been moved to. If that one is divided, they
+stay with whatever is next to them.
+
+*Bodies* colors everything by the body that it belongs to, in the view and in the tree, so that it is obvious what is
+glued together and what is not. The context menu changes the opacity of what is selected, hides or isolates it; whole
+bodies can also be fixed and removed. *Show all* shows everything that is hidden or almost transparent.
 
 *Export* saves what is selected for 3D printing: every selected body is a 3MF file, and so is everything that is
 selected inside of a body; if there are several of them, they are in a ZIP archive. The parts are oriented the way
@@ -197,6 +203,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run inspect                                       # the same for the tree, cuts, and measurements
     npm run masses                                        # the same for the masses and the materials
     npm run glue                                          # the same for gluing and splitting
+    npm run guests                                        # the same for moving parts from one body to another
     npm run imports                                       # the same for STL and 3MF files
     npm run exports                                       # the same for the files for 3D printing
     npm run faults                                        # what the user is told if something is wrong
