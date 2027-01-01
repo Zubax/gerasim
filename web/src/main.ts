@@ -21,6 +21,7 @@ import {
   type PickedPart,
   bodies,
   hideActive,
+  isSettled,
   isTinted,
   itemAt,
   itemsOf,
@@ -450,4 +451,4 @@ export async function start(): Promise<void> {
 }
 
 // For experiments in the console of the browser, and for the tests.
-Object.assign(window, { gerasim: { viewer, physics } });
+Object.assign(window, { gerasim: { viewer, physics, isSettled } });

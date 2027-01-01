@@ -9,7 +9,7 @@ import { type Page, chromium } from "playwright-core";
 import type { Viewer } from "../src/viewer.ts";
 
 /** What the application exposes for experiments. */
-export type Exposed = { gerasim: { viewer: Viewer } };
+export type Exposed = { gerasim: { viewer: Viewer; isSettled: () => boolean } };
 
 /** Rows of the tree; the others are groups of bodies or parts of them. */
 export const BODY = "#parts li.body";

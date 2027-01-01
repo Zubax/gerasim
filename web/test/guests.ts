@@ -68,7 +68,11 @@ await run(4189, async (page) => {
   const expand = (name: string) => any(name).locator(".twisty").click();
   const open = async (name: string) => (await any(name).locator(".twisty").getAttribute("aria-expanded")) === "false" && expand(name);
   const grams = async (name: string) => Number.parseFloat((await any(name).locator(".mass").textContent())!);
-  const press = (key: string) => page.keyboard.press(key);
+  const press = async (key: string) => {
+    await page.keyboard.press(key);
+    // The next key may come too early if the browser is slow.
+    if (process.env["SOFTWARE"]) await page.waitForFunction(() => (window as unknown as Exposed).gerasim.isSettled(), null, { timeout: 30000 });
+  };
   /** What is glued to something else has to be clicked twice, because the first click selects the whole body: `name!`. */
   const pick = async (...names: string[]) => {
     await press("Escape");
