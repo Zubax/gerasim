@@ -141,6 +141,15 @@ await run(4188, async (page) => {
   }
   await page.waitForFunction(() => !document.querySelector(".toast.info"), null, { timeout: 20000 });
   await page.keyboard.press("Space");
+  // It is not where it has been anymore if it is still falling when it is clicked.
+  await page.waitForFunction(() => {
+    const { viewer } = (window as unknown as Exposed).gerasim;
+    const state = window as unknown as { lowest?: number };
+    const { z } = viewer.boxes([...viewer.pieces.keys()].at(-1)!)[0]!.min;
+    const isResting = Math.abs(z - (state.lowest ?? Infinity)) < 1e-3;
+    state.lowest = z;
+    return isResting;
+  }, null, { polling: 300, timeout: 20000 });
   const spot = await page.evaluate(() => {
     const { viewer } = (window as unknown as Exposed).gerasim;
     viewer.fit();
