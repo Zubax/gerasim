@@ -52,8 +52,10 @@ keep their materials, and are fixed if any of them has been. *Split* is the oppo
 glued last, or otherwise divides a body into the components of the next level, which can be divided further. If only
 some parts of a body are selected, they become another body, and the rest of it stays in one piece. The bodies keep
 their motion, mates, and measurements in either case; a mate between parts of the same body has no effect until they
-are split. The context menu changes the opacity of what is selected, hides or isolates it; whole bodies can also be
-fixed and removed. *Show all* shows everything that is hidden or almost transparent.
+are split. *Bodies* colors everything by the body that it belongs to, in the view and in the tree, so that it is
+obvious what is glued together and what is not. The context menu changes the opacity of what is selected, hides or
+isolates it; whole bodies can also be fixed and removed. *Show all* shows everything that is hidden or almost
+transparent.
 
 *Export* saves what is selected for 3D printing: every selected body is a 3MF file, and so is everything that is
 selected inside of a body; if there are several of them, they are in a ZIP archive. The parts are oriented the way

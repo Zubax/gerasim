@@ -1,6 +1,6 @@
 // Saves scenes and opens them again.
 
-import { addBody, addSource, bodies, forgetBody, hideActive, inOrder, physics, structureChanged, viewer } from "./app.ts";
+import { addBody, addSource, bodies, forgetBody, hideActive, inOrder, newTints, physics, structureChanged, viewer } from "./app.ts";
 import { removeCuts, restoreCuts } from "./cuts.ts";
 import { chooseTarget, store } from "./files.ts";
 import { release } from "./holding.ts";
@@ -153,9 +153,10 @@ async function restoreScene(scene: Scene): Promise<void> {
   const files = scene.sources.map(({ opacity, hidden, items, ...data }) =>
     addSource({ ...data, items: new Map(items) }, { opacity, hidden }),
   );
+  const tints = newTints(ids.bodies.map((b) => b.volumes));
   scene.bodies.forEach(({ pieces, glue, fixed }, i) => {
     const { id, origin, volumes } = ids.bodies[i]!;
-    addBody({ id, origin, volumes, glue, fixed, pieces: pieces.map((p) => ({ ...p, source: files[p.source]! })) });
+    addBody({ id, origin, volumes, glue, fixed, tint: tints[i]!, pieces: pieces.map((p) => ({ ...p, source: files[p.source]! })) });
   });
   structureChanged.emit();
   listMates(scene, ids.mates, files);

@@ -1,6 +1,6 @@
 // The switches of the toolbar that are saved along with the scene, and the results of the simulation.
 
-import { bodies, physics, viewer } from "./app.ts";
+import { bodies, physics, setTinted, viewer } from "./app.ts";
 import { icon } from "./icons.ts";
 import { byId } from "./ui.ts";
 
@@ -28,6 +28,12 @@ export function setOrthographic(value: boolean): void {
 export function setShowGrid(value: boolean): void {
   viewer.showGrid = value;
   byId("grid").ariaPressed = String(value);
+}
+
+/** It is not saved, since it only helps to see what belongs together. */
+export function setShowBodies(value: boolean): void {
+  setTinted(value);
+  byId("bodies").ariaPressed = String(value);
 }
 
 /** Returns false if there is nothing new. */

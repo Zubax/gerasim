@@ -313,6 +313,10 @@ dialog {
   color: var(--accent);
 }
 
+#parts.tinted li:is(.body, .inner) > .icon path {
+  fill: var(--tint);
+}
+
 #parts li.inner {
   color: #46525f;
 }

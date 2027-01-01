@@ -21,6 +21,7 @@ const ICONS = {
   measure: '<path d="M3 16.500L16.500 3l4.500 4.500L7.500 21zM7 12.500l2 2M10 9.500l3 3M13 6.500l2 2"/>',
   cut: '<path d="M4 8.500l8-4.500 8 4.500v8L12 21l-8-4.500z"/><path d="M12 1.500v21" stroke-dasharray="3 2.2"/><path d="M12 9.500l3-1.700M12 13.500l6-3.400M12 17.500l6-3.400"/>',
   outline: '<path d="M12 3l8 4.500v9L12 21"/><path d="M12 3L4 7.500v9L12 21M12 3v18" stroke-dasharray="2.600 2.200"/>',
+  bodies: '<rect x="3.500" y="3.500" width="10" height="10" fill="#f05656" stroke="none"/><rect x="10.500" y="10.500" width="10" height="10" fill="#37ee94" stroke="none"/><path d="M3.500 3.500h10v10h-10zM13.500 10.500h7v10h-10v-7"/>',
   edges: '<path d="M4 7.500l8-4.500 8 4.500v9L12 21l-8-4.500zM4 7.500l8 4.500 8-4.500M12 12v9"/>',
   grid: '<path d="M4 4h16v16H4zM9.300 4v16M14.700 4v16M4 9.300h16M4 14.700h16"/>',
   ortho: '<path d="M3.500 9h11.500v11.500H3.500zM9 3.500h11.500V15M3.500 9L9 3.500M15 9l5.500-5.500M15 20.500l5.500-5.500"/>',

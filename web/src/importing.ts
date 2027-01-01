@@ -1,7 +1,7 @@
 // Turns files with models into bodies.
 
 import kernelUrl from "occt-wasm/dist/occt-wasm.wasm?url";
-import { type Source, addBody, addDetails, addSource, bodies, inOrder, physics, structureChanged, viewer } from "./app.ts";
+import { type Source, addBody, addDetails, addSource, bodies, inOrder, newTints, physics, structureChanged, viewer } from "./app.ts";
 import { importDialog } from "./dialog.ts";
 import { checkpoint } from "./history.ts";
 import { loadModule, workerError } from "./loading.ts";
@@ -120,6 +120,7 @@ async function importFile(file: File, format: Format, at: [number, number]): Pro
               throw error;
             });
             source = addSource(data.source, { original: format === "step" ? file : null });
+            const tints = newTints(created.map((c) => c?.volumes ?? []));
             created.forEach((c, i) => {
               const plan = data.bodies[i]!;
               const render = plan.render.map((mesh) => ({ mesh, detail: false }));
@@ -127,7 +128,7 @@ async function importFile(file: File, format: Format, at: [number, number]): Pro
               const { id, origin, volumes, mass } = c;
               const density = (mass / volumes.reduce((sum, v) => sum + v)) * 1e6;
               const piece = { source: source!, parts: plan.parts, render, place: [...IDENTITY], density };
-              addBody({ id, origin, volumes, pieces: [piece], glue: null, fixed: false });
+              addBody({ id, origin, volumes, pieces: [piece], glue: null, fixed: false, tint: tints[i]! });
             });
             structureChanged.emit();
             return created;

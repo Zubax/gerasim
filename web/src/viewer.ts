@@ -45,7 +45,7 @@ import { slice } from "./section.ts";
 const INSET = 1e-3;
 /** If there are about this many translucent parts, those of the same piece are not sorted, because it would be slow. */
 const MAX_SORTED = 500;
-const DEFAULT_LOOK: Look = { opacity: 1, highlight: 0, cuts: [], outlines: [] };
+const DEFAULT_LOOK: Look = { opacity: 1, highlight: 0, tint: null, cuts: [], outlines: [] };
 /** The edges of the parts that affect the simulation although they are hidden. */
 const GHOST_LOOK: Look = { ...DEFAULT_LOOK, opacity: 0.35, highlight: 1 };
 /** The edges of what has been cut away; they have to be told from the grid and from the other edges. */
@@ -310,11 +310,12 @@ export class Viewer {
     // Highlighting everything is frequent and does not need new geometry.
     const parts = [...piece.boxes.keys()];
     const rest = (map: ReadonlyMap<number, Look>, part: number) => {
-      const { opacity, cuts, outlines } = map.get(part) ?? DEFAULT_LOOK;
-      return { opacity, cuts: [cuts, ...outlines] };
+      const { opacity, tint, cuts, outlines } = map.get(part) ?? DEFAULT_LOOK;
+      return { opacity, tint, cuts: [cuts, ...outlines] };
     };
     const same = (a: ReturnType<typeof rest>, b: typeof a) =>
       a.opacity === b.opacity &&
+      a.tint === b.tint &&
       a.cuts.length === b.cuts.length &&
       a.cuts.every((list, i) => list.length === b.cuts[i]!.length && list.every((c, k) => c === b.cuts[i]![k]));
     const levels = new Set(parts.flatMap((p) => [piece.styles, styles].map((s, i) => `${i}:${s.get(p)?.highlight ?? 0}`)));
@@ -422,7 +423,7 @@ export class Viewer {
     for (const part of parts) {
       const look = piece.styles.get(part) ?? DEFAULT_LOOK;
       if (look.opacity <= 0) continue;
-      const key = [sorted && look.opacity < 1 ? part : "", look.opacity, look.highlight, ...[look.cuts, ...look.outlines].map((list) => list.map((c) => this.numberOf(c)).join("+"))].join();
+      const key = [sorted && look.opacity < 1 ? part : "", look.opacity, look.highlight, look.tint, ...[look.cuts, ...look.outlines].map((list) => list.map((c) => this.numberOf(c)).join("+"))].join();
       const entry = looks.get(key);
       if (entry) entry.parts.add(part);
       else looks.set(key, { look, parts: new Set([part]) });

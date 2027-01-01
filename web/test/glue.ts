@@ -341,6 +341,63 @@ await run(4186, async (page) => {
   const whole = await total();
   await page.keyboard.press("Escape");
   check(!(await page.isVisible("#prompt")), "no hints if nothing is selected");
+
+  // Every body may have a color of its own. The numbers tell which of the parts look the same.
+  const colors = async () => {
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(250);
+    const spots = await page.evaluate((parts) => {
+      const { viewer } = (window as unknown as Exposed).gerasim;
+      const area = viewer.canvas.getBoundingClientRect();
+      return parts.map((part) => {
+        const [bounds] = [...viewer.pieces.keys()].flatMap((id) => viewer.boxes(id, new Set([part])));
+        // The bolt has a gap in the middle.
+        const { x, y } = bounds!.getCenter(bounds!.min.clone()).setY(bounds!.min.y + 5).setZ(bounds!.max.z).project(viewer.camera);
+        return [area.x + ((x + 1) / 2) * area.width, area.y + ((1 - y) / 2) * area.height] as const;
+      });
+    }, [PANEL, LEAF, TABLE, BASE, BOLT]);
+    const image = (await page.screenshot()).toString("base64");
+    const found = await page.evaluate(async ({ image, spots }) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob());
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      return spots.map(([x, y]) => [...context.getImageData(x, y, 1, 1).data.slice(0, 3)]);
+    }, { image, spots });
+    const isSame = (a: number[], b: number[]) => a.every((x, k) => Math.abs(x - b[k]!) < 20);
+    return found.map((c) => found.findIndex((other) => isSame(c, other))).join("");
+  };
+  const tints = () => page.locator("#parts.tinted li.body").evaluateAll((all) => all.map((row) => (row as HTMLElement).style.getPropertyValue("--tint")));
+  const expectColors = async (expected: string, what: string) => {
+    const found = await colors();
+    check(found === expected, `${what}: ${found}`);
+  };
+  await page.keyboard.press("b");
+  await expectColors("00000", "one body has one color");
+  const [first] = await tints();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("p");
+  await expectBodies(2, "divided");
+  await page.keyboard.press("Escape");
+  await expectColors("00222", "the lid and the frame");
+  await shot(page, "bodies");
+  check((await tints()).length === 2 && (await tints())[1] === first, `the larger one keeps the color: ${first}, ${await tints()}`);
+  await row("frame").click();
+  await page.keyboard.press("p");
+  await expectBodies(4, "divided again");
+  await page.keyboard.press("Escape");
+  await expectColors("00234", "the parts of the frame too");
+  check(new Set(await tints()).size === 4, `the same colors are in the list: ${await tints()}`);
+  await row("lid").click();
+  await row("base").click({ modifiers: ["Control"] });
+  await page.keyboard.press("Shift+G");
+  await expectBodies(3, "glued");
+  await page.keyboard.press("Escape");
+  await expectColors("00204", "the lid and the base are glued");
+  await page.click("#bodies");
+  check((await tints()).length === 0 && (await page.getAttribute("#bodies", "aria-pressed")) === "false", "their own colors are back");
+  for (let k = 0; k < 3; k++) await page.keyboard.press("Control+z");
+  await expectBodies(1, "undone");
+
   for (const [name, isLast] of [["assembly", false], ["lid", false], ["leaf", true]] as const) {
     await click(LEAF);
     check((await chosen()) === name, `one level deeper: ${await chosen()}`);

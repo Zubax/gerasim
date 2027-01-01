@@ -24,6 +24,7 @@ import {
   descendants,
   selectedAncestors,
   bodies,
+  isTinted,
   itemAt,
   itemsOf,
   keyOf,
@@ -39,6 +40,7 @@ import {
   sources,
   stateChanged,
   structureChanged,
+  tintOfBody,
   toggle,
 } from "./app.ts";
 import { icon } from "./icons.ts";
@@ -51,6 +53,8 @@ interface Row {
   node: HTMLLIElement;
   /** Unless this is a group of them or a part of one, see `itemsOf`. */
   body: Body | undefined;
+  /** The same for a part of one. */
+  owner: Body | undefined;
   mass: HTMLElement | undefined;
   eye: HTMLButtonElement;
 }
@@ -79,7 +83,7 @@ function build(): void {
   const contents = [...bodies.values()].map((body) => ({ body, items: itemsOf(body) }));
   const glued = contents.filter(({ items }) => items.length > 1);
   const homes = new Map(contents.flatMap((c) => c.items.map((item) => [keyOf(item), c])));
-  const visit = (item: Item, level: number, inside: boolean) => {
+  const visit = (item: Item, level: number, outer?: Body) => {
     const { source, node } = item;
     if (!partSet([item]).size) return;
     const key = keyOf(item);
@@ -94,7 +98,7 @@ function build(): void {
     };
     const eye = iconButton("hide", "", "Hide or show (H)", () => toggleVisible(partSet([item])));
     eye.className = "eye";
-    const kind = body ? "body" : inside ? "inner" : "group";
+    const kind = body ? "body" : outer ? "inner" : "group";
     const name = nameOf(item);
     const mass = body && el("span", { className: "mass" });
     const others = namesOf(items.slice(0, MAX_NAMES + 2).filter((i) => keyOf(i) !== key));
@@ -123,11 +127,12 @@ function build(): void {
       if (!selection.has(key)) select(wholeOf(item, body));
       openMenu(e.clientX, e.clientY);
     };
-    rows.set(key, { item, node: row, body, mass, eye });
+    const owner = body ?? outer;
+    rows.set(key, { item, node: row, body, owner, mass, eye });
     nodes.push(row);
-    if (expanded.has(key)) for (const child of children) visit({ source, node: child }, level + 1, inside || body !== undefined);
+    if (expanded.has(key)) for (const child of children) visit({ source, node: child }, level + 1, owner);
   };
-  for (const source of sources) visit({ source, node: 0 }, 0, false);
+  for (const source of sources) visit({ source, node: 0 }, 0);
   list.replaceChildren(...nodes);
   byId("part-count").textContent = bodies.size ? String(bodies.size) : "";
   byId("empty").hidden = bodies.size > 0;
@@ -171,7 +176,8 @@ function click(key: string, e: MouseEvent): void {
 
 /** Updates the rows without replacing them. */
 function update(): void {
-  for (const [key, { item, node, body, mass, eye }] of rows) {
+  list.classList.toggle("tinted", isTinted);
+  for (const [key, { item, node, body, owner, mass, eye }] of rows) {
     const opacity = opacityOf(partSet([item]));
     const isSelected = selection.has(key);
     node.classList.toggle("selected", isSelected);
@@ -179,6 +185,8 @@ function update(): void {
     node.classList.toggle("off", opacity === 0);
     node.classList.toggle("fixed", body?.fixed ?? false);
     eye.ariaPressed = String(opacity === 0);
+    const tint = owner && tintOfBody(owner);
+    if (tint != null) node.style.setProperty("--tint", `#${tint.toString(16).padStart(6, "0")}`);
     if (mass) mass.textContent = formatMass(massOf({ source: item.source, parts: partsOf(item) }));
   }
   updateProperties();

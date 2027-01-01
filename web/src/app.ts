@@ -1,7 +1,7 @@
 // What the application is working with: the view, the simulation, and the imported files that are divided into bodies.
 // The tools and the panels are built on top of this and get notified about the changes.
 
-import type { Look } from "./materials.ts";
+import { type Look, tintOf } from "./materials.ts";
 import type { Vec3 } from "./model.ts";
 import { PhysicsClient } from "./physics.ts";
 import { HIDDEN, OPEN, type PickHit, type RenderMesh, type SourceData } from "./protocol.ts";
@@ -52,6 +52,8 @@ export interface Body {
   /** Position of the origin of the model in the frame of the body. */
   origin: Vec3;
   fixed: boolean;
+  /** Number of its color, see `setTinted`. */
+  tint: number;
 }
 
 /** A node of the tree of an imported file. */
@@ -162,6 +164,21 @@ export function addBody(
 }
 
 let numPieces = 0;
+
+const sum = (numbers: Iterable<number>) => [...numbers].reduce((a, b) => a + b, 0);
+
+/**
+ * Colors for new bodies consisting of parts with these volumes. The largest ones come first, because only the first colors
+ * are not repeated.
+ */
+export function newTints(volumes: Iterable<number>[], inherited?: number): number[] {
+  const used = new Set([...bodies.values()].map((b) => b.tint));
+  const sizes = volumes.map(sum);
+  const order = [...sizes.keys()].sort((a, b) => sizes[b]! - sizes[a]!);
+  const free = inherited === undefined ? [] : [inherited];
+  for (let tint = 0; free.length < sizes.length; tint++) if (!used.has(tint)) free.push(tint);
+  return sizes.map((_, i) => free[order.indexOf(i)]!);
+}
 
 /** g; the parts that have been removed do not count. */
 export function massOf({ source, parts }: Pick<Piece, "source" | "parts">): number {
@@ -346,6 +363,10 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
   const made = await physics.call.regroup(solids, specs, mates, known);
   // They might have been switched in the meantime.
   const isSwitched = replaced.some((b, i) => b.fixed !== fixed[i]);
+  // The largest one keeps its color.
+  const size = (body: Body) => sum(partsIn(body).map(({ piece, part }) => piece.source.volumes[part]!));
+  const { tint } = replaced.reduce((a, b) => (size(b) > size(a) ? b : a));
+  const tints = newTints(made.map((m) => m.volumes), tint);
   const added = made.map(({ id, origin, places, volumes }, i) => {
     const { pieces, glue: parents, fixed: wanted } = groups[i]!;
     const isJoint = replaced.length > 1;
@@ -358,7 +379,7 @@ async function replace(replaced: Body[], groups: Group[]): Promise<Body[]> {
       const shown = meshes.filter((r) => r.mesh !== null) as Piece["render"];
       return { source, parts, density, place: places[k]!, render: [...shown] };
     });
-    return addBody({ id, origin, volumes, glue, fixed: isFixed, pieces: own }, known[i]);
+    return addBody({ id, origin, volumes, glue, fixed: isFixed, tint: tints[i]!, pieces: own }, known[i]);
   });
   replaced.forEach(forgetBody);
   structureChanged.emit();
@@ -523,6 +544,18 @@ export function setHeld(body: Body | null): void {
 
 // ------------------------------------------------------------------------------------------------- look
 
+/** Whether all parts of a body have the same color instead of their own ones, and the bodies have different ones. */
+export let isTinted = false;
+
+export function setTinted(value: boolean): void {
+  isTinted = value;
+  refresh();
+}
+
+export function tintOfBody({ tint }: Body): number | null {
+  return isTinted ? tintOf(tint) : null;
+}
+
 /** Zero if the part is not visible. */
 export function opacityAt({ opacity, hidden }: Source, part: number): number {
   return hidden[part] ? 0 : opacity[part]!;
@@ -603,7 +636,7 @@ function restyle(body: Body, selected = partSet(selection.values())): void {
     const look = (part: number): Look => {
       const highlight = body === heldBody ? 0.09 : own?.has(part) ? 0.05 : 0;
       const { planes, outlines } = cutsOf(source, part);
-      return { opacity: opacityAt(source, part), highlight, cuts: planes, outlines };
+      return { opacity: opacityAt(source, part), highlight, tint: tintOfBody(body), cuts: planes, outlines };
     };
     viewer.setStyles(id, new Map(parts.map((part) => [part, look(part)])));
   }

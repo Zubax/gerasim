@@ -21,6 +21,7 @@ import {
   type PickedPart,
   bodies,
   hideActive,
+  isTinted,
   itemAt,
   itemsOf,
   numSelections,
@@ -46,7 +47,7 @@ import { showConflicts, toggleMating } from "./mating.ts";
 import { clickDimension, isOverDimension, toggleMeasuring } from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
 import { type Ray, wheelRotation } from "./navigation.ts";
-import { isPaused, setOrthographic, setPaused, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
+import { isPaused, setOrthographic, setPaused, setShowBodies, setShowEdges, setShowGrid, updatePoses } from "./playback.ts";
 import { openScene, saveScene, sceneReady } from "./saving.ts";
 import { EXTENSION } from "./scene.ts";
 import { activeTool, useTool } from "./tools.ts";
@@ -107,6 +108,7 @@ const COMMANDS = {
   cut: () => afterClicks(addCut),
   pause: togglePause,
   contacts: toggleContacts,
+  bodies: () => setShowBodies(!isTinted),
   edges: () => setShowEdges(!viewer.showEdges),
   grid: () => setShowGrid(!viewer.showGrid),
   ortho: () => setOrthographic(!viewer.navigation.orthographic),
@@ -310,6 +312,7 @@ function setUpKeyboard(): void {
       KeyN: toggleContacts,
       KeyO: COMMANDS.ortho,
       KeyG: e.shiftKey ? COMMANDS.glue : isHolding() ? toggleGrip : COMMANDS.grid,
+      KeyB: COMMANDS.bodies,
       KeyE: COMMANDS.edges,
       KeyF: COMMANDS.fit,
       KeyX: align("x"),

@@ -99,6 +99,7 @@ const CONTROLS: Record<string, [keys: string, action: string][]> = {
     ["Shift + X Y Z", "Left, back, bottom"],
     ["O", "Orthographic"],
     ["F", "Fit"],
+    ["B", "Color the bodies"],
     ["E G", "Edges, grid"],
     ["W A S D", "Move"],
   ],
