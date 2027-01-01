@@ -54,7 +54,13 @@ jobs:
         run: npm run shapes && npm run meshes
         working-directory: web
       - name: Application in the browser
-        run: npm run e2e && npm run inspect && npm run masses && npm run glue && npm run guests && npm run imports && npm run exports && npm run faults
+        # All of them are run even if one fails, because it takes long to try again.
+        run: |
+          failed=""
+          for test in e2e inspect masses glue guests imports exports faults; do
+            npm run $test || failed="$failed $test"
+          done
+          [ -z "$failed" ] || { echo "Failed:$failed"; exit 1; }
         working-directory: web
         env:
           SOFTWARE: 1

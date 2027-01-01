@@ -390,9 +390,9 @@ await run(4183, async (page, url) => {
         spread: Math.max(...distances) - Math.min(...distances),
       };
     }, start);
-    // There are few frames without a graphics card.
-    const isSmooth = process.env["SOFTWARE"] ? turn.count > 0 : turn.count > 5 && turn.largest < 0.5;
-    const isRight = isSmooth && turn.time < 400 && turn.rest < 1e-6 && turn.spread < 1e-3;
+    // There are few frames without a graphics card, and a single one may take longer than all of this.
+    const isSmooth = process.env["SOFTWARE"] ? turn.count > 0 : turn.count > 5 && turn.largest < 0.5 && turn.time < 400;
+    const isRight = isSmooth && turn.rest < 1e-6 && turn.spread < 1e-3;
     check(isRight, `the view turns smoothly, ${keys}: ${turn.count} frames, ${Math.round(turn.time)} ms, steps up to ${turn.largest.toFixed(2)} rad, ${turn.rest}, ${turn.spread}`);
   }
   // The keys move the view up even if it is vertical.
