@@ -3097,3 +3097,69 @@ fn friction_is_steady() {
     let turns = speeds.windows(2).filter(|w| w[0] * w[1] < 0.0 && w[0].abs() > 1.0e-3).count();
     assert!(turns < 3, "{speeds:.4?}");
 }
+
+/// Nearly all of the features of two dense shapes are on the way of each other if they are fast, and there may be billions
+/// of such pairs. Only the closest ones are considered then, and the shapes still do not get through each other.
+#[test]
+fn dense_shapes_in_fast_motion() {
+    let start = std::time::Instant::now();
+    let mut sim = Sim::default();
+    let drum = || vec![cylinder(20.0, 0.0, 40.0, 5000)];
+    let resting = sim.add_body(drum(), PLASTIC, D3::ZERO).unwrap();
+    sim.set_fixed(resting, true);
+    let id = sim.add_body(drum(), PLASTIC, D3::new(0.0, 0.0, 60.0)).unwrap();
+    let state = sim.state(id).unwrap();
+    let (velocity, spin) = (D3::Z * -4400.0, D3::new(0.0, 0.0, 90.0));
+    sim.set_state(id, State { velocity, spin, last: (velocity, spin), ..state });
+    run(&mut sim, 0.1);
+    let height = position(&sim, id).z;
+    assert!(height > 59.9, "it has come to {height:.1} mm");
+    let elapsed = start.elapsed().as_secs_f32();
+    assert!(elapsed < 20.0, "{elapsed:.1} s");
+}
+
+/// Disks that are made of thousands of slivers are next to each other, but what bears the load are the blocks.
+#[test]
+fn dense_shapes_at_rest() {
+    let mut sim = Sim::default();
+    let stand = |height: f32| {
+        let disk = translated(cylinder(10.0, 0.0, height, 5000), V3::new(30.0, 0.0, 0.0));
+        vec![cuboid(V3::new(-15.0, -15.0, 0.0), V3::new(15.0, 15.0, 10.0)), disk]
+    };
+    let lower = sim.add_body(stand(9.9), PLASTIC, D3::ZERO).unwrap();
+    sim.set_fixed(lower, true);
+    let upper = sim.add_body(stand(10.0), PLASTIC, D3::new(0.0, 0.0, 10.0)).unwrap();
+    let height = position(&sim, upper).z;
+    run(&mut sim, 0.05);
+    let sunk = height - position(&sim, upper).z;
+    assert!(sunk < 0.02, "it has sunk by {sunk:.3} mm");
+}
+
+/// There is no second chance to find the contact if the disks are this thin.
+#[test]
+fn thin_dense_disks_do_not_merge() {
+    let mut sim = Sim::default();
+    let disk = || vec![cylinder(10.0, 0.0, 0.05, 3400)];
+    let lower = sim.add_body(disk(), PLASTIC, D3::new(0.0, 0.0, 50.0)).unwrap();
+    sim.set_fixed(lower, true);
+    let upper = sim.add_body(disk(), PLASTIC, D3::new(0.0, 0.0, 130.05)).unwrap();
+    run(&mut sim, 1.0);
+    let height = position(&sim, upper).z - position(&sim, lower).z;
+    assert!(height > 0.045, "{height:.3} mm above the other one");
+}
+
+/// The fast motion is along the disks, and the slow one across them must not be neglected because of it.
+#[test]
+fn thin_spinning_disks_do_not_merge() {
+    let mut sim = Sim::default();
+    let disk = || vec![cylinder(200.0, 0.0, 0.05, 650)];
+    let lower = sim.add_body(disk(), PLASTIC, D3::new(0.0, 0.0, 49.95)).unwrap();
+    sim.set_fixed(lower, true);
+    let upper = sim.add_body(disk(), PLASTIC, D3::new(0.0, 0.0, 50.19)).unwrap();
+    let (velocity, spin) = (D3::Z * -950.0, D3::Z * 90.0);
+    let state = sim.state(upper).unwrap();
+    sim.set_state(upper, State { velocity, spin, last: (velocity, spin), ..state });
+    run(&mut sim, 1.0);
+    let height = position(&sim, upper).z - position(&sim, lower).z;
+    assert!(height > 0.045, "{height:.3} mm above the other one");
+}

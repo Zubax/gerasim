@@ -55,6 +55,17 @@ const MAX_FORESIGHT: f32 = 0.25;
 const MAX_TURN: f32 = 0.03;
 /// How often to check if the shapes that used to overlap have been separated, steps.
 const RECHECK_PERIOD: u32 = 60;
+/// The shapes do not really move by much more than this during a step, mm, unless they are spinning. If the solver asks for it,
+/// because they have been placed inside of each other for instance, nearly all of their features may be on the way, which takes
+/// more time and memory than there is. So there are limits to the number of pairs of features that are found there, and to the
+/// pairs of triangles that are looked at for them.
+const MODEST_MOTION: f32 = 3.0;
+const FEW_NEIGHBORS: usize = 1_000_000;
+const LITTLE_WORK: usize = 100_000_000;
+/// How many pairs of features may be found on the rest of the way, which needs half a gigabyte.
+const MAX_NEIGHBORS: usize = 30_000_000;
+/// If there are more of them, they are not kept for the next step unless they are likely to be still valid.
+const MANY_NEIGHBORS: usize = 100_000;
 
 /// Transform from the frame of the second shape to that of the first one.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -212,14 +223,20 @@ impl Reach {
 }
 
 impl Neighbors {
+    fn len(&self) -> usize {
+        self.corners1.len() + self.corners2.len() + self.edges.len()
+    }
+
+    /// Returns false if there are too many of them, in which case some are missing.
     fn find(
         &mut self,
         m1: &CollisionMesh,
         m2: &CollisionMesh,
         pose: &Pose,
         (reach, turn): (Reach, f32),
+        (most, most_work): (usize, usize),
         stack: &mut Vec<(u32, u32)>,
-    ) {
+    ) -> bool {
         (self.anchor, self.reach, self.turn) = (Some(*pose), reach, turn);
         self.corners1.clear();
         self.corners2.clear();
@@ -235,7 +252,13 @@ impl Neighbors {
         let (shift, slack) = ((ahead - behind) * 0.5, (ahead + behind) * 0.5);
         let has_features = |t: &Tri| t.own_v != [NONE; 3] || t.own_e != [NONE; 3];
         let supports = |cone: &[V3], n: V3| cone.iter().all(|d| d.dot(n) >= -turn);
+        let mut work = 0;
+        let mut is_complete = true;
         descend(m1, m2, stack, |a, b| {
+            is_complete &= work <= most_work && self.len() <= most;
+            if !is_complete {
+                return false;
+            }
             let d = rot * b.center + pose.translation + shift - a.center;
             if (d.abs() - (a.half + abs * b.half + slack)).max_element() > 0.0
                 || ((inv * d).abs() - (b.half + abs_inv * (a.half + slack))).max_element() > 0.0
@@ -245,6 +268,7 @@ impl Neighbors {
             if a.count == 0 || b.count == 0 {
                 return true;
             }
+            work += (a.count * b.count) as usize;
             let (lo, hi) = (a.center - a.half - ahead, a.center + a.half + behind);
             for (i2, t2) in (b.first..).zip(m2.leaf(b)) {
                 let v2 = t2.v.map(|v| rot * v + pose.translation);
@@ -302,6 +326,7 @@ impl Neighbors {
         self.corners1.sort_unstable();
         self.corners2.sort_unstable();
         self.edges.sort_unstable();
+        is_complete
     }
 }
 
@@ -498,8 +523,23 @@ impl Query<'_> {
         if !is_valid {
             let foresight = (FORESIGHT * motion).clamp(MIN_FORESIGHT, MAX_FORESIGHT);
             let foresight = if motion > MAX_FORESIGHT { 0.0 } else { foresight };
-            let limits = (Reach { lo, hi, slack: pad + foresight }, self.tolerance + MAX_TURN);
-            neighbors.find(m1, m2, pos12, limits, &mut self.ws.stack);
+            let turn = self.tolerance + MAX_TURN;
+            // Where the shapes are and where they have been is always considered, because they would sink into each other
+            // otherwise. Where they may get is only a guess, and whatever is missed is found at the next step.
+            let limits = [
+                (f32::INFINITY, FEW_NEIGHBORS, LITTLE_WORK),
+                (MODEST_MOTION, MAX_NEIGHBORS, usize::MAX),
+                (0.0, usize::MAX, usize::MAX),
+            ];
+            for &(most, most_found, most_work) in &limits[usize::from(motion <= MODEST_MOTION)..] {
+                // A slow approach is not neglected because of a fast motion across it.
+                let (ahead, behind) = (next.0.max(V3::splat(-most)), next.1.min(V3::splat(most)));
+                let (lo, hi) = (past.0.min(ahead), past.1.max(behind));
+                let reach = Reach { lo: lo.min(V3::ZERO), hi: hi.max(V3::ZERO), slack: pad + foresight };
+                if neighbors.find(m1, m2, pos12, (reach, turn), (most_found, most_work), &mut self.ws.stack) {
+                    break;
+                }
+            }
         }
 
         let rot = Mat3::from_quat(pos12.rotation);
@@ -638,7 +678,9 @@ impl Query<'_> {
                 }
             }
         }
-        self.ws.neighbors = neighbors;
+        if motion <= MAX_FORESIGHT || neighbors.len() <= MANY_NEIGHBORS {
+            self.ws.neighbors = neighbors;
+        }
         self.resolve_ambiguity(pos12, m1, m2);
     }
 
@@ -961,9 +1003,8 @@ fn edge_edge(e1: &Edge, e2: &Edge, tolerance: f32) -> Option<(V3, V3, f32, f32)>
 impl Pair {
     /// How much work it takes to find the contacts, the number of the features that have to be looked at.
     pub fn complexity(&self) -> usize {
-        let Neighbors { corners1, corners2, edges, .. } = &self.neighbors;
         // Nothing is known about it yet.
-        if self.neighbors.anchor.is_none() { 1000 } else { corners1.len() + corners2.len() + edges.len() }
+        if self.neighbors.anchor.is_none() { 1000 } else { self.neighbors.len() }
     }
 
     /// Points, normals, and distances of the contacts at the beginning of the last step, which are needed to
