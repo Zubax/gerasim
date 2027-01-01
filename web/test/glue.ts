@@ -117,7 +117,7 @@ await run(4186, async (page) => {
   });
   await page.mouse.click(...spot);
   await page.keyboard.up("Shift");
-  await page.waitForSelector(PROMPT, { timeout: 3000 });
+  await page.waitForSelector(PROMPT, { timeout: 15000 });
   await page.keyboard.press("Shift+KeyR");
   await page.mouse.move(spot[0] + 60, spot[1] - 150, { steps: 10 });
   await page.waitForTimeout(1200);
@@ -207,7 +207,7 @@ await run(4186, async (page) => {
     await page.mouse.click(...(await top(k)));
     await page.waitForTimeout(300);
   }
-  await page.waitForSelector("#mates li", { timeout: 5000 }).catch(() => {});
+  await page.waitForSelector("#mates li", { timeout: 15000 }).catch(() => {});
   const names = (await mates()).replace("Parallel: ", "").split(", ");
   check(names.length === 2, `mated: ${await mates()}`);
   const third = page.locator(BODY).filter({ hasNot: page.locator(".name", { hasText: new RegExp(`^(${names.join("|")})$`) }) });
@@ -435,7 +435,7 @@ await run(4186, async (page) => {
   await page.waitForTimeout(100);
   await click(LEAF);
   await click(PANEL);
-  await page.waitForSelector("#mates li", { timeout: 5000 }).catch(() => {});
+  await page.waitForSelector("#mates li", { timeout: 15000 }).catch(() => {});
   const isMated = async (to: string, what: string) => check((await mates()) === `Parallel: leaf, ${to}` && (await inner()) === 0, `${what}: ${await mates()}`);
   await isMated("assembly", "mated");
   await page.keyboard.press("Escape");

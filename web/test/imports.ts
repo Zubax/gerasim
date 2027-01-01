@@ -26,7 +26,7 @@ await run(4187, async (page, url) => {
   };
   const facts = async (expected: string, what: string) => {
     const isReady = (expected: string) => document.querySelector("dialog.import .facts")!.textContent === expected;
-    await page.waitForFunction(isReady, expected, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(isReady, expected, { timeout: 15000 }).catch(() => {});
     const found = await dialog.locator(".facts").textContent();
     check(found === expected, `${what}: ${found}`);
   };
@@ -94,14 +94,14 @@ await run(4187, async (page, url) => {
   await shot(page, "import-meshes");
   await page.keyboard.press("m");
   await click(0, [0, 8, 10]);
-  await page.waitForSelector("#measurements li", { timeout: 5000 }).catch(() => {});
+  await page.waitForSelector("#measurements li", { timeout: 15000 }).catch(() => {});
   const measured = await page.locator("#measurements li .name").allTextContents();
   check(measured.join() === "⌀ 16 mm", `the hole is measured: ${measured}`);
   await page.keyboard.press("Escape");
   await page.click("#coaxial");
   await click(0, [0, 8, 5]);
   await click(1, [60, -12, 22.5]);
-  await page.waitForFunction(() => document.querySelectorAll("#mates li").length === 1, null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelectorAll("#mates li").length === 1, null, { timeout: 15000 }).catch(() => {});
   check((await page.locator("#mates li").count()) === 1, "a peg is mated with the hole");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Space");

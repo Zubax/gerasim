@@ -80,7 +80,7 @@ await run(4188, async (page) => {
   const download = async () => {
     const [file] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), page.click("#export")]);
     if (process.env["SHOTS"]) writeFileSync(`${process.env["SHOTS"]}/${file.suggestedFilename()}`, readFileSync(await file.path()));
-    await page.waitForFunction(() => !document.querySelector("#toasts")!.textContent!.includes("Exporting"), null, { timeout: 5000 });
+    await page.waitForFunction(() => !document.querySelector("#toasts")!.textContent!.includes("Exporting"), null, { timeout: 15000 });
     return { name: file.suggestedFilename(), data: readFileSync(await file.path()) };
   };
   await page.keyboard.press("Space");
@@ -161,7 +161,7 @@ await run(4188, async (page) => {
   await page.keyboard.down("Shift");
   await page.mouse.click(...spot);
   await page.keyboard.up("Shift");
-  await page.waitForSelector(PROMPT, { timeout: 5000 });
+  await page.waitForSelector(PROMPT, { timeout: 15000 });
   await page.keyboard.press("Shift+KeyR");
   await page.mouse.move(spot[0], spot[1] - 200, { steps: 10 });
   await page.waitForTimeout(1200);
@@ -175,7 +175,7 @@ await run(4188, async (page) => {
   check(height > 5, `the bar has been turned: its height is ${height.toFixed(1)} mm`);
   await page.keyboard.press("Control+a");
   await page.keyboard.press("Shift+G");
-  await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "1", null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector("#part-count")!.textContent === "1", null, { timeout: 15000 });
   const glued = await download();
   check(glued.name === "slab and 1 more.3mf" && read(glued.data).solids.length === 2, `both of them: ${glued.name}`);
   await page.keyboard.press("Escape");

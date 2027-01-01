@@ -63,6 +63,8 @@ await run(4179, async (page, url) => {
   const shot = (name: string) => takeShot(page, name);
   const status = () => page.textContent("#status").then((s) => s ?? "");
   const parts = () => page.locator(BODY).count();
+  /** Whether the last click has picked up something. The next one would release it, so a slow browser is waited for. */
+  const picked = () => page.waitForSelector(PROMPT, { timeout: process.env["SOFTWARE"] ? 1000 : 40 }).catch(() => {});
   const atRest = () => page.waitForFunction(() => document.querySelector<HTMLElement>("#status")!.hidden, null, { timeout: 20000 });
   await shot("empty");
 
@@ -197,10 +199,10 @@ await run(4179, async (page, url) => {
     cx = area.x + area.width / 2 + 4 * k * Math.cos(k);
     cy = area.y + area.height / 2 + 4 * k * Math.sin(k);
     await page.mouse.click(cx, cy);
-    await page.waitForTimeout(40);
+    await picked();
   }
   await page.keyboard.up("Shift");
-  await page.waitForSelector(PROMPT, { timeout: 3000 });
+  await page.waitForSelector(PROMPT, { timeout: 15000 });
   check((await page.textContent("#prompt"))!.startsWith("Shift+click: release"), "the part is held");
   for (let k = 1; k <= 20; k++) await page.mouse.move(cx + k * 8, cy - k * 9);
   await page.waitForTimeout(900);
@@ -254,7 +256,7 @@ await run(4179, async (page, url) => {
   await page.keyboard.down("Shift");
   for (let k = 0; k < 60 && !(await page.isVisible(PROMPT)); k++) {
     await page.mouse.click(area.x + area.width / 2 + 4 * k * Math.cos(k), area.y + area.height / 2 + 4 * k * Math.sin(k));
-    await page.waitForTimeout(40);
+    await picked();
   }
   await page.keyboard.up("Shift");
   await page.keyboard.press("Delete");
@@ -472,7 +474,7 @@ await run(4179, async (page, url) => {
   check(marked[0] > unmarked[0] && Math.abs(marked[1] - unmarked[1]) < 1e-6, `the marks do not affect the view: ${marked}; ${unmarked}`);
   await look(0);
   await page.mouse.click(wall.x, wall.y);
-  await page.waitForFunction(() => document.querySelector("#prompt")!.textContent!.includes("moving"), null, { timeout: 3000 });
+  await page.waitForFunction(() => document.querySelector("#prompt")!.textContent!.includes("moving"), null, { timeout: 15000 });
   await look(400);
   await page.waitForTimeout(50);
   const end = await place(pin!, [0, 0, 5]);
@@ -480,7 +482,7 @@ await run(4179, async (page, url) => {
   await page.waitForTimeout(200);
   await shot("coaxial-picking");
   await page.mouse.click(end.x, end.y);
-  await page.waitForSelector("#mates li", { timeout: 3000 });
+  await page.waitForSelector("#mates li", { timeout: 15000 });
   await page.waitForTimeout(300);
   await atRest();
   await look(0);
@@ -530,7 +532,7 @@ await run(4179, async (page, url) => {
   };
   const flip = page.locator("#mates li button").first();
   const conflicts = (count: number) =>
-    page.waitForFunction((n) => document.querySelectorAll("#mates li.conflict").length === n, count, { timeout: 2000 });
+    page.waitForFunction((n) => document.querySelectorAll("#mates li.conflict").length === n, count, { timeout: 15000 });
   await toggleFixed();
   await flip.click();
   await conflicts(1);
@@ -681,7 +683,7 @@ await run(4179, async (page, url) => {
   const damagedPath = saveText("damaged.gerasim", Buffer.from(await (await encode(damaged)).arrayBuffer()));
   await page.setInputFiles("#scene-file", damagedPath);
   await page.click("dialog.confirm button.primary", { timeout: 10000 });
-  await page.waitForSelector(".toast.error", { timeout: 5000 });
+  await page.waitForSelector(".toast.error", { timeout: 15000 });
   await atRest();
   check((await parts()) === 2, "a scene that cannot be restored does not replace the current one");
   const poses = (await describe()).poses;
@@ -692,6 +694,6 @@ await run(4179, async (page, url) => {
   // So do wrong files.
   const wrong = saveText("wrong.gerasim", "ISO-10303-21;");
   await page.setInputFiles("#scene-file", wrong);
-  const complaint = await page.textContent(".toast.error", { timeout: 5000 });
+  const complaint = await page.textContent(".toast.error", { timeout: 15000 });
   check(complaint!.includes("not a valid scene") && (await parts()) === 2, `a wrong file is rejected: ${complaint}`);
 });

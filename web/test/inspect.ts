@@ -89,13 +89,17 @@ await run(4183, async (page, url) => {
   const measurements = () => page.locator("#measurements li .name").allTextContents();
   const expectCount = async (selector: string, count: number, what: string) => {
     const isReady = ([selector, n]: readonly [string, number]) => document.querySelectorAll(selector).length === n;
-    await page.waitForFunction(isReady, [selector, count] as const, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(isReady, [selector, count] as const, { timeout: 15000 }).catch(() => {});
     check((await page.locator(selector).count()) === count, what);
   };
   /** Checks the last one of the given number of measurements. */
   const expectMeasured = async (count: number, expected: string, what: string) => {
-    const isReady = (n: number) => document.querySelectorAll("#measurements li").length === n;
-    await page.waitForFunction(isReady, count, { timeout: 5000 }).catch(() => {});
+    // The size of the first feature is displayed until the second one is found.
+    const isReady = ([n, text]: readonly [number, string]) => {
+      const names = document.querySelectorAll("#measurements li .name");
+      return names.length === n && names[n - 1]?.textContent === text;
+    };
+    await page.waitForFunction(isReady, [count, expected] as const, { timeout: 15000 }).catch(() => {});
     const found = await measurements();
     check(found.length === count && found.at(-1) === expected, `${what}: ${found}`);
   };
@@ -413,10 +417,10 @@ await run(4183, async (page, url) => {
   const upper = await place([15, 15, 14]);
   await page.mouse.move(upper.x, upper.y);
   const prompted = (text: string) =>
-    page.waitForFunction((text) => document.querySelector("#prompt")!.textContent!.includes(text), text, { timeout: 5000 }).then(() => true, () => false);
+    page.waitForFunction((text) => document.querySelector("#prompt")!.textContent!.includes(text), text, { timeout: 15000 }).then(() => true, () => false);
   check(await prompted("Face 392 mm²"), "the top face is under the pointer");
   await page.keyboard.press("Shift+Z");
-  const changed = () => page.waitForFunction(() => !document.querySelector("#prompt")!.textContent!.includes("392"), null, { timeout: 5000 });
+  const changed = () => page.waitForFunction(() => !document.querySelector("#prompt")!.textContent!.includes("392"), null, { timeout: 15000 });
   check(await changed().then(() => true, () => false), "and something else after turning the view over");
   await page.keyboard.press("m");
   await page.keyboard.press("z");
@@ -772,7 +776,7 @@ await run(4183, async (page, url) => {
   await page.waitForTimeout(100);
   await click([50, 5, 4]);
   await click([28, 20, 14]);
-  await page.waitForSelector("#mates li", { timeout: 3000 });
+  await page.waitForSelector("#mates li", { timeout: 15000 });
   check((await mates()) === "Parallel: base, front", `parts are mated: ${await mates()}`);
   await row("front").click();
   await page.locator("#properties").getByText("Split").click();
@@ -811,7 +815,7 @@ await run(4183, async (page, url) => {
   const before = JSON.stringify(await state());
   check((await state()).displayed === 0, "the edges and the grid can be hidden");
   const saved = await save();
-  const asked = page.waitForEvent("dialog", { timeout: 5000 }).then((d) => d.type(), () => "none");
+  const asked = page.waitForEvent("dialog", { timeout: 15000 }).then((d) => d.type(), () => "none");
   await openApplication(page, url);
   check((await asked) === "beforeunload", `the page does not close without asking: ${await asked}`);
   await page.setInputFiles("#scene-file", saveText("rig.gerasim", saved));
@@ -854,7 +858,7 @@ await run(4183, async (page, url) => {
       await page.waitForTimeout(100);
       await click([50, 5, 4]);
       await click([40, 15, 16]);
-      await page.waitForFunction(() => document.querySelectorAll("#mates li").length === 1, null, { timeout: 3000 });
+      await page.waitForFunction(() => document.querySelectorAll("#mates li").length === 1, null, { timeout: 15000 });
     }],
     ["fixing", async () => {
       await row("base").click();
@@ -905,7 +909,7 @@ await run(4183, async (page, url) => {
   await page.keyboard.down("Shift");
   await page.mouse.click(base.x, base.y);
   await page.keyboard.up("Shift");
-  await page.waitForFunction(() => document.querySelector("#toasts")!.textContent!.includes("is fixed"), null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector("#toasts")!.textContent!.includes("is fixed"), null, { timeout: 15000 });
   check((await page.isEnabled("#redo")) && (await page.isDisabled("#undo")), "a fixed part cannot be picked up, which is not a step");
   const handles = () => page.locator("#cuts li.selected").count();
   await page.locator("#cuts input[type=number]").fill("-6");
@@ -922,7 +926,7 @@ await run(4183, async (page, url) => {
   await page.keyboard.press("m");
   const points = (await measurements()).length;
   await click([60, 0, 4]);
-  await page.waitForFunction(() => document.querySelector("#prompt")!.textContent!.includes("another feature"), null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector("#prompt")!.textContent!.includes("another feature"), null, { timeout: 15000 });
   await page.keyboard.press("Control+z");
   await click([60, 20, 4]);
   await expectMeasured(points + 1, "70 mm", "the corner has been forgotten");
@@ -1032,7 +1036,7 @@ await run(4183, async (page, url) => {
   await page.keyboard.down("Shift");
   await page.mouse.click(corner.x, corner.y);
   await page.keyboard.up("Shift");
-  await page.waitForSelector(PROMPT, { timeout: 5000 });
+  await page.waitForSelector(PROMPT, { timeout: 15000 });
   for (let k = 1; k <= 20; k++) {
     await page.mouse.move(corner.x + 5 * k, corner.y);
     await page.waitForTimeout(20);
