@@ -1261,9 +1261,15 @@ fn relationship_placement(
         *scales.entry(context).or_insert_with(|| length_unit(f, context))
     };
     let m = if let Some(items) = t.args("ITEM_DEFINED_TRANSFORMATION") {
-        let from = f.placement(arg_id(items, 2)?, scale(r1))?;
-        let to = f.placement(arg_id(items, 3)?, scale(r2))?;
-        to * from.inverse()
+        let (first, second) = (arg_id(items, 2)?, arg_id(items, 3)?);
+        // The first one is supposed to be an item of the first representation, but some systems name them the other way
+        // around. Each belongs to the representation that lists it.
+        let lists = |rep: Id, item: Id| {
+            f.entity(rep).first().get(1).is_some_and(|a| a.list().iter().any(|i| i.id() == Some(item)))
+        };
+        let is_crossed = !lists(r1, first) && lists(r1, second) && lists(r2, first);
+        let (from, to) = if is_crossed { (second, first) } else { (first, second) };
+        f.placement(to, scale(r2))? * f.placement(from, scale(r1))?.inverse()
     } else {
         f.operator(transform, scale(r2))?
     };
@@ -1399,6 +1405,19 @@ mod tests {
         assert_eq!(args[1], Arg::List(vec![Arg::Ref(1), Arg::Num(0.25), Arg::Word(b".T.")]));
         assert_eq!(args[2..], [Arg::None, Arg::None]);
         assert_eq!(parse_list(b".5,-.5E1,INF)", 0).0, [Arg::Num(0.5), Arg::Num(-5.0), Arg::Word(b"INF")]);
+    }
+
+    /// The axes of a placement belong to the representations that list them, whatever their order is.
+    #[test]
+    fn crossed_axes() {
+        let place = |text: &str| Model::parse(text.to_string().into()).unwrap().nodes[2].placement;
+        let regular = place(ASSEMBLY);
+        let crossed = place(&ASSEMBLY.replace("('','',#30,#31)", "('','',#31,#30)"));
+        assert_ne!(regular, DMat4::IDENTITY);
+        assert!(regular.abs_diff_eq(crossed, 1.0e-9), "{crossed}");
+        // Nothing is known about the axes if the representations do not list them, so the order counts.
+        let unlisted = ASSEMBLY.replace("'',(#30,#31),#90", "'',(#30),#90");
+        assert!(regular.abs_diff_eq(place(&unlisted), 1.0e-9));
     }
 
     /// The header mentions the data, and two related representations contain the same solid.
