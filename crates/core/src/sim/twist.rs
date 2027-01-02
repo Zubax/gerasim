@@ -38,7 +38,10 @@ pub(super) fn exp([v, w]: Twist) -> Pose {
 
 /// The opposite of `exp`.
 pub(super) fn log((shift, turn): Pose) -> Twist {
-    let w = (if turn.w < 0.0 { -turn } else { turn }).to_scaled_axis();
+    let turn = if turn.w < 0.0 { -turn } else { turn };
+    // The library takes rotations by less than 2e-8 for none, which would make the search for the nearest place go in circles.
+    let sine = turn.xyz().length();
+    let w = turn.xyz() * if sine > 0.0 { 2.0 * sine.atan2(turn.w) / sine } else { 2.0 };
     let (angle, half) = (w.length(), 0.5 * w.length());
     let c = if angle < TINY { 1.0 / 12.0 } else { (1.0 - half / half.tan()) / angle.powi(2) };
     [shift - w.cross(shift) * 0.5 + w.cross(w.cross(shift)) * c, w]
@@ -193,6 +196,16 @@ mod tests {
             let [v, w] = log(whole);
             let off = v.distance(twist[0]) + w.distance(twist[1]);
             assert!(off < 1.0e-9, "{angle}: {v}, {w}");
+        }
+    }
+
+    /// The smallest rotations are not lost.
+    #[test]
+    fn tiny_rotations() {
+        let axis = D3::new(0.3, -0.5, 0.2).normalize();
+        for angle in [1.0e-12, 1.0e-9, 1.9e-8, 2.1e-8, 1.0e-6] {
+            let [_, w] = log(exp([D3::ZERO, axis * angle]));
+            assert!(w.distance(axis * angle) < 1.0e-6 * angle, "{angle}: {w}");
         }
     }
 
