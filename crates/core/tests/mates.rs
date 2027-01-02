@@ -697,6 +697,40 @@ fn pin_follows_slot() {
     assert!(farthest > 15.0 && turned > 0.3, "{farthest}, {turned}");
 }
 
+/// A bayonet is pushed in, turned, turned back, and drawn straight out again after a while, whatever its size is. It may be past
+/// the corner by less than what can be seen then, and nothing turns it any farther.
+#[test]
+fn bayonet_gets_out() {
+    for i in 0..60 {
+        let (depth, length) = (5.0 + 0.33 * i as f64, 20.0 + 1.01 * (i * 7 % 60) as f64);
+        let down = D3::Z * -depth;
+        let rows = [(0.0, D3::ZERO, 0.0), (1.0, down, 0.0), (2.0, down, FRAC_PI_2)];
+        let row = |(value, shift, angle): (f64, D3, f64)| {
+            let turn = DQuat::from_rotation_z(angle);
+            (value, CENTER + shift - turn * CENTER, turn)
+        };
+        let mut sim = Sim::default();
+        let base = frame(&mut sim);
+        let size = V3::new(length as f32, 5.0 + 0.34 * (i * 11 % 60) as f32, 10.0);
+        let plug = sim.add_body(vec![block(V3::ZERO, size)], PLASTIC, CENTER).unwrap();
+        guide(&mut sim, base, plug, vec![Path(rows.map(row).to_vec())]).unwrap();
+        let side = CENTER + D3::X * (length / 2.0);
+        let around = |angle: f64| CENTER + down + DQuat::from_rotation_z(angle) * D3::X * (length / 2.0);
+        pull(&mut sim, plug, 0.5, |way| side - D3::Z * (depth + 5.0) * way);
+        pull(&mut sim, plug, 0.5, |way| around(1.8 * way));
+        pull(&mut sim, plug, 0.5, |way| around(FRAC_PI_2 - 1.8 * way));
+        run(&mut sim, 0.5);
+        assert!((position(&sim, plug).z - CENTER.z + depth).abs() < 0.02, "{depth}, {length}");
+        assert!(sim.grab(plug, axis(&sim, plug, side + down, D3::Z).point));
+        for i in 0..240 {
+            sim.move_grab(side + down * (1.0 - i as f64 / 120.0).max(0.0));
+            sim.step();
+        }
+        let left = position(&sim, plug).z - CENTER.z;
+        assert!(left.abs() < 0.1, "{depth}, {length}: {left}");
+    }
+}
+
 /// Two straight legs at any angle to each other. It does not matter which of them comes first in the table.
 #[test]
 fn corner_leads_either_way() {

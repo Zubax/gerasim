@@ -127,6 +127,9 @@ const BEND: f64 = 0.94;
 /// and too little for the next segment to pull it there.
 const TURN: f64 = 0.5;
 
+/// How close to a sharp bend the body may take either of the segments, mm. This is more than what it moves by because of its load.
+const CORNER: f64 = 0.01;
+
 /// Limits of a value that are none.
 const ANYWHERE: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
 
@@ -278,20 +281,27 @@ impl Guide {
             let (rest, mut changes) = look(&values, &segments);
             // Choose between two segments.
             for (i, path) in self.paths.iter().enumerate() {
-                let neighbor = path.neighbor(values[i], segments[i], NEAR / changes[i].1);
                 corners[i] = false;
-                let Some((end, other)) = neighbor else { continue };
-                values[i] = end;
+                let neighbor = path.neighbor(values[i], segments[i], CORNER / changes[i].1);
+                let is_close = |end: f64| (values[i] - end).abs() <= NEAR / changes[i].1;
+                let is_bend = |end: f64| self.bends[i].iter().any(|&b| path.0[b].0 == end);
+                let Some((end, other)) = neighbor.filter(|&(end, _)| is_close(end) || is_bend(end)) else {
+                    continue;
+                };
                 if end == limits[i].0 || end == limits[i].1 {
                     continue;
                 }
-                let mut others = segments.clone();
-                others[i] = other;
-                let change = look(&values, &others).1[i];
-                // How far the segments lead towards the pose.
+                let (mut ends, mut others) = (values.clone(), segments.clone());
+                (ends[i], others[i]) = (end, other);
+                let change = look(&ends, &others).1[i];
+                // How far the segments lead from there towards the pose.
                 let sign = if other > segments[i] { 1.0 } else { -1.0 };
-                let (own, foreign) = (-sign * changes[i].0 * changes[i].1, sign * change.0 * change.1);
+                let own = sign * (end - values[i] - changes[i].0) * changes[i].1;
+                let foreign = sign * change.0 * change.1;
                 corners[i] = own.max(foreign) < NEAR;
+                if corners[i] || foreign > own {
+                    values[i] = end;
+                }
                 if !corners[i] && foreign > own {
                     (segments[i], changes[i]) = (other, change);
                 }
