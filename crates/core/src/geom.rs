@@ -4,7 +4,7 @@
 //! All lengths are in millimeters and all masses in grams.
 
 use glam::{DMat3, Mat3};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
 pub type V3 = glam::Vec3;
@@ -123,6 +123,9 @@ pub struct CollisionMesh {
     starts: Vec<[u32; 3]>,
     /// Whether there are several parts.
     composite: bool,
+    /// What closes the holes of the solids whose tessellation lacks faces, and the part that it belongs to. Only the rays that
+    /// tell what is inside meet these triangles; nothing can touch them.
+    caps: Vec<([V3; 3], u32)>,
 }
 
 /// Additional distance by which the concave facets are moved away, mm, such that a pin of the same nominal
@@ -347,6 +350,7 @@ impl CollisionMesh {
         }
         let mut edges: Vec<_> = adjacency.into_iter().collect();
         edges.sort_unstable();
+        let has_holes = edges.iter().any(|(_, slots)| slots[1] == NONE);
 
         // Join the triangles that are in the same plane.
         let mut patch: Vec<u32> = (0..idx.len() as u32).collect();
@@ -419,6 +423,9 @@ impl CollisionMesh {
         }));
         self.deviation = self.deviation.max(part.deviation);
 
+        if has_holes {
+            self.caps.extend(caps(&verts, &idx).into_iter().map(|t| (t, part_index)));
+        }
         let first_vert = self.verts.len() as u32;
         let first_tri = self.tris.len();
         for (t, tri) in idx.iter().enumerate() {
@@ -548,24 +555,30 @@ impl CollisionMesh {
         &self.cone_dirs[self.cone_start[i] as usize..self.cone_start[i + 1] as usize]
     }
 
-    /// Whether the point is inside of any of the solids, which may overlap. They have to be closed.
+    /// Whether the point is inside of any of the solids, which may overlap. Their holes are closed by `caps`.
     pub fn contains(&self, p: V3) -> bool {
-        self.contains_within(p, |_| true)
+        self.contains_within(p, None)
     }
 
     /// The same for some of the solids, which their triangles are selected by.
-    fn contains_within(&self, p: V3, counts: impl Fn(&Tri) -> bool) -> bool {
+    fn contains_within(&self, p: V3, part: Option<u32>) -> bool {
         // The direction is arbitrary; it is unlikely to pass through an edge.
         let direction = V3::new(0.4319, 0.2713, 0.8602).normalize();
+        let counts = |of: u32| part.is_none_or(|part| part == of);
         // Every solid that contains the point is left by the ray one more time than it is entered.
         let mut balance = 0;
         self.cast(p, direction, f32::MAX, |distance, t| {
             let t = &self.tris[t as usize];
-            if distance > 0.0 && counts(t) {
+            if distance > 0.0 && counts(t.source[0]) {
                 balance += if t.n.dot(direction) > 0.0 { 1 } else { -1 };
             }
             f32::MAX
         });
+        for (t, _) in self.caps.iter().filter(|(_, part)| counts(*part)) {
+            if distance_along(p, direction, t).is_some_and(|distance| distance > 0.0) {
+                balance += if (t[1] - t[0]).cross(t[2] - t[0]).dot(direction) > 0.0 { 1 } else { -1 };
+            }
+        }
         balance > 0
     }
 
@@ -573,7 +586,7 @@ impl CollisionMesh {
     pub fn is_inside_part(&self, p: V3, part: u32, depth: f32) -> bool {
         let is_own = |t: &Tri| t.source[0] == part;
         // The latter takes longer.
-        self.visit_near(p, depth, |t| !is_own(t)) && self.contains_within(p, is_own)
+        self.visit_near(p, depth, |t| !is_own(t)) && self.contains_within(p, Some(part))
     }
 
     /// Whether the point of the surface can be touched from the outside along the given outward normal. The solids of
@@ -648,20 +661,146 @@ impl CollisionMesh {
                 continue;
             }
             for t in node.first..node.first + node.count {
-                let [a, b, c] = self.tris[t as usize].v;
-                let (e1, e2) = (b - a, c - a);
-                let p = dir.cross(e2);
-                let det = e1.dot(p);
-                let s = (origin - a) / det;
-                let u = s.dot(p);
-                let q = s.cross(e1);
-                let v = dir.dot(q);
-                let d = e2.dot(q);
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && d >= 0.0 && d < limit {
+                if let Some(d) = distance_along(origin, dir, &self.tris[t as usize].v).filter(|d| *d < limit)
+                {
                     limit = hit(d, t);
                 }
             }
         }
+    }
+}
+
+/// Where a ray passes through a triangle.
+fn distance_along(origin: V3, dir: V3, [a, b, c]: &[V3; 3]) -> Option<f32> {
+    let (e1, e2) = (b - a, c - a);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    let s = (origin - a) / det;
+    let u = s.dot(p);
+    let q = s.cross(e1);
+    let v = dir.dot(q);
+    let d = e2.dot(q);
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && d >= 0.0).then_some(d)
+}
+
+/// The border of a hole.
+struct Border {
+    /// From one vertex to the next one, in the direction in which the missing surface has them.
+    edges: Vec<[u32; 2]>,
+    center: V3,
+    /// Normal of the missing surface if it is flat, multiplied by its area.
+    normal: V3,
+    /// Mean direction in which the surface continues on the other side of the edges.
+    beyond: V3,
+}
+
+/// Closes the holes of a solid. The edges that belong to an odd number of triangles always form cycles, whatever is missing, so
+/// a fan from any point to all of them makes the solid closed for every ray. A missing flat face is replaced exactly.
+fn caps(verts: &[V3], tris: &[[u32; 3]]) -> Vec<[V3; 3]> {
+    let mut balance: BTreeMap<[u32; 2], (i32, u32)> = BTreeMap::new();
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let sum = balance.entry([a.min(b), a.max(b)]).or_default();
+            *sum = (sum.0 + if a < b { 1 } else { -1 }, t[(k + 2) % 3]);
+        }
+    }
+    balance.retain(|_, (n, _)| *n != 0);
+    let mut parent: Vec<u32> = (0..verts.len() as u32).collect();
+    balance.keys().for_each(|[a, b]| join(&mut parent, *a, *b));
+    let mut groups: BTreeMap<u32, Vec<([u32; 2], u32)>> = BTreeMap::new();
+    for ([a, b], (n, far)) in balance {
+        let edge = if n > 0 { [b, a] } else { [a, b] };
+        let group = groups.entry(find_root(&mut parent, a)).or_default();
+        group.extend(std::iter::repeat_n((edge, far), n.unsigned_abs() as usize));
+    }
+    let mut borders: Vec<Border> = groups.into_values().map(|edges| Border::new(verts, edges)).collect();
+    let mut caps = vec![];
+    while let Some(border) = borders.pop() {
+        let distance = |i: &usize| borders[*i].center.distance_squared(border.center);
+        let others = (0..borders.len()).filter(|i| border.is_opposite(&borders[*i]));
+        let other = others.min_by(|i, k| distance(i).total_cmp(&distance(k)));
+        let tube = other.and_then(|i| Some((i, border.connect(&borders[i], verts)?)));
+        if let Some((i, tube)) = tube {
+            borders.swap_remove(i);
+            caps.extend(tube);
+        } else {
+            caps.extend(
+                border.edges.iter().map(|[a, b]| [verts[*a as usize], verts[*b as usize], border.center]),
+            );
+        }
+    }
+    caps
+}
+
+impl Border {
+    /// The vertex opposite to every edge is given along with it.
+    fn new(verts: &[V3], edges: Vec<([u32; 2], u32)>) -> Self {
+        let (mut center, mut length, mut beyond) = (V3::ZERO, 0.0, V3::ZERO);
+        for ([a, b], far) in &edges {
+            let [a, b, far] = [a, b, far].map(|i| verts[*i as usize]);
+            let size = a.distance(b);
+            center += (a + b) / 2.0 * size;
+            length += size;
+            beyond +=
+                (far - a).reject_from_normalized((b - a).normalize_or(V3::X)).normalize_or_zero() * size;
+        }
+        let center = center / length.max(f32::MIN_POSITIVE);
+        let edges: Vec<_> = edges.into_iter().map(|(edge, _)| edge).collect();
+        let area = |[a, b]: &[u32; 2]| (verts[*a as usize] - center).cross(verts[*b as usize] - center) / 2.0;
+        let normal = edges.iter().map(area).sum();
+        Self { edges, center, normal, beyond: beyond / length.max(f32::MIN_POSITIVE) }
+    }
+
+    /// Whether the round or conical wall between these two outlines is missing, and not what they surround. In the latter case, the
+    /// wall is there, so the surface continues from one of them towards the other one.
+    fn is_opposite(&self, other: &Self) -> bool {
+        const ALIGNED: f32 = 0.998;
+        let axis = (other.center - self.center).normalize_or_zero();
+        let (n1, n2) =
+            (self.normal.normalize_or_zero().dot(axis), other.normal.normalize_or_zero().dot(axis));
+        n1.abs().min(n2.abs()) > ALIGNED
+            && n1 * n2 < 0.0
+            && self.beyond.dot(axis) < 0.5
+            && other.beyond.dot(-axis) < 0.5
+    }
+
+    /// The vertices in their order if this is a simple loop.
+    fn trace(&self) -> Option<Vec<u32>> {
+        let next: HashMap<u32, u32> = self.edges.iter().map(|[a, b]| (*a, *b)).collect();
+        let first = self.edges.first()?[0];
+        let following = |v: &u32| next.get(v).copied().filter(|v| *v != first);
+        let loop_: Vec<u32> =
+            std::iter::successors(Some(first), following).take(self.edges.len() + 1).collect();
+        (loop_.len() == self.edges.len() && next.len() == self.edges.len()).then_some(loop_)
+    }
+
+    /// Makes the wall between two outlines.
+    fn connect(&self, other: &Self, verts: &[V3]) -> Option<Vec<[V3; 3]>> {
+        let p: Vec<V3> = self.trace()?.iter().map(|v| verts[*v as usize]).collect();
+        let mut q: Vec<V3> = other.trace()?.iter().rev().map(|v| verts[*v as usize]).collect();
+        let shift = other.center - self.center;
+        let start = (0..q.len()).min_by(|i, k| {
+            let distance = |i: usize| q[i].distance_squared(p[0] + shift);
+            distance(*i).total_cmp(&distance(*k))
+        })?;
+        q.rotate_left(start);
+        let (mut i, mut k) = (0, 0);
+        let mut wall = vec![];
+        while i < p.len() || k < q.len() {
+            let (a, b) = (p[i % p.len()], q[k % q.len()]);
+            let (a2, b2) = (p[(i + 1) % p.len()], q[(k + 1) % q.len()]);
+            if k == q.len()
+                || i < p.len() && (a2 + shift).distance_squared(b) < (a + shift).distance_squared(b2)
+            {
+                wall.push([a, a2, b]);
+                i += 1;
+            } else {
+                wall.push([b2, b, a]);
+                k += 1;
+            }
+        }
+        Some(wall)
     }
 }
 
@@ -1022,5 +1161,93 @@ mod tests {
         let points = [0.0, 0.9, 1.8, 0.9].map(|x| D3::new(x * WELD, 0.0, 0.0));
         let (unique, remap) = weld(points, WELD);
         assert_eq!((unique.len(), remap), (2, vec![0, 0, 1, 0]));
+    }
+
+    /// Points all over a cube of this size.
+    fn grid(size: f32) -> impl Iterator<Item = V3> {
+        const COUNT: i32 = 24;
+        let at = move |i: i32| (i as f32 + 0.37) / COUNT as f32 * size - size / 2.0;
+        (0..COUNT.pow(3)).map(move |i| V3::new(at(i % COUNT), at(i / COUNT % COUNT), at(i / COUNT / COUNT)))
+    }
+
+    /// A box lacks some of its triangles, and nothing changes inside and outside.
+    #[test]
+    fn missing_flat_faces_are_replaced() {
+        let cuboid = crate::shapes::cuboid(V3::splat(-10.0), V3::splat(10.0));
+        let num = cuboid.tris.len();
+        // One triangle, and two of them, which are adjacent, or opposite to each other, or neither.
+        for (i, k) in (0..num).flat_map(|i| (i..num).map(move |k| (i, k))) {
+            let mut part = cuboid.clone();
+            part.tris = (0..num).filter(|t| ![i, k].contains(t)).map(|t| cuboid.tris[t]).collect();
+            part.faces.clear();
+            let mesh = CollisionMesh::new(&[part]);
+            assert!(!mesh.caps.is_empty());
+            let normal = |t: usize| normal(cuboid.tris[t].map(|v| cuboid.verts[v as usize])).unwrap();
+            // The hole at an edge of the box is not flat.
+            if normal(i).dot(normal(k)).abs() < 0.5 {
+                continue;
+            }
+            for p in grid(40.0) {
+                assert_eq!(mesh.contains(p), p.abs().max_element() < 10.0, "{i}, {k}, {p}");
+            }
+        }
+    }
+
+    /// A plate with a hole and a pin whose round or conical walls are missing. Neither the hole is filled nor the pin is emptied.
+    #[test]
+    fn missing_round_walls_are_replaced() {
+        const COUNT: u32 = 40;
+        let (radius, side, height) = (5.0, 10.0, 3.0);
+        let plate = crate::shapes::plate_with_hole(side, radius, -height, height, COUNT);
+        let pin = crate::shapes::cylinder(radius, -height, height, COUNT);
+        for (shape, is_plate, taper) in
+            [(&plate, true, 0.0), (&pin, false, 0.0), (&plate, true, 0.4), (&pin, false, 0.4)]
+        {
+            let mut part = shape.clone();
+            let is_round = |v: &V3| (v.truncate().length() - radius).abs() < 1.0e-3;
+            let round: Vec<bool> = part.verts.iter().map(is_round).collect();
+            let verts = &part.verts;
+            part.tris.retain(|t| {
+                let n = normal(t.map(|v| verts[v as usize])).unwrap();
+                !t.iter().all(|v| round[*v as usize]) || n.z.abs() > 0.5
+            });
+            assert_eq!(shape.tris.len() - part.tris.len(), 2 * COUNT as usize);
+            for (v, _) in part.verts.iter_mut().zip(&round).filter(|(_, is_round)| **is_round) {
+                let scale = 1.0 + taper * v.z / height;
+                *v = V3::new(v.x * scale, v.y * scale, v.z);
+            }
+            let mesh = CollisionMesh::new(&[part]);
+            for p in grid(30.0) {
+                let (r, wall) = (p.truncate().length(), radius * (1.0 + taper * p.z / height));
+                let in_plate = r > wall && p.x.abs().max(p.y.abs()) < side;
+                let inside = p.z.abs() < height && if is_plate { in_plate } else { r < wall };
+                // Nothing can be told between the chords and the circle.
+                if (r - wall).abs() > 0.1 {
+                    assert_eq!(mesh.contains(p), inside, "{is_plate}, {taper}, {p}");
+                }
+            }
+        }
+    }
+
+    /// The caps close the surface for every ray, even if the hole is neither flat nor round. They are not a part of the shape.
+    #[test]
+    fn caps_only_close_the_surface() {
+        let plate = crate::shapes::plate_with_hole(20.0, 5.0, -3.0, 3.0, 40);
+        for step in [2, 3, 7] {
+            let mut part = plate.clone();
+            part.tris =
+                plate.tris.iter().enumerate().filter(|(i, _)| i % step > 0).map(|(_, t)| *t).collect();
+            part.faces.clear();
+            let mesh = CollisionMesh::new(&[part.clone()]);
+            assert_eq!(mesh.tris.len(), part.tris.len());
+            let mut balance: HashMap<[[u32; 3]; 2], i32> = HashMap::new();
+            for t in mesh.tris.iter().map(|t| t.v).chain(mesh.caps.iter().map(|(t, _)| *t)) {
+                for k in 0..3 {
+                    let [a, b] = [t[k], t[(k + 1) % 3]].map(|v| v.to_array().map(f32::to_bits));
+                    *balance.entry([a.min(b), a.max(b)]).or_default() += if a < b { 1 } else { -1 };
+                }
+            }
+            assert!(balance.values().all(|n| *n == 0), "{step}");
+        }
     }
 }
