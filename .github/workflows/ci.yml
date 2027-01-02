@@ -40,7 +40,7 @@ jobs:
           cd web
           npm ci
           # The runner may be updating itself at the same time.
-          echo 'DPkg::Lock::Timeout "300";' | sudo tee /etc/apt/apt.conf.d/99lock-timeout
+          echo 'DPkg::Lock::Timeout "1200";' | sudo tee /etc/apt/apt.conf.d/99lock-timeout
           npx playwright-core install --with-deps chrome
       - name: Simulation core
         run: |
