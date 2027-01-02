@@ -7,7 +7,7 @@
 
 use crate::geom::{CollisionMesh, Part};
 use glam::{DMat3, DMat4, DVec3};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Id = u32;
 
@@ -511,6 +511,8 @@ pub struct Node {
     pub colors: Vec<(u32, Color)>,
     /// Same for the individual faces: the item, the index of the face, and the color. The last one takes precedence.
     pub face_colors: Vec<(u32, u32, Color)>,
+    /// The node belongs to a root that only repeats what the largest one contains, see `mark_copies`.
+    pub copy: bool,
     /// `NEXT_ASSEMBLY_USAGE_OCCURRENCE` that it has been made of.
     pub(crate) occurrence: Option<Id>,
 }
@@ -795,6 +797,7 @@ impl Model {
                 items: vec![],
                 colors: vec![],
                 face_colors: vec![],
+                copy: false,
                 occurrence: None,
             };
             (product, node, 0)
@@ -822,6 +825,7 @@ impl Model {
                     items: vec![],
                     colors: vec![],
                     face_colors: vec![],
+                    copy: false,
                     occurrence: Some(c.occurrence),
                 };
                 stack.push((c.product, child, depth + 1));
@@ -852,6 +856,7 @@ impl Model {
                                     items: vec![],
                                     colors: vec![],
                                     face_colors: vec![],
+                                    copy: false,
                                     occurrence: None,
                                 });
                                 queue.extend(mapped.into_iter().map(|rep| (rep, instance, level + 1)));
@@ -889,7 +894,32 @@ impl Model {
             let place = place(node);
             node.items.retain(|&item| !known.contains(&(item, place)));
         }
+        self.mark_copies();
         Ok(())
+    }
+
+    /// Some files list the subassemblies of a machine beside the machine itself, so they appear twice. Marks the roots
+    /// whose items all occur in the largest root as well. These must be the same items and not merely similar ones.
+    fn mark_copies(&mut self) {
+        // The parents come before their children.
+        let mut roots: Vec<usize> = vec![];
+        let mut items: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let root = node.parent.map_or(i, |p| roots[p as usize]);
+            roots.push(root);
+            items.entry(root).or_default().extend(&node.items);
+        }
+        // The first one of several equal roots is the original.
+        let Some((&largest, known)) = items.iter().min_by_key(|(_, i)| std::cmp::Reverse(i.len())) else {
+            return;
+        };
+        let known: HashSet<u32> = known.iter().copied().collect();
+        let is_copy = |root: usize| {
+            root != largest && !items[&root].is_empty() && items[&root].iter().all(|i| known.contains(i))
+        };
+        for (node, &root) in self.nodes.iter_mut().zip(&roots) {
+            node.copy = is_copy(root);
+        }
     }
 
     /// Finds the extents and the amount of data of every item.
@@ -1432,6 +1462,33 @@ mod tests {
         let m = Model::parse(text.into()).unwrap();
         let items: Vec<_> = m.nodes.iter().map(|n| n.items.len()).collect();
         assert_eq!(items, [0, 1, 1]);
+    }
+
+    /// A subassembly is listed beside the machine. It is a copy only if all of its solids are the very same ones.
+    #[test]
+    fn copied_roots() {
+        let copies = |solids: &str| {
+            let extra = format!(
+                "#101=PRODUCT('sub','sub','',());#102=PRODUCT_DEFINITION_FORMATION('','',#101);
+                 #103=PRODUCT_DEFINITION('design','',#102,$);
+                 #111=PRODUCT('piece','piece','',());#112=PRODUCT_DEFINITION_FORMATION('','',#111);
+                 #113=PRODUCT_DEFINITION('design','',#112,$);#114=PRODUCT_DEFINITION_SHAPE('','',#113);
+                 #115=SHAPE_DEFINITION_REPRESENTATION(#114,#116);
+                 #116=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#30{solids}),#90);#117=MANIFOLD_SOLID_BREP('',#51);
+                 #121=NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','piece','',#103,#113,$);#90=("
+            );
+            let m = Model::parse(ASSEMBLY.replace("#90=(", &extra).into()).unwrap();
+            assert_eq!(m.nodes.iter().map(|n| n.parent).collect::<Vec<_>>()[3..], [None, Some(3)]);
+            // Nothing is removed.
+            let items: usize = m.nodes.iter().map(|n| n.items.len()).sum();
+            assert_eq!(items, 2 + solids.matches('#').count());
+            m.nodes.iter().map(|n| n.copy).collect::<Vec<_>>()
+        };
+        assert_eq!(copies(",#50"), [false, false, false, true, true]);
+        // The same shape but another solid, a solid of its own beside the copy, and no solids at all.
+        for solids in [",#117", ",#50,#117", ""] {
+            assert_eq!(copies(solids), [false; 5], "{solids}");
+        }
     }
 
     /// Two instances of a one-inch tetrahedron, one of them turned and shifted.

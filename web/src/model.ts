@@ -30,6 +30,8 @@ export interface NodeInfo {
   colors: [number, Color][];
   /** Same for the individual faces: the item, the index of the face, and the color. */
   faceColors: [number, number, Color][];
+  /** The root of the node only repeats what the largest root of the file contains. */
+  copy: boolean;
 }
 
 /** A solid or a surface model in the coordinate system of its product. */

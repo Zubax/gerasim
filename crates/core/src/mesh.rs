@@ -181,8 +181,8 @@ impl Model {
             let p = placement.transform_point3(*v);
             (self.lo, self.hi) = (self.lo.min(p), self.hi.max(p));
         }
-        let (colors, face_colors, occurrence) = (vec![], vec![], None);
-        self.nodes.push(Node { name, parent, placement, items, colors, face_colors, occurrence });
+        let (colors, face_colors, copy, occurrence) = (vec![], vec![], false, None);
+        self.nodes.push(Node { name, parent, placement, items, colors, face_colors, copy, occurrence });
         self.nodes.len() as u32 - 1
     }
 

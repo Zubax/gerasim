@@ -26,6 +26,8 @@ let scale: number | undefined;
 /** Name of the file without the extension. */
 let fileName: string;
 let model: ModelInfo;
+/** Number of solids that the file lists once more beside the machine that they belong to, and whether to import them. */
+let [copies, withCopies] = [0, false];
 let isTruncated = false;
 /** The largest scale of the instances of every item. */
 let scales: number[];
@@ -50,6 +52,7 @@ addEventListener("message", ({ data }: MessageEvent<ImportRequest>) => {
   else if (data.type === "yield") maxWorkers = Math.min(maxWorkers, MAX_WORKERS_YIELDING);
   else if (data.type === "classify") classify(data.detailThickness);
   else if (data.type === "scale") rescale(data.scale);
+  else if (data.type === "copies") includeCopies(data.included);
   else (data.type === "open" ? open(data) : build(data)).catch(fail);
 });
 
@@ -90,6 +93,7 @@ function summarize(): void {
       single: items.length < 2,
       tolerance: model.tolerance,
       detailThickness: model.detailThickness,
+      copies,
       size: model.hi.map((h, k) => h - model.lo[k]!) as Vec3,
     },
   });
@@ -115,10 +119,19 @@ function classify(detailThickness: number): void {
   }
 }
 
+function includeCopies(value: boolean): void {
+  withCopies = value;
+  model = readModel();
+  summarize();
+}
+
 function readModel(): ModelInfo {
   const info: ModelInfo = JSON.parse((triangles ?? file).info());
+  const isCounted = (item: number) => !info.items[item]!.detail;
+  copies = info.nodes.reduce((n, node) => n + (node.copy ? node.items.filter(isCounted).length : 0), 0);
+  const nodes = info.nodes.map((node) => (node.copy && !withCopies ? { ...node, items: [] } : node));
   // The user is going to see this many digits.
-  return { ...info, tolerance: Number(info.tolerance.toPrecision(2)) };
+  return { ...info, nodes, tolerance: Number(info.tolerance.toPrecision(2)) };
 }
 
 /** Tessellates everything that collides. */

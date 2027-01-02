@@ -77,6 +77,8 @@ export interface Summary {
   single: boolean;
   tolerance: number;
   detailThickness: number;
+  /** Number of solids that the file lists once more beside the machine that they belong to. */
+  copies: number;
   size: Vec3;
 }
 
@@ -94,6 +96,8 @@ export type ImportRequest =
   | { type: "classify"; detailThickness: number }
   /** Changes the number of millimeters in a unit of a file that has no units; a new summary follows. */
   | { type: "scale"; scale: number }
+  /** Changes whether what is listed twice is imported twice; a new summary follows. */
+  | { type: "copies"; included: boolean }
   | { type: "build"; split: Split; tolerance: number; detailThickness: number };
 
 export type ImportEvent =

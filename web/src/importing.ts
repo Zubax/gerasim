@@ -67,6 +67,7 @@ async function importFile(file: File, format: Format, at: [number, number]): Pro
   const dialog = importDialog(file.name, format, {
     classify: (detailThickness) => request({ type: "classify", detailThickness }),
     rescale: (scale) => request({ type: "scale", scale }),
+    includeCopies: (included) => request({ type: "copies", included }),
   });
   const progress = el("div", { className: "toast info" }, `${file.name}: loading…`);
   const previous = turn;

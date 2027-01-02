@@ -27,13 +27,15 @@ interface Handlers {
   classify: (thickness: number) => void;
   /** The unit has been changed. */
   rescale: (scale: number) => void;
+  /** The parts that are listed twice are wanted twice, or not anymore. */
+  includeCopies: (included: boolean) => void;
 }
 
 /**
  * Asks how to import a file. The summary may arrive later than the dialog is shown, and it is updated when something
  * that it depends on is changed.
  */
-export function importDialog(name: string, format: Format, { classify, rescale }: Handlers) {
+export function importDialog(name: string, format: Format, { classify, rescale, includeCopies }: Handlers) {
   const radio = (group: string, value: string, label: string, checked = false) => {
     const input = el("input", { type: "radio", name: group, value, checked });
     return { input, label: el("label", { className: "option" }, input, el("span", null, label)) };
@@ -61,6 +63,9 @@ export function importDialog(name: string, format: Format, { classify, rescale }
   const tolerance = number(0.01, "mm");
   const thickness = number(0.1, "mm");
   const units = UNITS.map(([name, scale]) => ({ scale, ...radio("unit", name, name, scale === 1) }));
+  const copies = el("input", { type: "checkbox" });
+  const copiesOption = el("label", { className: "option", hidden: true }, copies, el("span"));
+  copiesOption.title = "The file lists some subassemblies once more beside the machine that they belong to";
   const facts = el("p", { className: "facts" }, "Loading…");
   const accept = el("button", { type: "submit", className: "primary", disabled: true }, "Import");
   const cancel = el("button", { type: "button" }, "Cancel");
@@ -77,7 +82,7 @@ export function importDialog(name: string, format: Format, { classify, rescale }
       el("div", { className: "row" }, el("span", { className: "indented" }, "Material"), material.field),
       el("div", { className: "row" }, byMass.label, mass.field),
     ),
-    el("fieldset", null, el("legend", null, "Bodies"), whole.label, components.label, solids.label),
+    el("fieldset", null, el("legend", null, "Bodies"), whole.label, components.label, solids.label, copiesOption),
     // The coordinates in the files of this kind are plain numbers.
     ...(format === "stl"
       ? [el("fieldset", null, el("legend", null, "Units"), el("div", { className: "row units" }, ...units.map((u) => u.label)))]
@@ -116,6 +121,7 @@ export function importDialog(name: string, format: Format, { classify, rescale }
   thickness.input.addEventListener("change", () => {
     if (thickness.input.valueAsNumber >= 0) classify(thickness.input.valueAsNumber);
   });
+  copies.onchange = () => includeCopies(copies.checked);
   for (const { input, scale } of units) {
     input.onchange = () => {
       facts.textContent = "Loading…";
@@ -169,6 +175,8 @@ export function importDialog(name: string, format: Format, { classify, rescale }
       solids.label.querySelector("span")!.textContent = `Per solid (${slow(s.solids)})`;
       // The numbers may change when the shapes are examined closer, so do not rely on them.
       components.input.disabled = solids.input.disabled = s.single;
+      copiesOption.hidden = s.copies === 0;
+      copiesOption.querySelector("span")!.textContent = `Include copies of subassemblies (${s.copies} solid${s.copies === 1 ? "" : "s"})`;
       if (!toleranceEdited) tolerance.input.valueAsNumber = s.tolerance;
       if (!accept.disabled) return; // This is an update.
       const unit = units.find((u) => u.scale === s.scale);

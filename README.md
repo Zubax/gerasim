@@ -94,6 +94,9 @@ deviation of curved surfaces, and the thickness below which solids that lie on o
 displayed but do not collide and are not counted in the mass. The former is suggested based on the size of the
 model, and both of them are larger for complex ones.
 
+Some STEP files list the subassemblies of a machine once more beside the machine itself. These copies would end up in the
+middle of it, so they are left out unless the import dialog is told to include them.
+
 STL and 3MF files consist of triangles, so there is nothing to tessellate. Flat, cylindrical, and conical faces are
 recognized in them, so that they can be mated and measured as usual; the rest of the surface is only good for
 collisions. This works well for what has been exported from a CAD, but not for scans. The round faces remain as rough as

@@ -58,6 +58,22 @@ const ASSEMBLY = `ISO-10303-21;HEADER;ENDSEC;DATA;
   #90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#93))REPRESENTATION_CONTEXT('',''));
   #93=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));ENDSEC;END-ISO-10303-21;`;
 
+/** A part is listed once more beside the machine, where it is twice. Both are shifted from where they have been made. */
+const WITH_COPY = ASSEMBLY.replace("(#30,#40)", "(#30,#31,#32,#40)").replace(
+  "#30=",
+  `#101=PRODUCT('copy','copy','',());#102=PRODUCT_DEFINITION_FORMATION('','',#101);#103=PRODUCT_DEFINITION('','',#102,$);
+  #104=PRODUCT_DEFINITION_SHAPE('','',#103);#105=SHAPE_DEFINITION_REPRESENTATION(#104,#106);
+  #106=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#30,#50),#90);
+  ${[1, 2]
+    .map(
+      (k) => `#${k}31=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#${k}32,#${k}33);#${k}33=PRODUCT_DEFINITION_SHAPE('','',#2${k});
+  #${k}32=(REPRESENTATION_RELATIONSHIP('','',#16,#6)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#${k}34)SHAPE_REPRESENTATION_RELATIONSHIP());
+  #${k}34=ITEM_DEFINED_TRANSFORMATION('','',#30,#3${k});#3${k}=AXIS2_PLACEMENT_3D('',#${k}35,$,$);#${k}35=CARTESIAN_POINT('',(${k}0.,0.,0.));`,
+    )
+    .join("")}
+  #30=`,
+);
+
 const files = process.argv.length > 2 ? process.argv.slice(2) : makePanelAndKnob();
 await run(4179, async (page, url) => {
   const shot = (name: string) => takeShot(page, name);
@@ -659,7 +675,22 @@ await run(4179, async (page, url) => {
   await page.setInputFiles("#files", assembly);
   await page.waitForSelector("dialog.import button.primary:enabled", { timeout: 20000 });
   const options = await page.locator("dialog.import .option").allTextContents();
-  check(options.includes("Per component (3)"), `components are counted: ${options.slice(-2).join(", ")}`);
+  check(options.includes("Per component (3)"), `components are counted: ${options.slice(1).join(", ")}`);
+  const withCopies = page.locator("dialog.import").getByText("Include copies");
+  check(!(await withCopies.isVisible()), "nothing is listed twice");
+  await page.locator("dialog.import").getByText("Cancel").click();
+
+  // What is listed once more beside the machine is not imported twice unless the user wants it.
+  await page.setInputFiles("#files", saveText("copy.step", WITH_COPY));
+  await page.waitForSelector("dialog.import button.primary:enabled", { timeout: 20000 });
+  const numSolids = async () => (await page.textContent("dialog.import .facts"))!.split(", ")[1];
+  check((await numSolids()) === "3 solids" && (await withCopies.textContent())!.includes("(1 solid)"), `a copy: ${await withCopies.textContent()}`);
+  for (const expected of ["4 solids", "3 solids"]) {
+    await withCopies.click();
+    await page.waitForFunction((text) => document.querySelector("dialog.import .facts")!.textContent!.endsWith(text), expected, { timeout: 15000 });
+    check(await withCopies.isVisible(), `with or without it: ${expected}`);
+  }
+  await shot("dialog-copies");
   await page.locator("dialog.import").getByText("Cancel").click();
 
   // A layer that covers an opening is a part of the body, and the one that surrounds it is not.

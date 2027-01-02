@@ -26,6 +26,8 @@ struct NodeInfo<'a> {
     items: &'a [u32],
     colors: &'a [(u32, [f32; 4])],
     face_colors: &'a [(u32, u32, [f32; 4])],
+    /// The root of the node only repeats what the largest root contains.
+    copy: bool,
 }
 
 impl<'a> NodeInfo<'a> {
@@ -37,6 +39,7 @@ impl<'a> NodeInfo<'a> {
             items: &n.items,
             colors: &n.colors,
             face_colors: &n.face_colors,
+            copy: n.copy,
         }
     }
 }
