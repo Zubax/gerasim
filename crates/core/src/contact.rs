@@ -13,6 +13,8 @@
 
 use crate::geom::{CORNER, CollisionMesh, Edge, NONE, Node, Tri, V3};
 use glam::{Mat3, Quat};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Sine of the angle by which a feature may fail to support a contact direction. It keeps nearly
 /// parallel faces in contact over their entire area rather than along a flickering edge. The rotation
@@ -46,6 +48,13 @@ const HISTORY_DEPTH: f32 = 0.02;
 const MAX_DEPTH: f32 = 2.0;
 /// Deepest penetration at which a contact that has not been noticed in time may appear, mm.
 const MAX_LOST_DEPTH: f32 = 0.5;
+/// How far around an overlap the contacts are left out, mm, unless a part is small, and how many cells this distance is divided
+/// into when the places are remembered.
+const OVERLAP_RADIUS: f32 = 3.0;
+const OVERLAP_CELLS: f32 = 2.0;
+/// Contacts are a little deep too, so overlaps that are not deeper than this, mm, do not count. The accuracy of the meshes does
+/// not matter, because the chords of a pin are inside of it, and those of a hole are outside.
+const NEGLIGIBLE: f32 = 0.0015;
 /// The nearby features are looked for within the distance that the shapes may cover relative to each other over this many
 /// steps, but not less and not more than given, mm. If they move faster than that, only the current step matters.
 const FORESIGHT: f32 = 3.0;
@@ -99,22 +108,101 @@ pub struct Motion {
     pub com: V3,
 }
 
-/// An axis that both shapes share because of a mate, in the frame of the first shape.
+/// How much the directions of the contacts may differ from those that the mates bear, rad.
+const TILT: f32 = 0.001;
+
+/// A motion of the second shape relative to the first one that the mates permit, in the frame of the first one.
 #[derive(Copy, Clone, Debug)]
-pub struct Joint {
-    pub point: V3,
-    pub axis: V3,
+pub struct Freedom {
+    /// Velocity at the origin, and the rotation vector.
+    pub velocity: V3,
+    pub spin: V3,
 }
 
-impl Joint {
-    /// The forces that pass through the axis across it are borne by the mate, so the respective contacts
-    /// are redundant. They could only interfere if the pin does not fit its hole perfectly. A force that
-    /// passes at a distance from the axis resists the rotation, unless this is an artifact of round surfaces
-    /// being made of flat facets of the given half-width.
-    fn bears(&self, p: V3, n: V3, half_width: f32) -> bool {
-        let arm = (p - self.point).reject_from_normalized(self.axis);
-        n.dot(self.axis).abs() < 0.001 && arm.cross(n).length() < 1.1 * half_width + CORNER
+impl Freedom {
+    /// A force that does no work is borne by the mates. Its arm about an axis may be an artifact of round surfaces being made of
+    /// flat facets of the given half-width. The tolerances must not depend on where the origin is. Along an axis there is none,
+    /// because a large nut with a fine thread hardly moves that way.
+    fn is_unaffected(&self, p: V3, n: V3, half_width: f32) -> bool {
+        let speed = self.velocity + self.spin.cross(p);
+        let arm = 1.1 * half_width + CORNER;
+        let tilt = if self.spin == V3::ZERO { TILT } else { 0.0 };
+        n.dot(speed).abs() < arm * n.cross(self.spin).length() + tilt * speed.length()
     }
+}
+
+/// What a mate, or several of them together, permit.
+#[derive(Clone, Debug, Default)]
+pub struct Joint {
+    pub freedoms: Vec<Freedom>,
+    /// If the bodies are wheels that are geared to each other.
+    pub teeth: Option<Teeth>,
+}
+
+impl From<Vec<Freedom>> for Joint {
+    fn from(freedoms: Vec<Freedom>) -> Self {
+        Self { freedoms, teeth: None }
+    }
+}
+
+/// The height of the teeth above the surfaces that roll on each other, and their depth below them, as a fraction of the radius
+/// of the smaller wheel. This is a little more than what a wheel with eight teeth has if they are shifted outward by half of the
+/// module, as those of small pinions often are.
+const TOOTH: f32 = 0.38;
+
+/// Where the teeth of two bodies are, in the frame of the first shape.
+#[derive(Clone, Debug)]
+pub struct Teeth {
+    /// A point of the axis of their relative motion and its direction. This is where they roll on each other.
+    pub line: [V3; 2],
+    /// The axes of the wheels, also a point and a direction.
+    pub wheels: Vec<[V3; 2]>,
+    /// A worm also slides on its wheel, so they roll on each other nowhere. These are the radii of both up to the tips.
+    pub tips: Option<[f32; 2]>,
+    /// The normal of the surface of a rack, which rolls on the only wheel.
+    pub rack: Option<V3>,
+}
+
+impl Teeth {
+    /// Whether the point is between the teeth. All the other contacts are farther from the axis of one of the wheels, even if they
+    /// are next to the teeth, e.g., those of a flange.
+    fn contains(&self, p: V3) -> bool {
+        let radii = |p: V3| {
+            let radius = move |[center, axis]: &[V3; 2]| (p - *center).reject_from_normalized(*axis).length();
+            self.wheels.iter().map(radius)
+        };
+        if let Some(tips) = self.tips {
+            let margin = 0.05 * tips[0].min(tips[1]);
+            return radii(p).zip(tips).all(|(r, tip)| r < tip + margin);
+        }
+        let [point, direction] = self.line;
+        let at = point + direction * (p - point).dot(direction);
+        let height = TOOTH * radii(at).fold(f32::INFINITY, f32::min);
+        radii(p).zip(radii(at)).all(|(r, surface)| (r - surface).abs() < height)
+            && self.rack.is_none_or(|n| (p - at).dot(n).abs() < height)
+    }
+}
+
+/// A place where two parts overlapped when their bodies were mated.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Overlap {
+    pub parts: [u32; 2],
+    /// In the frames of both bodies.
+    pub points: [Vec<V3>; 2],
+    pub radius: f32,
+}
+
+/// The contacts that are left out because of the mates.
+#[derive(Clone, Debug, Default)]
+pub struct Exceptions<'a> {
+    /// The contacts that are borne by any of these are redundant. They could only interfere if the shapes do not fit each other
+    /// perfectly.
+    pub joints: Vec<Joint>,
+    /// What rubs at the same place keeps rubbing there, but a stop is hit at a new place of both shapes. The flag tells
+    /// whether the order of the shapes is the opposite one.
+    pub overlaps: Vec<(&'a Overlap, bool)>,
+    /// How deep the shapes may get into each other anywhere before this is a contact, mm.
+    pub allowance: f32,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -123,7 +211,7 @@ pub struct Contact {
     pub p1: V3,
     /// Direction from the first shape to the second, in the frame of the first shape.
     pub n: V3,
-    /// Negative if penetrating.
+    /// How much closer the shapes may get before they push each other, which is negative if they are too close already.
     pub dist: f32,
     /// Identifiers of the features in contact, stable between the steps.
     pub fid: [u32; 2],
@@ -346,6 +434,8 @@ pub struct Pair {
     past: Vec<Past>,
     /// Penetration at the previous step.
     past_depth: f32,
+    /// See `Exceptions::allowance`. All the other distances in here are the actual ones.
+    allowance: f32,
     /// The shapes have been seen not overlapping, so any overlap is a contact. Unknown at first.
     separate: Option<bool>,
     /// Number of steps until the overlap is checked for again.
@@ -424,7 +514,7 @@ struct Query<'a> {
     tolerance: f32,
     /// See `REACH`.
     reach: f32,
-    joints: &'a [Joint],
+    exceptions: &'a Exceptions<'a>,
     /// The shapes along with the pose of the first one relative to the second one.
     shapes: Option<(&'a CollisionMesh, &'a CollisionMesh, Pose)>,
     /// Any overlap between the shapes is a contact.
@@ -440,8 +530,16 @@ impl Query<'_> {
         let is_reverse = c.fid[0] == FID_PLANE || c.fid[1] & FID_FACE == FID_FACE;
         let shift = if is_reverse { self.next.reverse(c.p1) } else { -self.next.at(c.p1) };
         let approach = shift.dot(c.n);
-        if c.dist - approach.max(0.0) > MARGIN || self.joints.iter().any(|j| j.bears(c.p1, c.n, c.half_width))
-        {
+        if c.dist - approach.max(0.0) > MARGIN {
+            return false;
+        }
+        let allowance = self.ws.allowance;
+        let r = HISTORY_RADIUS + self.past.at(c.p1).length();
+        let pressed = |p: &Past| p.dist < -BIRTH_DEPTH && p.p1.distance_squared(c.p1) < r * r;
+        // While a stop is pressed in by the allowance, the arm of its force may get shorter by about as much.
+        let is_stop = allowance > 0.0 && self.ws.past.iter().any(|p| pressed(p) && p.n.dot(c.n) > 0.98);
+        let half_width = if is_stop { (c.half_width - allowance).max(0.0) } else { c.half_width };
+        if self.is_borne(&c, half_width) {
             return false;
         }
         let deep = c.dist < -BIRTH_DEPTH && c.past_dist < -BIRTH_DEPTH;
@@ -449,7 +547,6 @@ impl Query<'_> {
             if deep && c.dist < -MAX_DEPTH {
                 return false;
             }
-            let r = HISTORY_RADIUS + self.past.at(c.p1).length();
             // The depth at the previous step must agree too, otherwise something that has been overlapping
             // from the outset would be mistaken for a contact because of a legitimate one nearby.
             let same_depth =
@@ -461,19 +558,60 @@ impl Query<'_> {
             };
             let past_n = self.past_normal(&c);
             let same_normal = |p: &Past| p.n.dot(c.n).max(p.n.dot(past_n)) > 0.98;
-            let known = |p: &Past| same_normal(p) && near(p) && same_depth(p);
+            // What has been pressed in by the allowance gets to a neighboring feature at once, whatever the normal of that is.
+            let is_shallow = allowance > 0.0 && c.dist.max(c.past_dist) > -BIRTH_DEPTH - allowance;
+            let known = |p: &Past| same_normal(p) && near(p) && same_depth(p) || is_shallow && pressed(p);
             if !self.ws.past.iter().any(known) && !self.is_overlap(&c) {
                 return c.extended;
             }
         }
-        if let Some((m1, m2, pos21)) = &self.shapes
-            && !(m1.is_exposed(places[0], c.n)
-                && m2.is_exposed(pos21.point(places[1]), pos21.rotation * -c.n))
-        {
-            return true;
+        if self.is_forgiven(&c) {
+            return false;
+        }
+        if let Some((m1, m2, pos21)) = &self.shapes {
+            let edge = |m: &CollisionMesh, fid: u32| {
+                let edge = (fid & FID_FACE == FID_EDGE).then(|| m.edges[(fid & !FID_FACE) as usize]);
+                edge.map(|e| (e.b - e.a).normalize_or_zero())
+            };
+            let is_exposed = |m: &CollisionMesh, k: usize, p: V3, n: V3| {
+                m.is_exposed(p, n, edge(m, c.fid[k]), self.ws.allowance)
+            };
+            if !is_exposed(m1, 0, places[0], c.n)
+                || !is_exposed(m2, 1, pos21.point(places[1]), pos21.rotation * -c.n)
+            {
+                return true;
+            }
         }
         self.ws.candidates.push(c);
         false
+    }
+
+    /// See `Exceptions::joints`.
+    fn is_borne(&self, c: &Candidate, half_width: f32) -> bool {
+        self.exceptions.joints.iter().any(|joint| {
+            // The teeth may be drawn in any position, so the directions of their forces do not matter as long as they only turn.
+            let is_tooth = joint.teeth.as_ref().is_some_and(|t| t.contains(c.p1));
+            joint
+                .freedoms
+                .iter()
+                .all(|f| is_tooth && f.spin != V3::ZERO || f.is_unaffected(c.p1, c.n, half_width))
+        })
+    }
+
+    /// See `Exceptions::overlaps`.
+    fn is_forgiven(&self, c: &Candidate) -> bool {
+        let Some((m1, m2, pos21)) = self.shapes.filter(|_| !self.exceptions.overlaps.is_empty()) else {
+            return false;
+        };
+        let part_of = |m: &CollisionMesh, fid: u32| m.part_of((fid >> 30) as usize - 1, fid & !FID_FACE);
+        let parts = [part_of(m1, c.fid[0]), part_of(m2, c.fid[1])];
+        let places = [c.p1, pos21.point(c.p1 + c.n * c.dist)];
+        self.exceptions.overlaps.iter().any(|&(o, flipped)| {
+            let k = usize::from(flipped);
+            let near =
+                |i: usize, p: V3| o.points[i].iter().any(|q| q.distance_squared(p) < o.radius * o.radius);
+            parts == [o.parts[k], o.parts[1 - k]] && (near(k, places[0]) || near(1 - k, places[1]))
+        })
     }
 
     /// The normal between the same features at the previous step.
@@ -499,8 +637,10 @@ impl Query<'_> {
         // The entire segment between the features has to be inside of both, otherwise these are the outer sides
         // of thin shapes that touch each other.
         let at = |k: f32| c.p1 + c.n * (c.dist * k);
-        // Parts that push each other sideways overlap by micrometers too.
-        let grazing = (-0.25 * c.dist).min(0.005);
+        // Parts that push each other sideways overlap by micrometers too, or by the allowance and a little more.
+        let allowance = self.ws.allowance;
+        let (share, most) = if allowance > 0.0 { (0.45, 1.25 * allowance) } else { (0.25, 0.005) };
+        let grazing = (-share * c.dist).min(most);
         [0.1, 0.9].iter().all(|&k| m1.contains(at(k)) && m2.contains(pos21.point(at(k))))
             && !m1.is_near(at(0.5), grazing)
             && !m2.is_near(pos21.point(at(0.5)), grazing)
@@ -556,7 +696,7 @@ impl Query<'_> {
         // The displacements of the corner relative to the other shape: to the previous position and to the next one.
         // The features may only meet where their paths cross each other.
         let mut moves = [V3::ZERO; 2];
-        let reach = self.reach;
+        let (reach, allowance) = (self.reach, self.ws.allowance);
         for &(corner, i2) in &neighbors.corners1 {
             let (t1, k) = (&m1.tris[corner as usize / 4], corner as usize % 4);
             if corner != last {
@@ -572,7 +712,7 @@ impl Query<'_> {
             if !range.contains(&dist) {
                 continue;
             }
-            let is_inside = |q: V3| Some((inside(q, &t2.v, t2.n, &t2.is_corner, dist, reach)?, q));
+            let is_inside = |q: V3| Some((inside(q, &t2.v, t2.n, &t2.is_corner, dist, reach, allowance)?, q));
             let here = is_inside(q - t2.n * dist);
             let shift = crossing(dist, moves.map(|m| (m, m.dot(t2.n))));
             let meeting = || is_inside(q + shift?);
@@ -614,7 +754,7 @@ impl Query<'_> {
             if !range.contains(&dist) {
                 continue;
             }
-            let is_inside = |p: V3| Some((inside(p, &t1.v, t1.n, &t1.is_corner, dist, reach)?, p));
+            let is_inside = |p: V3| Some((inside(p, &t1.v, t1.n, &t1.is_corner, dist, reach, allowance)?, p));
             let here = is_inside(p - t1.n * dist);
             let shift = crossing(dist, moves.map(|m| (m, m.dot(t1.n))));
             let meeting = || is_inside(p + shift?);
@@ -654,7 +794,8 @@ impl Query<'_> {
             if !range.contains(&dist) {
                 continue;
             }
-            let far = extended_reach(reach, dist);
+            // Unlike a face, an edge that has been pressed in by the allowance does not catch what passes beside it.
+            let far = extended_reach(reach, dist, HISTORY_DEPTH.max(allowance));
             let here = (beyond <= far).then_some((p1, p1 + n * dist, beyond));
             let shift = crossing(dist, [&self.past, &self.next].map(|f| f.at(p1)).map(|m| (m, m.dot(n))));
             let meeting = || {
@@ -800,6 +941,7 @@ impl Query<'_> {
                 let Candidate { p1, n, dist, fid, .. } = ws.candidates[i as usize];
                 let loaded = previous(fid);
                 if !(again && loaded.is_some()) && loaded != Some(true) {
+                    let dist = dist + ws.allowance;
                     ws.contacts.push(Contact { p1, n, dist, fid, force: glam::DVec3::ZERO });
                 }
             }
@@ -808,6 +950,7 @@ impl Query<'_> {
             for c in old.iter().filter(|c| c.is_loaded()) {
                 if let Ok(i) = ws.candidates.binary_search_by_key(&c.fid, |c| c.fid) {
                     let Candidate { p1, n, dist, fid, .. } = ws.candidates[i];
+                    let dist = dist + ws.allowance;
                     ws.contacts.push(Contact { p1, n, dist, fid, force: c.force });
                 }
             }
@@ -868,17 +1011,25 @@ fn extremes(all: &[Candidate], members: &[u32], normal: V3, is_old: impl Fn(&Can
 
 /// How far beyond their boundaries the features at the given distance from each other may be in contact, mm.
 /// The places where the adjacent features take over are farther apart if they penetrate each other. This only
-/// applies to the existing contacts, otherwise a pin could not enter a tight hole.
-fn extended_reach(reach: f32, dist: f32) -> f32 {
-    reach + (-dist).clamp(0.0, HISTORY_DEPTH)
+/// applies to the existing contacts up to the given depth, otherwise a pin could not enter a tight hole.
+fn extended_reach(reach: f32, dist: f32, depth: f32) -> f32 {
+    reach + (-dist).clamp(0.0, depth)
 }
 
 /// Tests if the projection of a point on the plane of a triangle falls inside of it. It is also accepted slightly
 /// behind a concave edge, because a vertex in a corner is supported by all of its faces even though it sinks
 /// a little into them. The result tells whether the triangle had to be extended, see `Candidate::extended`.
 #[inline]
-fn inside(p: V3, tri: &[V3; 3], n: V3, is_corner: &[bool; 3], dist: f32, reach: f32) -> Option<bool> {
-    let limit = extended_reach(reach, dist);
+fn inside(
+    p: V3,
+    tri: &[V3; 3],
+    n: V3,
+    is_corner: &[bool; 3],
+    dist: f32,
+    reach: f32,
+    allowance: f32,
+) -> Option<bool> {
+    let limit = extended_reach(reach, dist, HISTORY_DEPTH);
     // Distance to the nearest of the edges that the point is beyond.
     let mut nearest = f32::INFINITY;
     for i in 0..3 {
@@ -890,7 +1041,7 @@ fn inside(p: V3, tri: &[V3; 3], n: V3, is_corner: &[bool; 3], dist: f32, reach: 
             continue;
         }
         let d = d / out.length();
-        if is_corner[i] && d < CORNER {
+        if is_corner[i] && d < CORNER + allowance {
             continue;
         }
         if d > limit {
@@ -1037,9 +1188,10 @@ impl Pair {
         past12: &Pose,
         motion1: &Motion,
         motion2: &Motion,
-        joints: &[Joint],
+        exceptions: &Exceptions,
         again: bool,
     ) {
+        self.allowance = exceptions.allowance;
         // Only the part of the shapes that may be in contact matters.
         let (c1, h1) = m1.bounds();
         let (c2, h2) = m2.bounds();
@@ -1067,7 +1219,7 @@ impl Pair {
         let next = Field::next(motion1, motion2);
         let clearances = [m1.deviation, m2.deviation].into_iter().filter(|d| *d > 0.0);
         let reach = clearances.fold(REACH, |r, d| r.min(d * 0.5)).max(MIN_REACH);
-        let mut query = Query { next, past, tolerance, reach, joints, shapes, separate, ws: self };
+        let mut query = Query { next, past, tolerance, reach, exceptions, shapes, separate, ws: self };
         query.mesh_mesh(pos12, m1, m2, region);
         query.reduce(again);
     }
@@ -1097,7 +1249,7 @@ impl Pair {
         }
         for c in &mut self.contacts {
             if let Ok(i) = self.candidates.binary_search_by_key(&c.fid, |c| c.fid) {
-                c.dist = self.candidates[i].dist;
+                c.dist = self.candidates[i].dist + self.allowance;
             }
         }
         true
@@ -1113,12 +1265,13 @@ impl Pair {
                 let c = &self.candidates[i as usize];
                 // Overlapping features that are being pushed apart are fine.
                 let change = next.at(c.p1).dot(c.n);
-                if change < 0.0 { -(c.dist + change) } else { f32::NEG_INFINITY }
+                if change < 0.0 { -(c.dist + self.allowance + change) } else { f32::NEG_INFINITY }
             };
             let worst = members.iter().map(|&i| (depth(i), i)).max_by(|a, b| a.0.total_cmp(&b.0));
             let Some((depth, i)) = worst else { continue };
             let Candidate { p1, n, dist, fid, .. } = self.candidates[i as usize];
             if depth > VIOLATION && !self.contacts.iter().any(|c| c.fid == fid) {
+                let dist = dist + self.allowance;
                 self.contacts.push(Contact { p1, n, dist, fid, force: glam::DVec3::ZERO });
                 added = true;
             }
@@ -1141,7 +1294,7 @@ impl Pair {
             past,
             tolerance: 0.0,
             reach: REACH,
-            joints: &[],
+            exceptions: &Exceptions::default(),
             shapes: None,
             separate: false,
             ws: self,
@@ -1151,39 +1304,46 @@ impl Pair {
     }
 }
 
+/// Where the edges of one triangle pass through another one and get into the solid behind it within the given distance.
+/// `is_deep` tells whether a point is inside of that solid and not just at its surface.
+fn piercings<'a>(
+    a: [V3; 3],
+    b: [V3; 3],
+    n: V3,
+    reach: f32,
+    is_deep: &'a dyn Fn(V3) -> bool,
+) -> impl Iterator<Item = V3> + 'a {
+    let d = a.map(|p| (p - b[0]).dot(n));
+    (0..3).filter_map(move |i| {
+        let j = (i + 1) % 3;
+        // It may also begin in the plane, as a boss of one shape does when its base touches the other one.
+        if d[i].min(d[j]) > -NEGLIGIBLE || d[i].max(d[j]) < -NEGLIGIBLE {
+            return None;
+        }
+        let p = a[i].lerp(a[j], (d[i] / (d[i] - d[j])).clamp(0.0, 1.0));
+        // It may be right at the edge of the triangle, especially if this is just a diagonal of a flat face.
+        let within = (0..3).all(|k| {
+            let e = b[(k + 1) % 3] - b[k];
+            e.cross(p - b[k]).dot(n) > -NEGLIGIBLE * e.length()
+        });
+        // The shapes may be barely touching each other, but it is not known where the edge comes out.
+        let end = if d[i] < d[j] { a[i] } else { a[j] };
+        let distance = p.distance(end);
+        let steps = (distance.min(reach) / NEGLIGIBLE).log2().ceil().max(0.0) as i32;
+        let part = (reach / distance).min(1.0);
+        (within && (0..=steps).any(|k| is_deep(p.lerp(end, part * 0.5_f32.powi(k))))).then_some(p)
+    })
+}
+
 /// Whether the solids overlap by more than a negligible amount.
 pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
-    // Contacts are a little deep too, so it cannot be arbitrarily small. The accuracy of the meshes does not matter,
-    // because the chords of a pin are inside of it, and those of a hole are outside.
-    let negligible = 0.0015;
     let rot = Mat3::from_quat(pos12.rotation);
     let abs = rot.abs();
     let pos21 = pos12.inverse();
-    // An edge of one triangle passes through the other one. `is_deep` checks a point of the edge.
-    let pierces = |a: &[V3; 3], b: &[V3; 3], n: V3, is_deep: &dyn Fn(V3) -> bool| {
-        let d = a.map(|p| (p - b[0]).dot(n));
-        (0..3).any(|i| {
-            let j = (i + 1) % 3;
-            // It may also begin in the plane, as a boss of one shape does when its base touches the other one.
-            if d[i].min(d[j]) > -negligible || d[i].max(d[j]) < -negligible {
-                return false;
-            }
-            let p = a[i].lerp(a[j], (d[i] / (d[i] - d[j])).clamp(0.0, 1.0));
-            // It may be right at the edge of the triangle, especially if this is just a diagonal of a flat face.
-            let within = (0..3).all(|k| {
-                let e = b[(k + 1) % 3] - b[k];
-                e.cross(p - b[k]).dot(n) > -negligible * e.length()
-            });
-            // The shapes may be barely touching each other, but it is not known where the edge comes out.
-            let end = if d[i] < d[j] { a[i] } else { a[j] };
-            let steps = (p.distance(end) / negligible).log2().ceil().max(0.0) as i32;
-            within && (0..=steps).any(|k| is_deep(p.lerp(end, 0.5_f32.powi(k))))
-        })
-    };
-    let deep1 = |p: V3| m1.contains(p) && !m1.is_near(p, negligible);
+    let deep1 = |p: V3| m1.contains(p) && !m1.is_near(p, NEGLIGIBLE);
     let deep2 = |p: V3| {
         let p = pos21.point(p);
-        m2.contains(p) && !m2.is_near(p, negligible)
+        m2.contains(p) && !m2.is_near(p, NEGLIGIBLE)
     };
     let mut found = false;
     descend(m1, m2, &mut vec![], |a, b| {
@@ -1195,7 +1355,10 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
             for t2 in m2.leaf(b) {
                 let (v2, n2) = (t2.v.map(|v| rot * v + pos12.translation), rot * t2.n);
                 let mut tris = m1.leaf(a).iter();
-                found |= tris.any(|t1| pierces(&t1.v, &v2, n2, &deep2) || pierces(&v2, &t1.v, t1.n, &deep1));
+                found |= tris.any(|t1| {
+                    piercings(t1.v, v2, n2, f32::INFINITY, &deep2).next().is_some()
+                        || piercings(v2, t1.v, t1.n, f32::INFINITY, &deep1).next().is_some()
+                });
             }
         }
         true
@@ -1210,11 +1373,57 @@ pub fn intersect(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose) -> bool {
             let p = pose.point(sample);
             (p - center).abs().cmple(half).all()
                 && outer.contains(p)
-                && !outer.is_near(p, negligible)
+                && !outer.is_near(p, NEGLIGIBLE)
                 && inner.contains(sample)
         })
     };
     inside(m1, m2, pos12) || inside(m2, m1, &pos21)
+}
+
+/// Finds where the parts of two shapes are deeper in each other than given, see `intersect`. Those that merely touch each other
+/// are not.
+pub fn overlaps(m1: &CollisionMesh, m2: &CollisionMesh, pos12: &Pose, depth: f32) -> Vec<Overlap> {
+    let rot = Mat3::from_quat(pos12.rotation);
+    let (abs, pos21) = (rot.abs(), pos12.inverse());
+    // There may be thousands of them next to each other, so only the cells of a grid that contain them are remembered.
+    let mut found: BTreeMap<[u32; 2], (f32, BTreeSet<[i32; 3]>)> = BTreeMap::new();
+    descend(m1, m2, &mut vec![], |a, b| {
+        let d = rot * b.center + pos12.translation - a.center;
+        if (d.abs() - (a.half + abs * b.half)).max_element() > 0.0 {
+            return false;
+        }
+        for t2 in m2.leaf(b).iter().filter(|_| a.count > 0 && b.count > 0) {
+            let (v2, n2) = (t2.v.map(|v| rot * v + pos12.translation), rot * t2.n);
+            for t1 in m1.leaf(a) {
+                let parts = [t1.source[0], t2.source[0]];
+                let deep1 = |p: V3| m1.is_inside_part(p, parts[0], depth);
+                let deep2 = |p: V3| m2.is_inside_part(pos21.point(p), parts[1], depth);
+                // What is farther away belongs to another place.
+                let reach = 0.5 * OVERLAP_RADIUS;
+                let mut ends =
+                    piercings(t1.v, v2, n2, reach, &deep2).chain(piercings(v2, t1.v, t1.n, reach, &deep1));
+                let Some(first) = ends.next() else { continue };
+                let last = ends.last().unwrap_or(first);
+                let new = || {
+                    let size = m1.part_size(parts[0]).min(m2.part_size(parts[1]));
+                    ((0.25 * size).clamp(0.5 * OVERLAP_RADIUS, OVERLAP_RADIUS), BTreeSet::new())
+                };
+                let (radius, cells) = found.entry(parts).or_insert_with(new);
+                let size = *radius / OVERLAP_CELLS;
+                let steps = (first.distance(last) / size).ceil().max(1.0);
+                let points = (0..=steps as u32).map(|i| first.lerp(last, i as f32 / steps));
+                cells.extend(points.map(|p| (p / size).round().as_ivec3().to_array()));
+            }
+        }
+        true
+    });
+    let overlap = |(parts, (radius, cells)): ([u32; 2], (f32, BTreeSet<[i32; 3]>))| {
+        let point = |cell: [i32; 3]| glam::IVec3::from(cell).as_vec3() * (radius / OVERLAP_CELLS);
+        let points: Vec<V3> = cells.into_iter().map(point).collect();
+        let others = points.iter().map(|p| pos21.point(*p)).collect();
+        Overlap { parts, points: [points, others], radius }
+    };
+    found.into_iter().map(overlap).collect()
 }
 
 /// The largest displacement during the next step among the parts of the meshes that may meet, but at

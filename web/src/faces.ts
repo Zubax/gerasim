@@ -86,8 +86,8 @@ function updatePlanes({ source, part, planes }: Mark): void {
 
 stateChanged.connect(() => marks.forEach(updatePlanes));
 
-/** Highlights a face, perhaps `through` everything that is in front of it; the result removes the mark. */
-export function showFace(piece: Piece, part: number, face: number, color: number, { lift = 0, through = false } = {}): () => void {
+/** Highlights a face or the entire part, perhaps `through` everything that is in front of it; the result removes the mark. */
+export function showFace(piece: Piece, part: number, face: number | undefined, color: number, { lift = 0, through = false } = {}): () => void {
   const { source, id } = piece;
   const ref = source.parts[part]!;
   const matrix = new Matrix4().fromArray(ref.matrix);

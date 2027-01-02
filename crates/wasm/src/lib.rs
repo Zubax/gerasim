@@ -4,7 +4,7 @@ mod heap;
 
 use gerasim_core::geom::{CollisionMesh, D3, Part, V3};
 use gerasim_core::mesh;
-use gerasim_core::sim::{Feature, Group, Mass, MateKind, RATE, Sim, State};
+use gerasim_core::sim::{Feature, Group, Mass, MateKind, Path, RATE, Sim, State};
 use gerasim_core::step::{Model, Node};
 use gerasim_core::stl::Stl;
 use gerasim_core::threemf;
@@ -285,6 +285,15 @@ fn d3(v: &[f64]) -> D3 {
     D3::from_slice(v)
 }
 
+fn mate_kind(name: &str) -> Result<MateKind, JsError> {
+    Ok(MateKind::deserialize(StrDeserializer::<serde_json::Error>::new(name))?)
+}
+
+/// See `World::add_mate`.
+fn feature(body: u32, f: &[f32], facing: bool) -> Feature {
+    Feature { body, point: v3(f), direction: v3(&f[3..]), facing }
+}
+
 /// Makes the calling web worker execute parts of the computations of the others that share its memory. This never returns.
 #[wasm_bindgen]
 pub fn help() {
@@ -523,11 +532,44 @@ impl World {
         feature_b: &[f32],
         facing_b: bool,
     ) -> Result<u32, JsError> {
-        let kind = MateKind::deserialize(StrDeserializer::<serde_json::Error>::new(kind))?;
-        let feature =
-            |body, f: &[f32], facing| Feature { body, point: v3(f), direction: v3(&f[3..]), facing };
         let (a, b) = (feature(body_a, feature_a, facing_a), feature(body_b, feature_b, facing_b));
-        self.sim.add_mate(kind, a, b).map_err(JsError::new)
+        self.sim.add_mate(mate_kind(kind)?, a, b).map_err(JsError::new)
+    }
+
+    /// Adds a mate that holds already, without moving anything. The ratio is that of a gear, a belt, or a rack: how many times
+    /// faster than the first body the second one turns, each about its own axis, or its displacement per radian, mm.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_mate_in_place(
+        &mut self,
+        kind: &str,
+        body_a: u32,
+        feature_a: &[f32],
+        facing_a: bool,
+        body_b: u32,
+        feature_b: &[f32],
+        facing_b: bool,
+        ratio: f64,
+    ) -> Result<u32, JsError> {
+        let (a, b) = (feature(body_a, feature_a, facing_a), feature(body_b, feature_b, facing_b));
+        self.sim.add_mate_in_place(mate_kind(kind)?, a, b, ratio).map_err(JsError::new)
+    }
+
+    /// Adds a mate that permits the second body to move along one to three paths relative to the first one, beginning with the
+    /// present poses. Every row contains a value, a displacement, and a rotation vector; `lengths` are the numbers of rows. The
+    /// column-major matrix maps their coordinates to the frame of the first body.
+    pub fn add_path(
+        &mut self,
+        body_a: u32,
+        body_b: u32,
+        matrix: &[f64],
+        rows: &[f64],
+        lengths: &[u32],
+    ) -> Result<u32, JsError> {
+        let (_, turn, shift) = DMat4::from_cols_slice(matrix).to_scale_rotation_translation();
+        let mut rows =
+            rows.as_chunks::<7>().0.iter().map(|r| (r[0], d3(&r[1..]), DQuat::from_scaled_axis(d3(&r[4..]))));
+        let paths = lengths.iter().map(|&n| Path(rows.by_ref().take(n as usize).collect())).collect();
+        self.sim.add_path([body_a, body_b], (shift, turn), paths).map_err(JsError::new)
     }
 
     /// The complete state of a mate as JSON.

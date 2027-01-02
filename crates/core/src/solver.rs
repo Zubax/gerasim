@@ -83,7 +83,7 @@ pub struct Contact {
     pub impulse: DVec3,
 }
 
-/// A scalar bilateral constraint: `linear . (v2 - v1) + angular2 . w2 - angular1 . w1 = speed`.
+/// A scalar constraint: `linear . (v2 - v1) + angular2 . w2 - angular1 . w1 = speed`.
 #[derive(Copy, Clone, Debug)]
 pub struct Row {
     pub bodies: [u32; 2],
@@ -93,6 +93,8 @@ pub struct Row {
     /// Impulse per unit of speed error, and its limit.
     pub stiffness: f64,
     pub limit: f64,
+    /// The speed may be higher, as if this was a contact.
+    pub one_sided: bool,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -680,6 +682,9 @@ fn response(c: &Contact, load: &Load, u: DVec3) -> DVec3 {
 }
 
 fn row_response(r: &Row, u: f64) -> (f64, f64) {
+    if r.one_sided && u >= r.speed {
+        return (0.0, 0.0);
+    }
     let force = (r.speed - u) * r.stiffness;
     if force.abs() > r.limit { (r.limit.copysign(force), 0.0) } else { (force, r.stiffness) }
 }

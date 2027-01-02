@@ -1,7 +1,10 @@
 //! Mates: how the bodies are placed when a mate is added, and the constraints that maintain it afterward.
 
-use super::{Body, BodyId, GRAVITY, MateId, RECOVERY, Sim};
-use crate::contact;
+use super::coupling::{Axes, Coupling};
+use super::path::{Guide, Path};
+use super::twist::{Measure, Measured, Pose, complement, inverse, then};
+use super::{Body, BodyId, GRAVITY, GROUND, MateId, RECOVERY, Sim};
+use crate::contact::{self, Exceptions, Freedom, Joint, Overlap};
 use crate::geom::{D3, V3};
 use crate::solver::{self, Row};
 use glam::DQuat;
@@ -11,16 +14,27 @@ use serde::{Deserialize, Serialize};
 const MATE_SPEED: [f64; 2] = [200.0, 4.0];
 /// Damping of the motion while a new mate pulls the bodies together, 1/s.
 const PULL_DAMPING: f64 = 300.0;
+/// How deep the shapes may get into each other while the mates in place hold the bodies, mm, and the same relative to the size of
+/// the smaller body, if this is less. Real parts that graze each other in the drawing get past with their play, whereas the
+/// mates have none.
+const PLAY: [f64; 2] = [0.1, 0.01];
+/// How much deeper than that they may be while something presses them against each other, mm.
+const RESTING_DEPTH: f32 = 0.02;
+/// Two mates of the same axis differ a little. What they hold is the same if it differs by less than this fraction of a radian,
+/// or of the size of the smaller body.
+const SAME: f64 = 0.01;
+/// The same for the motions, which are more exact.
+const SAME_MOTION: f64 = 0.001;
 /// For how long a mate pulls the bodies together before it gives up, s.
 const PATIENCE: f64 = 5.0;
 /// Shortest distance that a new mate moves the bodies at once, mm.
 const MIN_LEAP: f64 = 1.0;
 /// Damping of the rotation that a mate permits, 1/s.
-const SPIN_DAMPING: f64 = 1.0;
+pub(super) const SPIN_DAMPING: f64 = 1.0;
 /// Friction coefficient of the mates; the normal force is presumed to be the weight.
 const MATE_FRICTION: f64 = 0.05;
 /// Arm of the friction force that resists the rotation relative to the size of the body.
-const SPIN_ARM: f64 = 0.02;
+pub(super) const SPIN_ARM: f64 = 0.02;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +45,45 @@ pub enum MateKind {
     Coaxial,
     /// The directions are aligned.
     Parallel,
+    /// The points coincide.
+    Ball,
+    /// Two wheels turn together.
+    Gear,
+    /// The same, but the wheels do not touch each other.
+    Belt,
+    /// A wheel moves the second body along its axis.
+    Rack,
+    /// The relative pose keeps to the given paths.
+    Path,
+}
+
+impl MateKind {
+    fn is_coupling(self) -> bool {
+        matches!(self, Self::Gear | Self::Belt | Self::Rack)
+    }
+
+    /// Which displacements and rotations it holds, out of those along and about the axis and two directions across it.
+    fn held(self) -> [std::ops::Range<usize>; 2] {
+        match self {
+            Self::Coplanar => [0..1, 1..3],
+            Self::Coaxial => [1..3, 1..3],
+            Self::Parallel => [0..0, 1..3],
+            Self::Ball => [0..3, 0..0],
+            _ => [0..0, 0..0],
+        }
+    }
+
+    /// The user may choose any point of an axis or a plane, and they may be far away. This is how far the point has to be moved to
+    /// be the nearest to another one without changing anything. The direction, and the way to the other point, are given.
+    fn arm(self, direction: D3, way: D3) -> D3 {
+        let along = direction * way.dot(direction);
+        match self {
+            Self::Coplanar => way - along,
+            Self::Parallel => way,
+            Self::Ball | Self::Path => D3::ZERO,
+            _ => along,
+        }
+    }
 }
 
 /// A face or an axis of a body in its own frame. The direction of a face points outward.
@@ -60,6 +113,18 @@ pub struct Mate {
     pub elapsed: f64,
     /// The bodies that were connected to these ones when it gave up.
     pub obstacles: Vec<BodyId>,
+    /// It has been added where the bodies were. All the contacts that it bears are left out, see `Sim::exceptions`.
+    #[serde(default)]
+    pub in_place: bool,
+    /// Where the shapes overlapped at that time.
+    #[serde(default)]
+    overlaps: Vec<Overlap>,
+    /// Of gears, belts, and racks.
+    #[serde(default)]
+    coupling: Option<Coupling>,
+    /// Of `MateKind::Path`.
+    #[serde(default)]
+    guide: Option<Guide>,
     /// The axes are being aligned either way, whichever is nearer. This is only used while looking for a placement.
     #[serde(skip)]
     either: bool,
@@ -88,6 +153,9 @@ impl Sim {
         if ba.fixed && bb.fixed {
             return Err("both bodies are fixed");
         }
+        if kind.is_coupling() || matches!(kind, MateKind::Ball | MateKind::Path) {
+            return Err("it can only be added in place");
+        }
         let mut axes = [a, b].map(|f| f.direction.normalize_or(V3::Z));
         let aligned = (ba.rotation * axes[0].as_dvec3()).dot(bb.rotation * axes[1].as_dvec3()) >= 0.0;
         // Faces look at each other. If either is an axis, it is turned the shortest way.
@@ -95,22 +163,215 @@ impl Sim {
         if facing || !aligned {
             axes[1] = -axes[1];
         }
-        let mut mate = Mate {
-            kind,
-            bodies: [a.body, b.body],
-            points: [a.point, b.point],
-            axes,
-            distance: 0.0,
-            normals: [a, b].map(|f| f.facing.then_some(f.direction)),
-            settling: true,
-            elapsed: 0.0,
-            obstacles: vec![],
-            either: false,
-        };
+        let mut mate = Mate::new(kind, [a, b], axes);
         self.attach(&mut mate, true);
         self.mates.push(Some(mate));
         self.reconsider([a.body, b.body]);
         Ok(self.mates.len() as MateId - 1)
+    }
+
+    /// Adds a mate that holds already, so nothing is moved even if the shapes overlap. The ratio is that of a coupling.
+    pub fn add_mate_in_place(
+        &mut self,
+        kind: MateKind,
+        a: Feature,
+        b: Feature,
+        ratio: f64,
+    ) -> Result<MateId, &'static str> {
+        let (Some(ba), Some(bb)) = (self.body(a.body), self.body(b.body)) else {
+            return Err("no such body");
+        };
+        let mut axes = [a, b].map(|f| f.direction.normalize_or(V3::Z));
+        let is_opposite = (ba.rotation * axes[0].as_dvec3()).dot(bb.rotation * axes[1].as_dvec3()) < 0.0;
+        // The directions of the axes matter for the ratio.
+        if is_opposite && !kind.is_coupling() {
+            axes[1] = -axes[1];
+        }
+        let mut mate = Mate::new(kind, [a, b], axes);
+        let place = [ba.pose(), bb.pose()];
+        let near = lighter([ba, bb]).com();
+        let features = mate.axes(place);
+        for k in [0, 1] {
+            let arm = kind.arm(features.directions[k], near - features.centers[k]);
+            mate.points[k] += (place[k].1.conjugate() * arm).as_vec3();
+        }
+        if kind.is_coupling() {
+            if !ratio.is_normal() {
+                return Err("the ratio has to be a number other than zero");
+            }
+            let axes = mate.axes(place);
+            let radius = |body: &Body, k: usize| {
+                let arms = body
+                    .mesh
+                    .verts
+                    .iter()
+                    .map(|v| (*v - mate.points[k]).reject_from_normalized(mate.axes[k]));
+                arms.map(V3::length).fold(0.0, f32::max) as f64
+            };
+            let radius = radius(ba, 0).min(radius(bb, 1));
+            let surface = |k: usize, point: D3, direction: D3| {
+                let back = place[k].1.conjugate();
+                let [point, direction] = [back * (point - place[k].0), back * direction].map(|x| x.as_vec3());
+                let mut nearest = f32::INFINITY;
+                [ba, bb][k].mesh.cast(point, direction, f32::INFINITY, |distance, _| {
+                    nearest = nearest.min(if distance > 0.0 { distance } else { f32::INFINITY });
+                    nearest
+                });
+                nearest.is_finite().then_some(nearest as f64)
+            };
+            let coupling = Coupling::new(ratio, kind == MateKind::Rack, &axes, radius, surface);
+            let mut coupling = coupling.ok_or("the bodies cannot roll on each other")?;
+            for (mark, pose) in coupling.marks.iter_mut().zip(place) {
+                *mark = pose.1.conjugate().as_quat() * *mark;
+            }
+            if kind == MateKind::Rack {
+                // The point where it is level with the wheel.
+                let ahead = (axes.centers[1] - axes.centers[0]).dot(axes.directions[1]);
+                mate.points[1] -= mate.axes[1] * ahead as f32;
+            }
+            mate.coupling = Some(coupling);
+        }
+        self.insert(mate)
+    }
+
+    /// Adds a mate that permits what the paths tell, beginning with the present poses. The coordinates of the paths are
+    /// given in the frame of the first body.
+    pub fn add_path(
+        &mut self,
+        bodies: [BodyId; 2],
+        frame: Pose,
+        paths: Vec<Path>,
+    ) -> Result<MateId, &'static str> {
+        let [Some(a), Some(b)] = bodies.map(|id| self.body(id)) else { return Err("no such body") };
+        let guide = Guide::new(paths, frame, [a, b]).ok_or("the path is not valid")?;
+        let origins = bodies.map(|body| Feature { body, point: V3::ZERO, direction: V3::Z, facing: false });
+        self.insert(Mate { guide: Some(guide), ..Mate::new(MateKind::Path, origins, [V3::Z; 2]) })
+    }
+
+    fn insert(&mut self, mut mate: Mate) -> Result<MateId, &'static str> {
+        let bodies = mate.bodies;
+        if bodies[0] == bodies[1] {
+            return Err("both features belong to the same body");
+        }
+        (mate.settling, mate.in_place) = (false, true);
+        if !self.place(&mate).is_some_and(|place| mate.holds(place)) {
+            return Err("the bodies are not in place");
+        }
+        if let [Some(a), Some(b)] = bodies.map(|id| self.body(id)) {
+            // Otherwise it would be a contact that the bodies rest on.
+            let depth = play([a, b]) + RESTING_DEPTH;
+            mate.overlaps = contact::overlaps(&a.mesh, &b.mesh, &Self::relative(a.pose(), b.pose()), depth);
+        }
+        self.mates.push(Some(mate));
+        self.reconsider(bodies);
+        Ok(self.mates.len() as MateId - 1)
+    }
+
+    /// The contacts between two bodies that their mates make redundant.
+    pub(super) fn exceptions(&self, key: [BodyId; 2]) -> Exceptions<'_> {
+        let mut exceptions = Exceptions::default();
+        let between = |mate: &&Mate| !mate.settling && key.iter().all(|id| mate.bodies.contains(id));
+        let mates: Vec<&Mate> = self.outer_mates().filter(between).collect();
+        let [Some(a), Some(b)] = key.map(|id| self.body(id).filter(|_| !mates.is_empty())) else {
+            return exceptions;
+        };
+        // Everything is in the frame of the first body.
+        let back = inverse(a.pose());
+        let measure = Measure::between([a, b], back);
+        if mates.iter().any(|m| m.in_place) {
+            exceptions.allowance = play([a, b]);
+        }
+        let mut held = vec![];
+        for mate in mates {
+            let k = usize::from(mate.bodies[1] == key[0]);
+            exceptions.overlaps.extend(mate.overlaps.iter().map(|o| (o, k == 1)));
+            let (point, axis) = (mate.points[k], mate.axes[k]);
+            match mate.kind {
+                MateKind::Path => exceptions.joints.extend(self.guided(mate, back, &measure)),
+                MateKind::Gear | MateKind::Rack => {
+                    exceptions.joints.extend(self.geared(mate, back, &measure))
+                }
+                MateKind::Belt => {}
+                _ if mate.in_place => held.extend(self.held_by(mate, back, &measure).into_iter().flatten()),
+                // Every one by itself: only the forces that pass through the axis across it are borne.
+                MateKind::Coaxial => exceptions.joints.push(Joint::from(vec![
+                    Freedom { velocity: axis, spin: V3::ZERO },
+                    Freedom { velocity: point.cross(axis), spin: axis },
+                ])),
+                _ => {}
+            }
+        }
+        if !held.is_empty() {
+            exceptions.joints.push(permitted(&held, &measure).into());
+        }
+        exceptions
+    }
+
+    /// What the paths permit. The poses in the world are transformed as given.
+    fn guided(&self, mate: &Mate, back: Pose, measure: &Measure) -> Option<Joint> {
+        let motions = mate.guide.as_ref()?.motions(then(back, self.place(mate)?[0]), measure);
+        Some(motions.into_iter().map(|m| freedom(m, measure)).collect::<Vec<_>>().into())
+    }
+
+    /// What the wheels can do. The contacts that only affect something else do not matter.
+    fn geared(&self, mate: &Mate, back: Pose, measure: &Measure) -> Option<Joint> {
+        let axes = mate.axes(self.place(mate)?.map(|pose| then(back, pose)));
+        let coupling = mate.coupling.as_ref()?;
+        let mut held = self.held_between(mate.bodies, back, measure);
+        held.push(measure.force(coupling.mesh(&axes)?.along));
+        Some(Joint { freedoms: permitted(&held, measure), teeth: coupling.teeth(&axes) })
+    }
+
+    /// What holds two bodies relative to each other, see `Mate::held`: the mates between them, and the shortest chain of mates
+    /// through other bodies, except for the couplings. The poses in the world are transformed as given.
+    fn held_between(&self, ends: [BodyId; 2], back: Pose, measure: &Measure) -> Vec<Measured> {
+        // The fixed bodies are like a single one.
+        let node = |id: BodyId| if self.body(id).is_some_and(|b| b.fixed) { GROUND } else { id };
+        let links: Vec<([BodyId; 2], &Mate)> = (self.outer_mates())
+            .filter(|m| !m.settling && !m.kind.is_coupling())
+            .map(|m| (m.bodies.map(node), m))
+            .collect();
+        let held = |[a, b]: [BodyId; 2]| -> Vec<Measured> {
+            let between = links.iter().filter(|(l, _)| *l == [a, b] || *l == [b, a]);
+            between.filter_map(|(_, m)| self.held_by(m, back, measure)).flatten().collect()
+        };
+        let [first, last] = ends.map(node);
+        let mut all = held([first, last]);
+        // Where every body has been reached from; the last one is the end of the chain if there is any.
+        let mut reached = vec![(first, first)];
+        let mut i = 0;
+        while i < reached.len() && reached[reached.len() - 1].0 != last {
+            let (from, _) = reached[i];
+            i += 1;
+            // The mates that only hold directions do not connect anything.
+            for ([a, b], _) in links.iter().filter(|(l, m)| l.contains(&from) && m.kind != MateKind::Parallel)
+            {
+                let to = if *a == from { *b } else { *a };
+                if (from, to) != (first, last) && !reached.iter().any(|r| r.0 == to) {
+                    reached.push((to, from));
+                    if to == last {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut link = reached[reached.len() - 1];
+        if link.0 == last {
+            let mut motions = vec![];
+            while link.0 != first {
+                motions.extend(complement(held([link.0, link.1]), SAME));
+                link = reached.iter().copied().find(|r| r.0 == link.1).unwrap_or((first, first));
+            }
+            all.extend(complement(motions, SAME_MOTION));
+        }
+        all
+    }
+
+    /// The same for a single mate.
+    fn held_by(&self, mate: &Mate, back: Pose, measure: &Measure) -> Option<Vec<Measured>> {
+        let place = self.place(mate)?.map(|pose| then(back, pose));
+        let Some(guide) = &mate.guide else { return Some(mate.held(place, measure)) };
+        Some(complement(guide.motions(place[0], measure), SAME_MOTION))
     }
 
     /// The ones between different bodies.
@@ -132,6 +393,8 @@ impl Sim {
         // It must not get in the way while the bodies are being moved.
         if let Some(mut mate) = self.mates.get_mut(id as usize).and_then(Option::take) {
             change(&mut mate);
+            // The bodies are going to be elsewhere.
+            (mate.in_place, mate.overlaps) = (false, vec![]);
             if mate.is_inner() {
                 (mate.settling, mate.elapsed) = (true, 0.0);
             } else {
@@ -224,6 +487,8 @@ impl Sim {
         match mate.kind {
             MateKind::Coaxial => self.place_coaxial(mate, new, grounded),
             MateKind::Coplanar | MateKind::Parallel => self.place_face(mate, new, grounded),
+            // They are only added in place.
+            _ => None,
         }
     }
 
@@ -498,19 +763,109 @@ impl Sim {
     }
 }
 
+/// The speed that a row needs to eliminate an error within this many steps, given the present one and the one that the present
+/// motion leads to. They differ by more than the row tells because of rotations and curves.
+pub(super) fn corrected([now, next]: [f64; 2], steps: f64, bodies: [&Body; 2], row: &Row, dt: f64) -> f64 {
+    let speed = |k: usize| {
+        let (velocity, spin) = bodies[k].plausible();
+        velocity.dot(row.linear) + spin.dot(row.angular[k])
+    };
+    let bend = (next - now) / dt - (speed(1) - speed(0));
+    -now / (dt * steps) - bend
+}
+
+/// See `PLAY`.
+fn play(bodies: [&Body; 2]) -> f32 {
+    PLAY[0].min(PLAY[1] * bodies.map(|b| b.radius).into_iter().fold(f64::INFINITY, f64::min)) as f32
+}
+
+/// The one of two bodies that is moved more easily.
+pub(super) fn lighter(bodies: [&Body; 2]) -> &Body {
+    let weight = |b: &Body| if b.dynamic() { b.mass } else { f64::INFINITY };
+    if weight(bodies[0]) < weight(bodies[1]) { bodies[0] } else { bodies[1] }
+}
+
+fn freedom(motion: Measured, measure: &Measure) -> Freedom {
+    let [velocity, spin] = measure.twist(motion).map(|x| x.as_vec3());
+    Freedom { velocity, spin }
+}
+
+/// The motions that are left by what is held. The translations come first, because the forces have no arms then. Their rotations
+/// are exactly zero.
+fn permitted(held: &[Measured], measure: &Measure) -> Vec<Freedom> {
+    let slides = complement((3..6).map(Measured::unit).chain(held.iter().copied()), SAME_MOTION);
+    let turns = complement(slides.iter().chain(held).copied(), SAME);
+    slides.into_iter().chain(turns).map(|motion| freedom(motion, measure)).collect()
+}
+
 impl Mate {
-    /// Replaces one of the bodies with another one that includes the same feature; the placement of the frame of the former
-    /// relative to that of the latter is given.
-    pub(super) fn transfer(&mut self, k: usize, body: BodyId, turn: glam::Quat, shift: V3) {
+    fn new(kind: MateKind, features: [Feature; 2], axes: [V3; 2]) -> Self {
+        Self {
+            kind,
+            bodies: features.map(|f| f.body),
+            points: features.map(|f| f.point),
+            axes,
+            distance: 0.0,
+            normals: features.map(|f| f.facing.then_some(f.direction)),
+            settling: true,
+            elapsed: 0.0,
+            obstacles: vec![],
+            in_place: false,
+            overlaps: vec![],
+            coupling: None,
+            guide: None,
+            either: false,
+        }
+    }
+
+    /// Replaces one of the bodies with another one that includes the same feature. The placement of the frame of the former
+    /// relative to that of the latter is given, and how to find the part of the latter that is the same as that of the former.
+    pub(super) fn transfer(
+        &mut self,
+        k: usize,
+        body: BodyId,
+        frame: Pose,
+        counterpart: impl Fn(u32) -> Option<u32>,
+    ) {
+        let (shift, turn) = (frame.0.as_vec3(), frame.1.as_quat());
         self.bodies[k] = body;
         self.points[k] = turn * self.points[k] + shift;
         self.axes[k] = (turn * self.axes[k]).normalize();
         self.normals[k] = self.normals[k].map(|n| (turn * n).normalize());
+        if let Some(coupling) = &mut self.coupling {
+            coupling.marks[k] = (turn * coupling.marks[k]).normalize();
+        }
+        if let Some(guide) = &mut self.guide {
+            guide.frames[k] = then(frame, guide.frames[k]);
+        }
+        self.overlaps.retain_mut(|o| {
+            o.points[k].iter_mut().for_each(|p| *p = turn * *p + shift);
+            counterpart(o.parts[k]).map(|part| o.parts[k] = part).is_some()
+        });
+    }
+
+    fn axes(&self, place: [Pose; 2]) -> Axes {
+        let marks = self.coupling.as_ref().map_or([V3::ZERO; 2], |c| c.marks);
+        let turned = |v: [V3; 2]| [0, 1].map(|k| place[k].1 * v[k].as_dvec3());
+        let points = turned(self.points);
+        Axes {
+            centers: [0, 1].map(|k| points[k] + place[k].0),
+            directions: turned(self.axes),
+            marks: turned(marks),
+        }
     }
 
     /// Linear and angular displacements of the second body that would make the mate hold,
     /// given the positions and the rotations of both bodies.
     fn error(&self, place: [(D3, DQuat); 2]) -> (D3, D3) {
+        if let Some(guide) = &self.guide {
+            return guide.error(place);
+        }
+        if let Some(coupling) = &self.coupling {
+            let axes = self.axes(place);
+            let back = axes.directions[1] * -coupling.error(&axes);
+            return if self.kind == MateKind::Rack { (back, D3::ZERO) } else { (D3::ZERO, back) };
+        }
         let [a, b] = place;
         let (xa, mut xb) = (a.1 * self.axes[0].as_dvec3(), b.1 * self.axes[1].as_dvec3());
         if self.either && xa.dot(xb) < 0.0 {
@@ -523,6 +878,8 @@ impl Mate {
             MateKind::Coplanar => along,
             MateKind::Coaxial => gap - along,
             MateKind::Parallel => D3::ZERO,
+            MateKind::Ball => return (gap, D3::ZERO),
+            _ => return (D3::ZERO, D3::ZERO),
         };
         let axis = xb.cross(xa);
         let angle = axis.length().atan2(xb.dot(xa));
@@ -573,9 +930,34 @@ impl Mate {
         place[moved]
     }
 
+    /// What the mate holds, as forces that prevent displacements along its directions and rotations about them.
+    fn held(&self, place: [Pose; 2], measure: &Measure) -> Vec<Measured> {
+        let Axes { centers: [center, _], directions: [axis, _], .. } = self.axes(place);
+        let point = center + self.kind.arm(axis, measure.center - center);
+        let (y, z) = axis.any_orthonormal_pair();
+        let [linear, angular] = self.kind.held();
+        let directions = [axis, y, z];
+        let forces = directions[linear].iter().map(|&d| [d, point.cross(d)]);
+        let moments = directions[angular].iter().map(|&d| [D3::ZERO, d]);
+        forces.chain(moments).map(|f| measure.force(f)).collect()
+    }
+
+    /// The constraint of a coupling.
+    fn coupling_row(&mut self, bodies: [&Body; 2], slots: [u32; 2], stiffness: f64, dt: f64) -> Option<Row> {
+        let mesh = |place| self.coupling.as_ref()?.mesh(&self.axes(place));
+        let now = mesh(bodies.map(Body::pose))?;
+        let next = mesh(bodies.map(|b| b.ahead(dt)))?;
+        let [linear, moment] = now.along;
+        let angular = bodies.map(|b| moment - b.com().cross(linear));
+        let (speed, limit) = (0.0, f64::INFINITY);
+        let row = Row { bodies: slots, linear, angular, speed, stiffness, limit, one_sided: false };
+        self.coupling.as_mut()?.ways = now.ways;
+        Some(Row { speed: corrected([now.error, next.error], RECOVERY, bodies, &row, dt), ..row })
+    }
+
     /// Generates the constraints; returns true if the mate holds already.
     pub(super) fn rows(
-        &self,
+        &mut self,
         bodies: [&Body; 2],
         slots: [u32; 2],
         stiffness: f64,
@@ -583,31 +965,34 @@ impl Mate {
         dt: f64,
         out: &mut Vec<Row>,
     ) -> bool {
-        let place = bodies.map(|b| (b.position, b.rotation));
-        let (mut shift, turn) = self.error(place);
+        let place = bodies.map(Body::pose);
+        let mass = bodies.iter().filter(|b| b.dynamic()).map(|b| b.mass).fold(f64::INFINITY, f64::min);
+        let friction = MATE_FRICTION * mass * GRAVITY * dt;
         let rate = 1.0 / (dt * RECOVERY);
+        if let Some(guide) = &mut self.guide {
+            guide.rows(bodies, slots, stiffness, friction, dt, out);
+            return true;
+        }
+        if self.coupling.is_some() {
+            out.extend(self.coupling_row(bodies, slots, stiffness, dt));
+            return true;
+        }
+        let (mut shift, turn) = self.error(place);
         let [max_shift, max_turn] = if self.settling { MATE_SPEED } else { [f64::INFINITY; 2] };
         let x = bodies[0].rotation * self.axes[0].as_dvec3();
         let mut point = bodies[1].point(self.points[1]);
         // The mated point may be far away, which would create a long lever, so apply it next to the lighter body.
         // If the bodies are not aligned yet, that point would run away along with the body.
         if turn.length() < 0.1 {
-            let weight = |b: &Body| if b.dynamic() { b.mass } else { f64::INFINITY };
-            let com = if weight(bodies[0]) < weight(bodies[1]) { bodies[0].com() } else { bodies[1].com() };
             let axis = bodies[1].rotation * self.axes[1].as_dvec3();
-            let along = axis * (com - point).dot(axis);
-            let arm = match self.kind {
-                MateKind::Coaxial => along,
-                MateKind::Coplanar => com - point - along,
-                MateKind::Parallel => com - point,
-            };
+            let arm = self.kind.arm(axis, lighter(bodies).com() - point);
             point += arm;
             // The displacement is different there because of the rotation.
             let change = DQuat::from_scaled_axis(turn) * arm - arm;
             shift += match self.kind {
                 MateKind::Coaxial => change.reject_from_normalized(x),
                 MateKind::Coplanar => change.project_onto_normalized(x),
-                MateKind::Parallel => D3::ZERO,
+                _ => D3::ZERO,
             };
         }
         let arc = (bodies[1].arc(point, dt) - bodies[0].arc(point, dt)) / dt;
@@ -616,73 +1001,39 @@ impl Mate {
         let radius = bodies.iter().filter(|b| b.dynamic()).map(|b| b.radius).fold(1.0e-3, f64::max);
 
         let (y, z) = x.any_orthonormal_pair();
-        let (linear, angular): (&[D3], &[D3]) = match self.kind {
-            MateKind::Coplanar => (&[x], &[y, z]),
-            MateKind::Coaxial => (&[y, z], &[y, z]),
-            MateKind::Parallel => (&[], &[y, z]),
+        let mut push = |linear: D3, angular: [D3; 2], speed, stiffness, limit| {
+            out.push(Row { bodies: slots, linear, angular, speed, stiffness, limit, one_sided: false });
         };
-        for &d in linear {
-            out.push(Row {
-                bodies: slots,
-                linear: d,
-                angular: bodies.map(|b| (point - b.com()).cross(d)),
-                speed: shift_speed.dot(d),
-                stiffness,
-                limit,
-            });
+        let arms = |d: D3| bodies.map(|b| (point - b.com()).cross(d));
+        let [linear, angular] = self.kind.held();
+        for &d in &[x, y, z][linear] {
+            push(d, arms(d), shift_speed.dot(d), stiffness, limit);
         }
-        for &d in angular {
-            out.push(Row {
-                bodies: slots,
-                linear: D3::ZERO,
-                angular: [d, d],
-                speed: turn_speed.dot(d),
-                stiffness: stiffness * radius * radius,
-                limit: limit * radius,
-            });
+        for &d in &[x, y, z][angular] {
+            push(D3::ZERO, [d, d], turn_speed.dot(d), stiffness * radius * radius, limit * radius);
         }
         if self.settling {
             // Two planes that are almost parallel would squeeze the part out like a wedge.
-            let mass = bodies.iter().filter(|b| b.dynamic()).map(|b| b.mass).fold(f64::INFINITY, f64::min);
             for d in [x, y, z] {
-                let angular = bodies.map(|b| (point - b.com()).cross(d));
-                let stiffness = mass * PULL_DAMPING * dt;
-                out.push(Row {
-                    bodies: slots,
-                    linear: d,
-                    angular,
-                    speed: 0.0,
-                    stiffness,
-                    limit: f64::INFINITY,
-                });
+                push(d, arms(d), 0.0, mass * PULL_DAMPING * dt, f64::INFINITY);
             }
         }
         // Whatever is free would move forever without friction.
         let (sliding, spinning): (&[D3], &[D3]) = match self.kind {
             MateKind::Coplanar => (&[y, z], &[x]),
             MateKind::Coaxial => (&[x], &[x]),
-            MateKind::Parallel => (&[], &[]),
+            MateKind::Ball => (&[], &[x, y, z]),
+            _ => (&[], &[]),
         };
-        let mass = bodies.iter().filter(|b| b.dynamic()).map(|b| b.mass).fold(f64::INFINITY, f64::min);
-        let friction = MATE_FRICTION * mass * GRAVITY * dt;
         for &d in sliding {
-            let angular = bodies.map(|b| (point - b.com()).cross(d));
-            out.push(Row { bodies: slots, linear: d, angular, speed: 0.0, stiffness, limit: friction });
+            push(d, arms(d), 0.0, stiffness, friction);
         }
         for &d in spinning {
             let inertia =
                 |b: &&Body| d.dot(b.inertia() * d) + b.mass * (b.com() - point).cross(d).length_squared();
             let inertia = bodies.iter().filter(|b| b.dynamic()).map(inertia).fold(f64::INFINITY, f64::min);
-            let row = |stiffness, limit| Row {
-                bodies: slots,
-                linear: D3::ZERO,
-                angular: [d, d],
-                speed: 0.0,
-                stiffness,
-                limit,
-            };
-            out.push(row(inertia * SPIN_DAMPING * dt, f64::INFINITY));
-            out.push(row(stiffness * radius * radius, friction * SPIN_ARM * radius));
+            push(D3::ZERO, [d, d], 0.0, inertia * SPIN_DAMPING * dt, f64::INFINITY);
+            push(D3::ZERO, [d, d], 0.0, stiffness * radius * radius, friction * SPIN_ARM * radius);
         }
         self.holds(place)
     }

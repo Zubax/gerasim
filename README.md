@@ -41,6 +41,10 @@ that moves:
 
 Click a mate in the list to highlight its faces; Delete removes it.
 
+There are more kinds, which cannot be made by hand yet: balls, gears, belts, racks, and paths, which permit any motion that
+is given by a table, with stops at its ends. They are added where the parts are, see `addMatesInPlace` in
+`web/src/mating.ts`, which is available in the console of the browser as `gerasim.addMatesInPlace`.
+
 If one of the parts would end up under the ground, both of them are raised to make room, unless they are fixed.
 
 The panel on the left shows the structure of the imported files. A file is one or several rigid bodies (in blue),
@@ -125,6 +129,8 @@ changes along with the application, and files saved by incompatible versions are
 | `crates/core/src/pool.rs` | Loops divided among several threads. |
 | `crates/core/src/sim.rs` | Bodies, the hand, islands, sleeping, time stepping. |
 | `crates/core/src/sim/mates.rs` | Mates: placement of the bodies, and the constraints. |
+| `crates/core/src/sim/path.rs`, `coupling.rs` | The mate that permits any motion given by tables; gears, belts, and racks. |
+| `crates/core/src/sim/twist.rs` | Motions and forces of bodies, and how they are compared with each other. |
 | `crates/core/src/shapes.rs` | Simple shapes for the tests. |
 | `crates/wasm` | JavaScript bindings. |
 | `web/src/workers/import.ts` | Import of one file; the tessellation is distributed over a pool of CAD kernels. |
@@ -163,6 +169,14 @@ redundant contacts: a kilogram resting on a 0.1 g shim sinks by a couple of micr
 remember the force they carried at the previous step (this is known as the augmented Lagrangian method). So they hold
 almost as well as rigid ones while being soft enough for the method to converge quickly.
 
+**Mates in place.** The mates that are added where the parts are must not be disturbed by the shapes, which seldom fit
+perfectly. So a contact is left out if its force does no work at any motion that the mates between the two bodies permit,
+because the mates bear it anyway, whereas the stops keep working. Parts that overlap when the mate is added do not touch
+each other near that place either, seen from any of the two: what rubs there keeps rubbing there, whereas most stops are hit
+somewhere else. Parts that merely touch each other do not overlap. Gears and racks replace the contacts of their teeth, but
+not those next to them. Real parts that graze each other in the drawing get past with their play, which the mates do not have,
+so the bodies may get into each other by 0.1 mm, or by 1 % of the size of the smaller one, before they stop each other.
+
 **Threads.** The contacts are searched for by several threads that share the memory of WebAssembly. The result does not
 depend on their number. The standard library of Rust has to be built from source for this, see `web/build-wasm.sh`.
 
@@ -183,7 +197,14 @@ Units are millimeters, grams, and seconds; Z is up.
 - An assembly divided into more than a hundred loose bodies that fit each other is simulated in slow motion while it
   falls or while a part is being pulled out of it. The more round surfaces there are, the slower it is.
 - Friction is the same for all parts (0.3), and collisions are inelastic. Mates have a little friction too.
-- There are no screw or gear mates, no limits on mates, and no static interference report yet.
+- Screws, gears, and limits on the motion cannot be added by hand yet, and there is no static interference report.
+- If the parts were more than 0.1 mm deep in each other when a mate was added in place, a stop within 3 mm of that place may not
+  work. For instance, a sleeve that is that much too tight for its shaft slides over a collar that is less than 3 mm high and
+  made in one piece with the shaft.
+- What is mated in place hits its stops up to 0.1 mm too late, and square edges that graze each other are still stops.
+- What is next to the teeth of a gear, such as a flange, is no stop if it is not farther from the axis than teeth could be, which
+  is 38 % of the radius of the smaller wheel above or below the place where they roll on each other.
+- Nothing spins faster than 96 rad/s. So if large reduction gears are pulled at their slow side, the fast one holds them back.
 - Thin layers and surfaces are open where they are cut. The surfaces made by a cut cannot be measured or mated, only their
   edges can be measured. The edges that a cut makes on balls, fillets of curved edges, and other surfaces that are neither
   flat nor cylindrical nor conical are only as accurate as the mesh.
@@ -197,7 +218,7 @@ Units are millimeters, grams, and seconds; Z is up.
 
     cargo test --release                                  # core
     cargo run --release --example spike                   # accuracy and speed in tight clearances
-    cargo run --release --example stress                  # random scenes, run it after changing the contacts
+    cargo run --release --example stress                  # random scenes, run it after changing the contacts or the mates
     cd web
     npm run shapes                                        # simple shapes made by the CAD kernel, in Node
     npm run meshes                                        # solids and faces in STL and 3MF files, in Node
@@ -207,6 +228,7 @@ Units are millimeters, grams, and seconds; Z is up.
     npm run masses                                        # the same for the masses and the materials
     npm run glue                                          # the same for gluing and splitting
     npm run guests                                        # the same for moving parts from one body to another
+    npm run mates                                         # the same for the mates that are added where the parts are
     npm run imports                                       # the same for STL and 3MF files
     npm run exports                                       # the same for the files for 3D printing
     npm run faults                                        # what the user is told if something is wrong

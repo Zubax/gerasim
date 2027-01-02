@@ -1,6 +1,6 @@
 //! The simulation as the user sees it: bodies made of parts, mates, and a hand that moves things.
 
-use crate::contact::{self, Joint, MARGIN, Motion, Pair, Pose, Support};
+use crate::contact::{self, MARGIN, Motion, Pair, Pose, Support};
 use crate::geom::{CollisionMesh, D3, Moments, Part, SHEET, V3, find_root, join};
 use crate::pool;
 use crate::solver::{self, FIXED, Free, Row, Solver, Stats};
@@ -8,8 +8,12 @@ use glam::{DMat3, DQuat};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod coupling;
 mod mates;
+mod path;
+mod twist;
 pub use mates::{Feature, Mate, MateKind};
+pub use path::Path;
 
 pub type BodyId = u32;
 pub type MateId = u32;
@@ -138,6 +142,18 @@ impl Body {
 
     fn com(&self) -> D3 {
         self.rotation * self.com + self.position
+    }
+
+    fn pose(&self) -> (D3, DQuat) {
+        (self.position, self.rotation)
+    }
+
+    /// Where the present motion takes it.
+    fn ahead(&self, dt: f64) -> (D3, DQuat) {
+        let (velocity, spin) = self.plausible();
+        let com = self.com() + velocity * dt;
+        let rotation = (DQuat::from_scaled_axis(spin * dt) * self.rotation).normalize();
+        (com - rotation * self.com, rotation)
     }
 
     /// Has to be called when the densities have been changed.
@@ -552,14 +568,26 @@ impl Sim {
         }
         self.separate(&ids, &sources);
         for &(id, end, group) in mates {
-            let (Some(&new), Some(Some(mate))) = (ids.get(group), self.mates.get(id as usize)) else {
-                continue;
-            };
-            let Some((shift, turn)) = self.relation(new, mate.bodies[end]) else { continue };
-            self.mates[id as usize].as_mut().unwrap().transfer(end, new, turn.as_quat(), shift.as_vec3());
+            let slot = id as usize;
+            let (Some(&new), true) = (ids.get(group), slot < self.mates.len()) else { continue };
+            let Some(mut mate) = self.mates[slot].take() else { continue };
+            let old = mate.bodies[end];
+            if let Some(frame) = self.relation(new, old) {
+                mate.transfer(end, new, frame, |part| self.counterpart(old, part, new, frame));
+            }
+            self.mates[slot] = Some(mate);
         }
         replaced.iter().for_each(|&id| self.remove_body(id));
         Ok(ids)
+    }
+
+    /// The part of the new body that is the same as the given one of the old body, whose relative placement is given.
+    fn counterpart(&self, old: BodyId, part: u32, new: BodyId, frame: (D3, DQuat)) -> Option<u32> {
+        let part = self.body(old)?.parts.get(part as usize)?;
+        let com = frame.1 * part.com + frame.0;
+        let is_same =
+            |m: &Moments| (m.volume / part.volume - 1.0).abs() < 1.0e-3 && m.com.distance(com) < 0.01;
+        self.body(new)?.parts.iter().position(is_same).map(|i| i as u32)
     }
 
     /// The motion of a body that has just been made of the given ones or of a part of the only one.
@@ -1051,10 +1079,7 @@ impl Sim {
         for body in self.bodies.iter_mut().flatten() {
             body.past = (body.position, body.rotation);
             if body.awake() {
-                let (velocity, spin) = body.plausible();
-                let com = body.com() + velocity * self.dt;
-                body.rotation = (DQuat::from_scaled_axis(spin * self.dt) * body.rotation).normalize();
-                body.position = com - body.rotation * body.com;
+                (body.position, body.rotation) = body.ahead(self.dt);
             }
         }
         None
@@ -1309,14 +1334,6 @@ impl Sim {
         }
     }
 
-    /// The axes that the bodies share, in the frame of the first one.
-    fn joints(&self, key: [BodyId; 2]) -> Vec<Joint> {
-        let coaxial = self.outer_mates().filter(|m| m.kind == MateKind::Coaxial && !m.settling);
-        let index =
-            |m: &Mate| m.bodies.iter().position(|&b| b == key[0]).filter(|_| m.bodies.contains(&key[1]));
-        coaxial.filter_map(|m| index(m).map(|i| Joint { point: m.points[i], axis: m.axes[i] })).collect()
-    }
-
     /// Pose of the second frame relative to the first one.
     fn relative(a: (D3, DQuat), b: (D3, DQuat)) -> Pose {
         let inverse = a.1.conjugate();
@@ -1334,8 +1351,8 @@ impl Sim {
             let now = Self::relative(here, (b.position, b.rotation));
             let past = Self::relative(a.past, b.past);
             let motions = [a, b].map(|b| self.motion(a, b));
-            let joints = self.joints(key);
-            pair.collide(&a.mesh, &b.mesh, &now, &past, &motions[0], &motions[1], &joints, again);
+            let exceptions = self.exceptions(key);
+            pair.collide(&a.mesh, &b.mesh, &now, &past, &motions[0], &motions[1], &exceptions, again);
         }
     }
 
@@ -1485,16 +1502,14 @@ impl Sim {
 
         let mut rows: Vec<Row> = vec![];
         for &k in mates {
-            let Some(mate) = &self.mates[k] else { continue };
-            let [Some(a), Some(b)] = mate.bodies.map(|id| self.body(id)) else { continue };
-            if !mate.is_active() {
+            // Some of them remember where they are.
+            let Some(mate) = self.mates[k].as_mut().filter(|m| m.is_active()) else { continue };
+            let [Some(a), Some(b)] = mate.bodies.map(|id| self.bodies[id as usize].as_ref()) else {
                 continue;
-            }
+            };
             let limit = if mate.settling { mass * HAND_ACCELERATION * dt } else { f64::INFINITY };
             let settled = mate.rows([a, b], mate.bodies.map(slot_of), stiffness, limit, dt, &mut rows);
-            if settled && let Some(mate) = &mut self.mates[k] {
-                mate.settling = false;
-            }
+            mate.settling &= !settled;
         }
         if let Some(grab) = self.grab.as_ref().filter(|g| ids.contains(&g.body)) {
             self.hand_rows(grab, slot_of(grab.body), &mut rows);
@@ -1572,6 +1587,7 @@ impl Sim {
                 speed,
                 stiffness,
                 limit,
+                one_sided: false,
             });
         };
 

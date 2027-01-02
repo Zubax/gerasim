@@ -565,14 +565,15 @@ export class Viewer {
   }
 
   /**
-   * Makes a colored overlay of a face, lifted above it by the given distance; the matrix maps the item to the file.
+   * Makes a colored overlay of a face or of the entire item, lifted above it by the given distance; the matrix maps the item to the file.
    */
-  makeFaceOverlay(piece: number, mesh: ItemMesh, face: number, matrix: Matrix4, lift: number, color: number, cuts: Plane[], through: boolean): () => void {
+  makeFaceOverlay(piece: number, mesh: ItemMesh, face: number | undefined, matrix: Matrix4, lift: number, color: number, cuts: Plane[], through: boolean): () => void {
     const group = this.pieces.get(piece)?.group;
     if (!group) return () => {};
     const geometry = new BufferGeometry();
     geometry.setAttribute("position", new BufferAttribute(mesh.positions.map((x, i) => x + lift * mesh.normals[i]!), 3));
-    const indices = mesh.indices.slice(mesh.faceStarts[face]! * 3, mesh.faceStarts[face + 1]! * 3);
+    const [start, end] = face === undefined ? [0, Infinity] : [mesh.faceStarts[face]! * 3, mesh.faceStarts[face + 1]! * 3];
+    const indices = mesh.indices.slice(start, end);
     geometry.setIndex(new BufferAttribute(indices, 1));
     const material = new MeshBasicMaterial({
       color,

@@ -3,12 +3,15 @@
 import { explain, loadModule } from "../loading.ts";
 import { IDENTITY, type Vec3, multiply } from "../model.ts";
 import {
+  type FeatureSpec,
   type MassSpec,
   MAX_BODIES,
   type PhysicsApi,
   type PhysicsModule,
   type PhysicsStats,
+  type PathSpec,
   type PieceSpec,
+  type PlacedSpec,
   POSE_SIZE,
   type SolidData,
   sharedPoses,
@@ -124,6 +127,17 @@ const densitiesOf = (pieces: PieceSpec[]) => new Float64Array(pieces.flatMap(({ 
 const shiftBy = ([x, y, z]: Vec3) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
 
 const originOf = (id: number) => [...world.origin(id)] as Vec3;
+
+const featureOf = (f: FeatureSpec) => new Float32Array([...f.point, ...f.direction]);
+
+function addInPlace(mate: PlacedSpec | PathSpec): number {
+  if (mate.kind === "path") {
+    const [rows, lengths] = [mate.paths.flat(2), mate.paths.map((p) => p.length)];
+    return world.add_path(...mate.bodies, new Float64Array(mate.place), new Float64Array(rows), new Uint32Array(lengths));
+  }
+  const { kind, a, b, ratio = 0 } = mate;
+  return world.add_mate_in_place(kind, a.body, featureOf(a), a.facing, b.body, featureOf(b), b.facing, ratio);
+}
 
 type NewGroup = Parameters<PhysicsApi["regroup"]>[1][number];
 
@@ -270,9 +284,16 @@ const api: PhysicsApi = {
   turnGrab: (rotation) => world.turn_grab(new Float64Array(rotation)),
   grip: (firm) => world.grip(firm),
   release: () => world.release(),
-  addMate({ kind, a, b }) {
-    const feature = (f: typeof a) => new Float32Array([...f.point, ...f.direction]);
-    return world.add_mate(kind, a.body, feature(a), a.facing, b.body, feature(b), b.facing);
+  addMate: ({ kind, a, b }) => world.add_mate(kind, a.body, featureOf(a), a.facing, b.body, featureOf(b), b.facing),
+  addMatesInPlace(mates) {
+    return mates.map((mate) => {
+      try {
+        return addInPlace(mate);
+      } catch (error) {
+        if (error instanceof WebAssembly.RuntimeError) throw error;
+        return explain(error);
+      }
+    });
   },
   flipMate: (id) => world.flip_mate(id),
   setMateDistance: (id, distance) => world.set_mate_distance(id, distance),

@@ -12,7 +12,7 @@ import type { MateKind, PieceSpec, RenderMesh, SourceData } from "./protocol.ts"
 
 export const EXTENSION = ".gerasim";
 /** To be incremented with every change of the format. */
-const VERSION = 7;
+const VERSION = 8;
 /** The oldest version that can still be opened; what is missing in it is optional. */
 const OLDEST = 6;
 
@@ -74,7 +74,7 @@ export interface MateState {
 export interface SavedEnd {
   source: number;
   part: number;
-  face: number;
+  face?: number | undefined;
 }
 
 export interface SavedMate extends MateState {

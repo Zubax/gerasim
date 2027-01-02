@@ -119,6 +119,8 @@ pub struct CollisionMesh {
     pub samples: Vec<V3>,
     /// The largest one among the parts, see `Part::deviation`.
     pub deviation: f32,
+    /// Index of the first vertex, edge, and patch of every part.
+    starts: Vec<[u32; 3]>,
     /// Whether there are several parts.
     composite: bool,
 }
@@ -268,6 +270,7 @@ impl CollisionMesh {
         let mut num_patches = 0;
         let mut sources = vec![];
         for (i, part) in parts.iter().enumerate() {
+            mesh.starts.push([mesh.verts.len() as u32, mesh.edges.len() as u32, num_patches]);
             mesh.add_part(i as u32, part, &mut num_patches);
             sources.resize(mesh.edges.len(), i as u32);
         }
@@ -296,6 +299,21 @@ impl CollisionMesh {
 
     pub fn is_empty(&self) -> bool {
         self.tris.is_empty()
+    }
+
+    /// The part that a vertex, an edge, or a patch belongs to; the kind is its number in this list.
+    pub(crate) fn part_of(&self, kind: usize, index: u32) -> u32 {
+        self.starts.partition_point(|s| s[kind] <= index) as u32 - 1
+    }
+
+    /// The diagonal of the bounding box of a part.
+    pub(crate) fn part_size(&self, part: u32) -> f32 {
+        let start = |i: usize| self.starts.get(i).map_or(self.verts.len(), |s| s[0] as usize);
+        let (mut lo, mut hi) = (V3::INFINITY, V3::NEG_INFINITY);
+        for v in &self.verts[start(part as usize)..start(part as usize + 1)] {
+            (lo, hi) = (lo.min(*v), hi.max(*v));
+        }
+        lo.distance(hi)
     }
 
     /// Center and half-extents of the bounding box.
@@ -532,28 +550,47 @@ impl CollisionMesh {
 
     /// Whether the point is inside of any of the solids, which may overlap. They have to be closed.
     pub fn contains(&self, p: V3) -> bool {
+        self.contains_within(p, |_| true)
+    }
+
+    /// The same for some of the solids, which their triangles are selected by.
+    fn contains_within(&self, p: V3, counts: impl Fn(&Tri) -> bool) -> bool {
         // The direction is arbitrary; it is unlikely to pass through an edge.
         let direction = V3::new(0.4319, 0.2713, 0.8602).normalize();
         // Every solid that contains the point is left by the ray one more time than it is entered.
         let mut balance = 0;
         self.cast(p, direction, f32::MAX, |distance, t| {
-            if distance > 0.0 {
-                balance += if self.tris[t as usize].n.dot(direction) > 0.0 { 1 } else { -1 };
+            let t = &self.tris[t as usize];
+            if distance > 0.0 && counts(t) {
+                balance += if t.n.dot(direction) > 0.0 { 1 } else { -1 };
             }
             f32::MAX
         });
         balance > 0
     }
 
+    /// Whether the point is inside of the given solid and at least that far from its surface.
+    pub fn is_inside_part(&self, p: V3, part: u32, depth: f32) -> bool {
+        let is_own = |t: &Tri| t.source[0] == part;
+        // The latter takes longer.
+        self.visit_near(p, depth, |t| !is_own(t)) && self.contains_within(p, is_own)
+    }
+
     /// Whether the point of the surface can be touched from the outside along the given outward normal. The solids of
-    /// a body may be adjacent, in which case the faces between them are not there.
-    pub fn is_exposed(&self, p: V3, n: V3) -> bool {
+    /// a body may be adjacent, in which case the faces between them are not there. If the point is on an edge, its direction
+    /// is given. The allowance is how deep the other shape may be in this one.
+    pub fn is_exposed(&self, p: V3, n: V3, edge: Option<V3>, allowance: f32) -> bool {
         if !self.composite || !self.is_shared(p, 2.0 * SEAM) {
             return true;
         }
         // The point may be at the very edge of the face, so look around too. It may even be a little behind the corner
-        // between two solids.
-        std::iter::once(p).chain(around(p, n, 2.0 * SEAM)).chain(around(p, n, CORNER)).any(|q| {
+        // between two solids, or as deep as it may be.
+        let deep = (allowance > 0.0).then_some(allowance + CORNER);
+        let distances = [2.0 * SEAM, CORNER].into_iter().chain(deep);
+        // Next to an edge, there is nothing except along it.
+        let along = edge.zip(deep).map(|(edge, distance)| [p + edge * distance, p - edge * distance]);
+        let nearby = distances.flat_map(|d| around(p, n, d)).chain(along.into_iter().flatten());
+        std::iter::once(p).chain(nearby).any(|q| {
             let outside = q + n * SEAM;
             self.contains(q - n * SEAM) && !self.contains(outside) && !self.is_near(outside, 0.5 * SEAM)
         })

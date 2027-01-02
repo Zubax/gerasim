@@ -57,7 +57,7 @@ jobs:
         # All of them are run even if one fails, because it takes long to try again.
         run: |
           failed=""
-          for test in e2e inspect masses glue guests imports exports faults; do
+          for test in e2e inspect masses glue guests mates imports exports faults; do
             npm run $test || failed="$failed $test"
           done
           [ -z "$failed" ] || { echo "Failed:$failed"; exit 1; }

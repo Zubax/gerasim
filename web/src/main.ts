@@ -32,6 +32,7 @@ import {
   removeActive,
   select,
   selection,
+  sources,
   stateChanged,
   toggle,
   viewer,
@@ -44,7 +45,7 @@ import { redo, undo } from "./history.ts";
 import { describeSelection } from "./hints.ts";
 import { type IconName, icon } from "./icons.ts";
 import { importFiles } from "./importing.ts";
-import { showConflicts, toggleMating } from "./mating.ts";
+import { addMatesInPlace, showConflicts, toggleMating } from "./mating.ts";
 import { clickDimension, isOverDimension, toggleMeasuring } from "./measuring.ts";
 import { closeMenu, openMenu } from "./menu.ts";
 import { type Ray, wheelRotation } from "./navigation.ts";
@@ -451,4 +452,4 @@ export async function start(): Promise<void> {
 }
 
 // For experiments in the console of the browser, and for the tests.
-Object.assign(window, { gerasim: { viewer, physics, isSettled } });
+Object.assign(window, { gerasim: { viewer, physics, isSettled, sources, addMatesInPlace } });

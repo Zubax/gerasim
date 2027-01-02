@@ -1,7 +1,8 @@
 //! Random scenes that look for the rare failures of contact detection: parts that get stuck inside of each other, and
 //! the ones that are thrown away. To be run after every change of the contacts. Usage: stress [scenes of every kind]
 
-use gerasim_core::geom::{D3, Part, V3};
+use gerasim_core::contact::{Pose, intersect};
+use gerasim_core::geom::{CollisionMesh, D3, Part, V3};
 use gerasim_core::shapes::*;
 use gerasim_core::sim::*;
 use glam::DQuat;
@@ -10,6 +11,8 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 const PLASTIC: Mass = Mass::Density(1000.0);
 /// Deepest overlap at the end of a scene that is not a failure, mm.
 const DEPTH: f32 = 0.1;
+/// The same while the hand pushes parts that are mated in place, which may graze each other by a third of this.
+const PUSHED_DEPTH: f32 = 0.3;
 /// Energy that a falling part may gain, mm^2/s^2. It has about ten million when it falls from a meter.
 const ENERGY: f64 = 1000.0;
 
@@ -37,15 +40,21 @@ impl Random {
     }
 }
 
+/// Whether an edge of the first mesh, whose points are transformed as given, is deep in the second one.
+fn is_deep(a: &CollisionMesh, b: &CollisionMesh, place: impl Fn(V3) -> V3, depth: f32) -> bool {
+    let points = a.edges.iter().flat_map(|e| (1..8).map(|i| e.a.lerp(e.b, i as f32 / 8.0)));
+    let (center, half) = b.bounds();
+    // The ray that tells this may slip through between two triangles.
+    let contains = |p| b.contains(p) && b.contains(p + V3::new(1.3, -0.7, 0.9) * 1.0e-4);
+    points.map(place).any(|p| (p - center).abs().cmplt(half).all() && contains(p) && !b.is_near(p, depth))
+}
+
 /// Whether an edge of any of the bodies is inside of another one.
 fn is_overlapping(sim: &Sim) -> bool {
     let bodies: Vec<_> = sim.bodies().filter_map(|id| sim.body(id)).collect();
     let deep = |a: &Body, b: &Body| {
-        let points = a.mesh.edges.iter().flat_map(|e| (1..8).map(|i| e.a.lerp(e.b, i as f32 / 8.0)));
-        let mut points = points.map(|p| (b.rotation.conjugate() * (a.point(p) - b.position)).as_vec3());
-        let (center, half) = b.mesh.bounds();
-        points
-            .any(|p| (p - center).abs().cmplt(half).all() && b.mesh.contains(p) && !b.mesh.is_near(p, DEPTH))
+        let place = |p| (b.rotation.conjugate() * (a.point(p) - b.position)).as_vec3();
+        is_deep(&a.mesh, &b.mesh, place, DEPTH)
     };
     (0..bodies.len()).any(|i| (0..bodies.len()).any(|j| i != j && deep(bodies[i], bodies[j])))
 }
@@ -195,8 +204,104 @@ fn pins(random: &mut Random) -> bool {
     })
 }
 
+/// An arm is mated to a body where it is, in any way, and the hand leads it against the obstacles that are a part of this body. It
+/// may only overlap the block at the joint, as it does in many files.
+fn mates(random: &mut Random) -> bool {
+    let placed = |random: &mut Random, scale: f64, at: D3| -> Vec<Part> {
+        let (mut parts, turn) = (some_part(random, scale), random.rotation());
+        parts.iter_mut().flat_map(|p| &mut p.verts).for_each(|v| *v = (turn * v.as_dvec3() + at).as_vec3());
+        parts
+    };
+    let reach = random.between(25.0, 60.0);
+    let mut arm = placed(random, 1.0, D3::X * reach);
+    arm.push(cuboid(V3::new(0.0, -2.0, -2.0), V3::new(reach as f32, 2.0, 2.0)));
+    let mut base = vec![];
+    for _ in 0..1 + random.index(3) {
+        let [x, y, z] = [(-60.0, 90.0), (-60.0, 60.0), (-40.0, 40.0)].map(|(a, b)| random.between(a, b));
+        base.extend(placed(random, 1.6, D3::new(x, y, z)));
+    }
+    let obstacles = CollisionMesh::new(&base);
+    if intersect(
+        &obstacles,
+        &CollisionMesh::new(&arm),
+        &Pose { rotation: Default::default(), translation: V3::ZERO },
+    ) {
+        return true;
+    }
+    let end = [-4.0, 1.0][random.index(2)];
+    base.push(cuboid(V3::new(end - 5.0, -3.0, -3.0), V3::new(end, 3.0, 3.0)));
+
+    let mut sim = Sim::default();
+    let center = D3::Z * 300.0;
+    let [base, arm] = [base, arm].map(|parts| sim.add_body(parts, PLASTIC, center).unwrap());
+    sim.set_fixed(base, true);
+    // Everything is about the joint.
+    let origins = [base, arm].map(|id| sim.body(id).unwrap().origin);
+    let radius = random.between(20.0, 60.0);
+    let turn = Path((-12..=12).map(|i| (i as f64, D3::ZERO, DQuat::from_rotation_z(i as f64))).collect());
+    let curve = |turn: f64| {
+        let row = |i: i32| {
+            let a = 0.05 * i as f64;
+            let shift = D3::new(a.sin(), 1.0 - a.cos(), 0.0) * radius;
+            (i as f64, shift, DQuat::from_rotation_z(turn * a))
+        };
+        Path((-40..=40).map(row).collect())
+    };
+    let axis = random.rotation() * D3::X;
+    let slide = Path([-80.0, 80.0].map(|way| (way, axis * way, DQuat::IDENTITY)).to_vec());
+    let mut mate = |kind: MateKind| {
+        let [a, b] = [(base, origins[0]), (arm, origins[1])].map(|(body, point)| Feature {
+            body,
+            point,
+            direction: V3::Z,
+            facing: false,
+        });
+        sim.add_mate_in_place(kind, a, b, 0.0).unwrap();
+    };
+    let paths = match random.index(8) {
+        0 => vec![slide],
+        1 => vec![turn],
+        2 => vec![curve(0.5)],
+        3 => vec![curve(0.0), turn],
+        kind => {
+            let kinds = [MateKind::Ball, MateKind::Coaxial, MateKind::Coplanar];
+            let kinds = if kind == 7 { &kinds[1..] } else { &kinds[kind - 4..kind - 3] };
+            kinds.iter().for_each(|kind| mate(*kind));
+            vec![]
+        }
+    };
+    if !paths.is_empty() {
+        sim.add_path([base, arm], (origins[0].as_dvec3(), DQuat::IDENTITY), paths).unwrap();
+    }
+
+    let mut held = center + D3::X * reach;
+    let (mut goal, mut speed) = (held, 0.0);
+    sim.grab(arm, origins[1] + V3::X * reach as f32);
+    let is_outside = (0..720).all(|i| {
+        if i % 120 == 0 {
+            goal = center + random.rotation() * D3::X * random.between(20.0, 90.0);
+            speed = random.between(0.2, 3.0);
+        }
+        held += (goal - held).clamp_length_max(speed);
+        sim.move_grab(held);
+        sim.step();
+        let body = sim.body(arm).unwrap();
+        // The mesh of the obstacles is not centered, unlike that of the body.
+        let from_arm = |p: V3| (body.point(p) - center).as_vec3();
+        let to_arm = |p: V3| (body.rotation.conjugate() * (p.as_dvec3() + center - body.position)).as_vec3();
+        i % 4 > 0
+            || !is_deep(&body.mesh, &obstacles, from_arm, PUSHED_DEPTH)
+                && !is_deep(&obstacles, &body.mesh, to_arm, PUSHED_DEPTH)
+    });
+    // What it has hit does not keep it from where the mates hold it.
+    sim.release();
+    (0..30).for_each(|_| sim.step());
+    is_outside && sim.unsatisfied_mates().is_empty()
+}
+
 type Scene = fn(&mut Random) -> bool;
-pub const KINDS: [(&str, Scene); 4] = [("pile", pile), ("board", board), ("groove", groove), ("pins", pins)];
+pub const KINDS: [(&str, Scene); 5] =
+    [("pile", pile), ("board", board), ("groove", groove), ("pins", pins), ("mates", mates)];
 
 /// Runs the scenes of the given kind; returns the numbers of those that have failed.
 pub fn failures(scene: Scene, count: u64) -> Vec<u64> {

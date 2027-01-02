@@ -18,6 +18,7 @@
     "exports": "esbuild test/exports.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/exports.js",
     "glue": "esbuild test/glue.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/glue.js",
     "guests": "esbuild test/guests.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/guests.js",
+    "mates": "esbuild test/mates.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/mates.js",
     "split": "esbuild test/split.ts --bundle --platform=node --format=esm --packages=external --outdir=test/out --log-level=warning && node test/out/split.js",
     "shapes": "esbuild test/shapes.ts --bundle --platform=node --format=esm --external:occt-wasm --outdir=test/out --log-level=warning && node test/out/shapes.js",
     "meshes": "esbuild test/meshes.ts --bundle --platform=node --format=esm --external:occt-wasm --outdir=test/out --log-level=warning && node test/out/meshes.js",

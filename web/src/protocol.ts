@@ -182,7 +182,10 @@ export interface PickHit {
   onCut: boolean;
 }
 
-export type MateKind = "coaxial" | "coplanar" | "parallel";
+/** The mates that the user makes out of two faces. */
+export type FaceMateKind = "coaxial" | "coplanar" | "parallel";
+/** The others can only be added where the bodies are. */
+export type MateKind = FaceMateKind | "ball" | "gear" | "belt" | "rack" | "path";
 
 /** A point and a direction in the frame of the body. */
 export interface FeatureSpec {
@@ -194,9 +197,38 @@ export interface FeatureSpec {
 }
 
 export interface MateSpec {
-  kind: MateKind;
+  kind: FaceMateKind;
   a: FeatureSpec;
   b: FeatureSpec;
+}
+
+/** A value, and the displacement and the rotation vector (rad) that it stands for. */
+export type PathRow = [value: number, x: number, y: number, z: number, rx: number, ry: number, rz: number];
+
+/**
+ * How the second body can move relative to the first one: along one to three paths, one after the other. The values are
+ * ascending, but it does not matter how they are distributed, and what is between two rows is a screw of less than half a turn.
+ * The ends are stops. The present pose has the value zero and no displacement. If there are walls along a curve, it should have
+ * so many rows that this and the walls do not differ by more than 0.05 mm.
+ */
+export interface PathSpec {
+  kind: "path";
+  bodies: [number, number];
+  /** Column-major matrix from the coordinates of the paths to the frame of the first body. */
+  place: number[];
+  paths: PathRow[][];
+}
+
+/** A mate that holds already. */
+export interface PlacedSpec {
+  kind: Exclude<MateKind, "path">;
+  a: FeatureSpec;
+  b: FeatureSpec;
+  /**
+   * Of gears, belts, and racks: how many times faster than the first body the second one turns, each about its own axis, or
+   * how far the rack moves along its axis per radian, mm.
+   */
+  ratio?: number;
 }
 
 /** Functions provided by the physics worker. */
@@ -252,6 +284,8 @@ export interface PhysicsApi {
   grip(firm: boolean): void;
   release(): void;
   addMate(mate: MateSpec): number;
+  /** Adds mates at once without moving anything; the results are their identifiers, or what is wrong with them. */
+  addMatesInPlace(mates: (PlacedSpec | PathSpec)[]): (number | string)[];
   flipMate(id: number): void;
   /** Sets the distance between the faces of a coplanar mate. */
   setMateDistance(id: number, distance: number): void;
